@@ -1,9 +1,5 @@
 #!/usr/bin/env node
 import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
-// Stage 1 acceptance for the app on SolaraCore (docs/solaracore-parity.md): boots the SolaraCore build of the app hidden
-// (SOLARA_BACKGROUND=1, its own data dir and DevTools port; scripts/lib/instance.mjs), serves fixture pages, and
-// drives the real app through its dev harness (lib/devHarness.ts) and Chrome's DevTools protocol.
-//
 //   node packages/solaracore/scripts/acceptance.mjs <Solara.app> <scratch dir> [--keep] [check…]
 //   node packages/solaracore/scripts/acceptance.mjs --attach <scratch dir> [check…]
 //   node packages/solaracore/scripts/acceptance.mjs --list
@@ -11,7 +7,6 @@ import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 //   [check…]   only these, plus the checks they depend on (`--list` shows them; a kept instance already has most)
 //   --keep     leave the instance running at the end (and reuse the one this scratch dir already keeps)
 //   --attach   run against the instance a --keep run left in <scratch dir>: no boot, seconds per check
-//   SKIP=a,b   leave checks out; VERBOSE=1 prints the log as it goes; METRO_PORT (default 8081)
 //
 // Output: one line per check (PASS/FAIL, ms); a failure adds its first lines; the rest (evidence, state at a failure,
 // diagnostics) goes to <scratch dir>/data/acceptance.log, results to <scratch dir>/results.json. It never takes focus
@@ -20,22 +15,22 @@ import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 // (--disable-audio-output): nothing reaches the speakers. The fixtures play at -60 dBFS (Chrome's audible threshold is
 // -72); the automatic Picture in Picture checks need ffmpeg for their clip (made once into <scratch dir>/media).
 //
-// Sections (// MARK:): Fixtures (the HTTP/HTTPS fixture server, extensions, a CRX) · The app (launch, evalApp, cdp)
 // · Helpers · Checks (in run order: windows and tabs, pages, choosers and Cast, capture, restore, extensions, content
 // blocker, crashes, downloads, autofill, settings) · Media, Picture in Picture, page focus · Page full screen · moving
 // tabs, startup · quitting and relaunching · Camera and microphone (a copy without device entitlements) · crash-guard.
 //
 // Helpers (top level; `first` is page A's tab from open-url, `mainWindow` the run's window from boot):
-//   evalApp(body, ms)              the app's JS (dev harness): `return …`; throws at once if the app exited
 //   until(what, fn, ms)            polls fn until truthy (200 ms), else throws with the last value
 //   state()                        the main window: { windowId, profileId, tabs: [{ id, url, title, loading, … }], active }
 //   targets() · pageTarget(urlPart) · pageFor(tabId, urlPart) · cdp(target, method, params) · closeFromPage(target)
-//   cef(call) · exts(call)         SolaraCEF / SolaraExtensions module calls
 //   browserOf(tabId) · eventsOf(tabId) · lastEvent(tabId, name, test) · live(tabId) · pipWindows()
 //   openTab(url, title, background) · closeTab(id) · shownAndMounted(id) · freshTab(url) · backToA() · startVideo(tabId, audio)
 //   pipByHand(tabId)               Site Controls › Picture in Picture, clicked as the user does (manual PiP needs the click)
 //   launch(log, env, args, opts) · appUp(log)   (re)start the app on the run's data dir; `exited` is set once it's gone
 //   onScreenWindows() · firstPixel(png) · writePopupExtension(opts) · fixtureCrx()
+import { acceptanceProbe } from "../../../scripts/lib/acceptance-probe.mjs";
+import { bookmarkProbe } from "../../../scripts/lib/bookmark-probe.mjs";
+import { pageProbe } from "../../../scripts/lib/page-probe.mjs";
 import { bookmarkOwnershipAcceptance } from "./bookmark-ownership-acceptance.mjs";
 import { acceptancePage as page, acceptancePathPage, adFirstPage, capturerPage, frameHostResponse, solidPage } from "./fixture-pages.mjs";
 import { execFile, execFileSync } from "node:child_process";
@@ -48,7 +43,7 @@ import { createServer as createHttpsServer } from "node:https";
 import { basename, join, resolve } from "node:path";
 import { X509Certificate, createHash, createSign, generateKeyPairSync, randomUUID } from "node:crypto";
 import { crc32, deflateSync, inflateSync } from "node:zlib";
-import { attach as attachInstance, crashReportsForInstance, devtools, launchWithReactNative as launchInstance, onScreenWindows as windowsOf, reporter, screenLocked, session as fixtureSession, sleep, temporaryData } from "../../../scripts/lib/instance.mjs";
+import { attach as attachInstance, crashReportsForInstance, devtools, launch as launchInstance, onScreenWindows as windowsOf, reporter, screenLocked, session as fixtureSession, sleep, temporaryData } from "../../../scripts/lib/instance.mjs";
 
 // MARK: What each check needs
 
@@ -300,16 +295,21 @@ const server = createServer((req, res) => {
     res.writeHead(200, { "content-type": "application/x-chrome-extension" });
     return res.end(fixtureCrx());
   }
-  if (url.pathname === "/clip.webm") {
-    const clip = fixtureClip();
+  if (url.pathname === "/clip.webm" || url.pathname === "/clip.mp4") {
+    const mp4 = url.pathname === "/clip.mp4";
+    const type = mp4 ? "video/mp4" : "video/webm";
+    const path = join(scratch, "media", "clip.mp4");
+    const webm = fixtureClip();
+    if (mp4 && !existsSync(path)) execFileSync("ffmpeg", ["-loglevel", "error", "-y", "-i", join(scratch, "media", "clip.webm"), "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", path]);
+    const clip = mp4 ? readFileSync(path) : webm;
     const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? "");
     if (range) {
       const from = range[1] ? Number(range[1]) : Math.max(0, clip.length - Number(range[2]));
       const to = range[1] && range[2] ? Math.min(Number(range[2]), clip.length - 1) : clip.length - 1;
-      res.writeHead(206, { "content-type": "video/webm", "accept-ranges": "bytes", "content-range": `bytes ${from}-${to}/${clip.length}`, "content-length": String(to - from + 1) });
+      res.writeHead(206, { "content-type": type, "accept-ranges": "bytes", "content-range": `bytes ${from}-${to}/${clip.length}`, "content-length": String(to - from + 1) });
       return res.end(clip.subarray(from, to + 1));
     }
-    res.writeHead(200, { "content-type": "video/webm", "accept-ranges": "bytes", "content-length": String(clip.length) });
+    res.writeHead(200, { "content-type": type, "accept-ranges": "bytes", "content-length": String(clip.length) });
     return res.end(clip);
   }
   if (url.pathname === "/tone.wav") {
@@ -368,7 +368,9 @@ const server = createServer((req, res) => {
     return res.end(page("Drag", `<div id="card" draggable="true" style="position: absolute; left: 40px; top: 40px; width: 180px; height: 60px; background: #ccd">card</div>
       <div id="clicker" style="position: absolute; left: 300px; top: 40px; width: 120px; height: 60px; background: #dcc">click</div>
       <script>window.__events = []; for (const t of ["mousedown", "click", "dragstart", "dragend"]) addEventListener(t, (e) => __events.push([t, e.target.id || "", e.clientX, e.clientY]), true);
-      card.addEventListener("dragstart", (e) => e.dataTransfer.setData("text/plain", "card"));</script>`));
+      card.addEventListener("dragstart", (e) => { e.dataTransfer.effectAllowed = "copy"; e.dataTransfer.setData("text/plain", "card"); });
+      addEventListener("dragover", (e) => e.preventDefault());
+      addEventListener("drop", (e) => e.preventDefault());</script>`));
   if (url.pathname === "/display-activation") {
     const mode = url.searchParams.get("mode");
     const inner = url.searchParams.has("inner");
@@ -711,7 +713,7 @@ process.env.SOLARA_CHROMIUM_SWITCHES += ` --ignore-certificate-errors-spki-list=
 process.env.SOLARA_CHROMIUM_SWITCHES += " --disable-audio-output";
 async function launch(logName = "app.out.log", env = {}, args = [], opts = {}) {
   instance = await launchInstance(opts.app ?? app, {
-    data, log: join(scratch, logName), args, ready: false,
+    data, log: join(scratch, logName), args, ready: false, probe: true,
     env: {
       SOLARA_TEST_REAUTH: "granted", SOLARA_DOWNLOADS_DIR: downloadsDir, SOLARA_ALLOW_AUDIO: "1",
       ...Object.fromEntries(["SOLARA_ALLOW_OCCLUSION", "SOLARA_TRACE_VISIBILITY", "SOLARA_TRACE_PIP", "SOLARA_NATIVE_SHELL", "SOLARA_NATIVE_BOOKMARKS", "SOLARA_NATIVE_PAGES_POOL", "SOLARA_TAB_POOL"].filter((k) => process.env[k]).map((k) => [k, process.env[k]])),
@@ -768,19 +770,69 @@ function sampleHang() {
   }
 }
 
-async function evalApp(body, timeoutMs = 20000) {
-  if (exited) throw new Error(`app exited ${JSON.stringify(exited)}`);
-  try {
-    return await instance.eval(body, { timeout: timeoutMs });
-  } catch (e) {
-    if (e.appDied) throw new Error(`app exited ${JSON.stringify(exited ?? { pid })}`);
-    if (/^eval timed out/.test(e.message)) {
-      const sampled = sampleHang();
-      if (sampled) e.message += ` (the app's threads, sampled for 3 s at the timeout: ${sampled})`;
+const driver = acceptanceProbe(() => instance);
+const { drive, engine } = driver;
+const currentWriter = async (profileId = "default") => bookmarkProbe(instance, profileId, await driver.windowFor());
+const writerSnapshot = async profileId => (await drive("bookmarkWriter", { profileId })).snapshot;
+async function bookmarkSyncFailures(driver, writerFor) {
+  const windowId = await driver.windowFor();
+  const original = await driver.read(s => s.windows[windowId].profileId);
+  const result = {};
+  for (const scenario of ["sameMillisecondFailedAck", "zeroPublicationAndAtomicReplacement", "linkLifetime"]) {
+    const profileId = await driver.command("createProfile", { name: "Bookmark sync " + scenario });
+    const fixture = (scenario, id) => driver.drive("bookmarkSyncFixture", { profileId, windowId, scenario, id });
+    try {
+      await driver.command("switchProfile", windowId, profileId);
+      const writer = await writerFor(profileId);
+      await writer.ready();
+      await fixture("start");
+      const id = await writer.mutate("addBookmark", { profileId, title: "Base", url: `https://bookmark-sync-acceptance.example/${profileId}` });
+      result[scenario] = await fixture(scenario, id);
+      assert.equal(result[scenario].failure, undefined, JSON.stringify(result[scenario]));
+    } finally {
+      try { await fixture("end"); }
+      finally {
+        await driver.command("switchProfile", windowId, original);
+        await driver.command("deleteProfile", profileId);
+      }
     }
-    throw e;
   }
+  return result;
 }
+
+const bookmarkRefusals = async () => {
+  const before = (await writerSnapshot("default")).document;
+  const out = [];
+  for (const name of ["ac_bookmarks_tree", "ac_bookmarks_apply", "ac_bookmarks_watch"]) {
+    out.push(typeof JSON.parse(await engine("engineCall", name, "", '{"ops":[]}')).error === "string");
+  }
+  out.push((await drive("bookmarkRefusals")).library, !(await instance.probe("storeUnavailable.state")).reactNativeStarted);
+  return { out, same: before === (await writerSnapshot("default")).document };
+};
+const nativeOnly = async () => assert.equal((await instance.probe("storeUnavailable.state")).reactNativeStarted, false);
+const mediaRows = async (kind, windowId) => (await drive("mediaRows", { kind, ...(windowId ? { windowId } : {}) })).json;
+const commandMenu = ({ command, windowId, arg }) => drive("workspaceCommand", { command, windowId: windowId ?? mainWindow, argument: arg });
+const nativePage = async tabId => drive("pageDetails", { tabId });
+const pool = async () => driver.probe("poolStatus");
+const windowIds = async () => (await driver.probe("shellWindowIds")).ids;
+const readToolbar = async (windowId, tabId) => (await drive("toolbarRead", { windowId, tabId })).json;
+const extensionCommand = async payload => (await drive("extensionFixture", { windowId: payload.windowId ?? mainWindow, payload })).error;
+const setPinned = (profile, id, pinned) => extensionCommand({ command: "setPinned", profile, id, pinned }).then(error => !error);
+const capture = async (tabId, operation, target, audio) => (await drive("mediaCapture", { tabId, operation, target, audio })).ok;
+const windowShell = async windowId => JSON.stringify(await drive("shellGeometry", { windowId }));
+const captureState = () => drive("mediaCapture", { operation: "state" });
+const nativeSleep = async operation => (await drive("sleepFixture", { operation })).value;
+const sleepTab = async tabId => (await drive("sleepFixture", { operation: "sleep", tabId })).value;
+const promptState = driver.promptState;
+const promptAnswer = (tabId, kind, id, action, option = "") => driver.promptAnswer(tabId, kind, String(id), action, option);
+const browserOf = driver.browserOf;
+const extensionCatalog = async () => (await drive("extensionLists")).lists;
+const openSidePanel = async (windowId, operation, id) => (await drive("panelFixture", { windowId, operation, id })).value;
+const extensionEvent = async (operation, profile = "") => (await drive("extensionEvents", { operation, profile })).values;
+const fixtureNotification = async (operation, args = {}) => (await driver.probe("fixtureNotification", { operation, ...args })).value;
+const closeOthers = async except => {
+  for (const id of await driver.read(s => s.windowOrder)) if (id !== except) await driver.closeWindow(id);
+};
 
 async function until(what, fn, timeoutMs = 15000) {
   const deadline = Date.now() + timeoutMs;
@@ -858,15 +910,11 @@ const closeFromPage = (target) =>
   cdp(target, "Runtime.evaluate", { expression: "setTimeout(() => window.close()); true" }).catch((e) => {
     if (!String(e?.message).includes("the target closed before replying")) throw e;
   });
-const cef = (call) => evalApp(`return globalThis.expo.modules.SolaraCEF.${call}`);
-const promptState = (tabId, kind) => evalApp(`return globalThis.expo.modules.SolaraMedia.devPromptState(${jsLiteral(tabId)}).then((s) => JSON.parse(s)[${jsLiteral(kind)}] ?? null)`);
-const promptAnswer = (tabId, kind, id, action, option = "") => evalApp(`return globalThis.expo.modules.SolaraMedia.devPromptAnswer(${[tabId, kind, String(id), action, option].map(jsLiteral).join(",")})`);
-const webKit = (call) => evalApp(`return globalThis.expo.modules.SolaraWebKit.${call}`);
-const exts = (call) => evalApp(`return globalThis.expo.modules.SolaraExtensions.${call}`);
-const extPath = join(scratch, "fixture-ext");
+
+const extPath = join(data, "fixture-ext");
 const extensionPagesOpenedAsTabs = new Set();
 cpSync(resolve(new URL(".", import.meta.url).pathname, "fixtures/ext"), extPath, { recursive: true });
-const extPopupPath = join(scratch, "fixture-ext-popup");
+const extPopupPath = join(data, "fixture-ext-popup");
 function writePopupExtension({ welcome = false } = {}) {
   rmSync(extPopupPath, { recursive: true, force: true });
   mkdirSync(extPopupPath, { recursive: true });
@@ -929,14 +977,11 @@ function fixtureCrx() {
   return (crxCache = Buffer.concat([prefix, header, zip]));
 }
 const onScreenWindows = () => windowsOf(pid);
-const browserOf = (tabId) => evalApp(`
-  const key = Object.entries(ac.pageState.getState().browsers ?? {}).find(([, t]) => t === ${jsLiteral(tabId)})?.[0];
-  return key == null ? null : Number(key);
-`);
+
 async function pageFor(tabId, urlPart) {
   const candidates = (await targets()).filter((t) => t.type === "page" && t.url.includes(urlPart));
   if (candidates.length <= 1) return candidates[0];
-  await evalApp(`return ac.webviews.get(${jsLiteral(tabId)})?.executeJavaScript(${jsLiteral(`window.__acTab = ${jsLiteral(tabId)}`)})`);
+  await driver.page(tabId, "executeJavaScript", `window.__acTab = ${jsLiteral(tabId)}`);
   await sleep(200);
   for (const t of candidates) {
     const r = await cdp(t, "Runtime.evaluate", { expression: "String(window.__acTab)", returnByValue: true }).catch(() => null);
@@ -949,7 +994,7 @@ let first;
 let personal = null;
 const eventsOf = async (tabId) => {
   const browser = await browserOf(tabId);
-  return browser ? evalApp(`return globalThis.expo.modules.SolaraCEF.devEvents(${jsLiteral(browser)})`) : [];
+  return browser ? driver.engine("devEvents", browser) : [];
 };
 class CredentialFixtureFailure extends Error {}
 const credentialWait = (phase, test, timeout) => until(phase, test, timeout).catch((error) => {
@@ -963,50 +1008,50 @@ const assertNoCredentialMarkers = (records, markers) => {
 };
 const assertCredentialLogs = (markers) => {
   const files = ["dev-console.log", "js-errors.1.log"].map((file) => join(data, file));
-  const logs = [instance.output(), instance.jsErrors(), ...files.filter(existsSync).map((file) => readFileSync(file, "utf8"))];
+  const logs = [instance.output(), ...files.filter(existsSync).map((file) => readFileSync(file, "utf8"))];
   assertNoCredentialMarkers(logs, markers);
 };
 const state = () =>
-  evalApp(`const s = ac.store.getState(); const w = s.windows[${jsLiteral(mainWindow)}] ?? Object.values(s.windows).filter((w) => !w.incognito && w.kind !== "small").sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))[0];
-    return { windowId: w?.id, profileId: w?.profileId, tabs: (w?.tabIds ?? []).map((id) => ({ id, url: s.tabs[id]?.url, title: s.tabs[id]?.title, favicon: s.tabs[id]?.favicon?.slice(0, 40), adoptId: s.tabs[id]?.adoptId, profileId: s.tabs[id]?.profileId, loading: s.live[id]?.isLoading, back: s.live[id]?.canGoBack, fwd: s.live[id]?.canGoForward })), active: w ? w.activeTabIds[w.profileId] : null, windows: Object.keys(s.windows).length, profiles: s.profileOrder };`);
+  driver.read(workspace => { const s = workspace; const w = s.windows[mainWindow] ?? Object.values(s.windows).filter((w) => !w.incognito && w.kind !== "small").sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))[0];
+    return { windowId: w?.id, profileId: w?.profileId, tabs: (w?.tabIds ?? []).map((id) => ({ id, url: s.tabs[id]?.url, title: s.tabs[id]?.title, favicon: s.tabs[id]?.favicon?.slice(0, 40), adoptId: s.tabs[id]?.adoptId, profileId: s.tabs[id]?.profileId, loading: s.live[id]?.isLoading, back: s.live[id]?.canGoBack, fwd: s.live[id]?.canGoForward })), active: w ? w.activeTabIds[w.profileId] : null, windows: Object.keys(s.windows).length, profiles: s.profileOrder }; });
 
 // MARK: Helpers
 
 const openTab = async (url, title, background = false) => {
   const before = new Set((await state()).tabs.map((t) => t.id));
-  await evalApp(`ac.actions.openUrls([${jsLiteral(url)}], ${jsLiteral(mainWindow)}); return true`);
+  await driver.openUrls([url], mainWindow);
   const tab = await until(`a tab for ${url}`, async () => (await state()).tabs.find((t) => !before.has(t.id) && t.title === title && !t.loading), 15000);
   if (background) {
-    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+    await driver.activate(first.id);
     await until("A shown", async () => (await state()).active === first.id);
   }
   return tab;
 };
-const closeTab = (id) => evalApp(`ac.store.getState().closeTab(${jsLiteral(id)}); return true`);
-const personalWindow = () => evalApp(`return Object.values(ac.store.getState().windows).find((w) => !w.incognito && w.kind !== "small" && w.profileId === "default")?.id ?? null`);
+const closeTab = (id) => driver.closeTab(id);
+const personalWindow = () => driver.read(workspace => { return Object.values(workspace.windows).find((w) => !w.incognito && w.kind !== "small" && w.profileId === "default")?.id ?? null });
 const showPersonalProfile = async () => {
-  mainWindow = await personalWindow() ?? await evalApp(`return ac.actions.openWindow({ profileId: "default" });`);
+  mainWindow = await personalWindow() ?? await driver.openWindow({ profileId: "default" });
   await until("Personal shown in the fixture window", async () => (await state()).profileId === "default", 10000);
 };
 const shownAndMounted = async (id) => {
-  await evalApp(`ac.actions.switchToTab(${jsLiteral(id)}); return true`);
-  await until(`${id}'s WebView`, () => evalApp(`return !!ac.webviews.get(${jsLiteral(id)})`), 15000);
+  await driver.activate(id);
+  await until(`${id}'s WebView`, () => driver.mounted(id), 15000);
 };
 const freshTab = async (url) => {
-  const id = await evalApp(`return ac.store.getState().newTab(${jsLiteral(mainWindow)}, { url: ${jsLiteral(url)} })`);
+  const id = await driver.command("newTab", mainWindow, { url: url });
   await shownAndMounted(id);
-  await until(`${url} loaded`, () => evalApp(`const s = ac.store.getState(); return s.tabs[${jsLiteral(id)}]?.url && !s.live[${jsLiteral(id)}]?.isLoading ? true : null`));
+  await until(`${url} loaded`, () => driver.read(workspace => { const s = workspace; return s.tabs[id]?.url && !s.live[id]?.isLoading ? true : null }));
   return id;
 };
 const backToA = async () => {
-  await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/a`)}, { userInitiated: true }); return true`);
+  await driver.command("navigate", first.id, `${base}/a`, { userInitiated: true });
   await until("A again", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Page A" && !t.loading));
-  await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+  await driver.activate(first.id);
 };
 const lastEvent = async (tabId, name, test = () => true) => (await eventsOf(tabId)).findLast((x) => x.name === name && test(x.payload ?? {})) ?? null;
-const live = (tabId) => evalApp(`return ac.store.getState().live[${jsLiteral(tabId)}] ?? null`);
-const nativeMedia = (kind) => evalApp(`return expo.modules.SolaraMedia.probe(${jsLiteral(kind)}, "").then(JSON.parse)`);
-const pipWindows = () => cef(`devPictureInPicture()`).catch(() => null);
+const live = (tabId) => driver.read(workspace => { return workspace.live[tabId] ?? null });
+const nativeMedia = (kind) => mediaRows(kind).then(JSON.parse);
+const pipWindows = () => driver.engine("devPictureInPicture").catch(() => null);
 const startVideo = async (tabId, audio) => {
   const t = await pageFor(tabId, "/video");
   const r = await cdp(t, "Runtime.evaluate", { expression: `start(${jsLiteral(audio)})`, awaitPromise: true, userGesture: true, returnByValue: true });
@@ -1015,9 +1060,9 @@ const startVideo = async (tabId, audio) => {
   return t;
 };
 const pipByHand = async (tabId) => {
-  await evalApp(`ac.pageState.setState({ popover: expo.modules.SolaraSettings.setPanePopover(${jsLiteral(tabId)}, "siteControls") }); return true`);
+  await drive("showSiteControls", { tabId });
   return until("a click on Site Controls › Picture in Picture", async () => {
-    const click = await evalApp(`return ac.shell.devClick(${jsLiteral(mainWindow)}, { label: "Picture in Picture", queued: true, wait: 300 })`);
+    const click = await drive("fixtureClick", { windowId: mainWindow, click: { label: "Picture in Picture", queued: true, wait: 300 } });
     return click?.error ? null : click;
   }, 5000);
 };
@@ -1030,7 +1075,7 @@ const appUp = async (logName) => {
   if (exited) await launch(logName);
   await until("the app", async () => {
     try {
-      return await evalApp(`return globalThis.expo.modules.SolaraCEF.engineInfo()`, 3000);
+      return await driver.engine("engineInfo");
     } catch (e) {
       if (exited) throw e;
       return null;
@@ -1062,12 +1107,12 @@ function watchVisibility(target) {
 
 const recovered = new Set();
 async function recoverKept() {
-  await until("the kept instance's dev harness", () => evalApp("return true", 3000).catch(() => null), 30000);
+  await until("the kept instance's native workspace", () => driver.read(state => state.windowOrder.length > 0).catch(() => null), 30000);
   mainWindow = (await state()).windowId;
   recovered.add("boot");
-  const a = await evalApp(`const s = ac.store.getState(); const ids = [...(s.windows[${jsLiteral(mainWindow)}]?.tabIds ?? []), ...Object.keys(s.tabs)];
-    const id = ids.find((i) => s.tabs[i]?.url?.startsWith(${jsLiteral(`${base}/a`)}) && s.tabs[i]?.title === "Page A");
-    return id ? { id, url: s.tabs[id].url, title: "Page A" } : null`);
+  const a = await driver.read(workspace => { const s = workspace; const ids = [...(s.windows[mainWindow]?.tabIds ?? []), ...Object.keys(s.tabs)];
+    const id = ids.find((i) => s.tabs[i]?.url?.startsWith(`${base}/a`) && s.tabs[i]?.title === "Page A");
+    return id ? { id, url: s.tabs[id].url, title: "Page A" } : null });
   if (a) {
     first = a;
     recovered.add("open-url");
@@ -1122,9 +1167,9 @@ try {
   // MARK: Windows, tabs and navigation
 
   await check("boot", async () => {
-    const info = await until("the dev harness", async () => {
+    const info = await until("the native engine", async () => {
       try {
-        return await evalApp(`return globalThis.expo.modules.SolaraCEF.engineInfo()`, 3000);
+        return await driver.engine("engineInfo");
       } catch (e) {
         if (exited) throw e;
         return null;
@@ -1132,19 +1177,19 @@ try {
     }, 90000);
     if (info.engine !== "solaracore") throw new Error(`engine ${info.engine}`);
     const s = await until("a window", async () => ((await state()).windowId ? state() : null), 30000);
-    await evalApp(`ac.store.getState().updateSettings({ warnBeforeQuitting: false }); return true`);
+    await driver.command("updateSettings", { warnBeforeQuitting: false });
     const front = execFileSync("lsappinfo", ["front"]).toString();
     const asn = execFileSync("lsappinfo", ["info", "-only", "pid", front.trim()]).toString();
     if (asn.includes(`=${child.pid}`)) throw new Error("the app took focus");
     mainWindow = s.windowId;
     await sleep(2000);
-    const native = await evalApp(`return ac.shell.windowIds()`);
-    if (native.length !== 1) throw new Error(`windows ${JSON.stringify(native)} (a second JS runtime?)`);
+    const native = await windowIds();
+    if (native.length !== 1) throw new Error(`windows ${JSON.stringify(native)}`);
     return { chromium: info.chromiumVersion, windows: s.windows, tabs: s.tabs.length, pid: child.pid };
   });
 
   const bookmarkOwner = bookmarkOwnershipAcceptance({
-    evalApp, until, scratch, data, stopApp, appUp, exts, extensionWorker, cdp,
+    current: () => instance, ...driver, until, scratch, data, stopApp, appUp, extensionWorker, cdp,
     crashApp: async () => {
       instance.kill();
       await until("the bookmark fixture app to die", async () => exited || !alive(), 5000);
@@ -1160,7 +1205,7 @@ try {
   await check("bookmarks-relaunch-idempotence", bookmarkOwner.relaunchIdempotence);
 
   await check("bookmarks-native-sync-failures", async () => {
-    const result = await evalApp("return ac.bookmarkSyncAcceptance.run()", 90000);
+    const result = await bookmarkSyncFailures(driver, currentWriter);
     assert.equal(result.sameMillisecondFailedAck.rejectedAck, true);
     assert.ok(result.sameMillisecondFailedAck.publishedHLC > result.sameMillisecondFailedAck.previousHLC);
     assert.equal(result.zeroPublicationAndAtomicReplacement.zeroPublication, true);
@@ -1171,13 +1216,12 @@ try {
   });
 
   await check("bookmarks-distribution-default", async () => {
-    const native = "globalThis.expo.modules.SolaraSettings";
     const ownSnapshot = async () => {
-      const value = await evalApp(`return ${native}.bookmarkWriterSnapshot("default")`);
+      const value = await writerSnapshot("default");
       return { ...value, document: JSON.parse(value.document), facts: JSON.parse(value.facts ?? "{}") };
     };
     const waitOwned = () => until("default distribution native bookmark authority", async () => {
-      const value = await evalApp(`return ${native}.bookmarkWriterState()`);
+      const value = await drive("bookmarkOwner");
       let observed;
       try { observed = await ownSnapshot(); } catch (error) { observed = { error: String(error) }; }
       report.say("distribution bookmark authority", { at: new Date().toISOString(), state: value, snapshot: observed });
@@ -1189,15 +1233,15 @@ try {
     await waitOwned();
     const url = `https://bookmark-distribution.example/${randomUUID()}`;
     const title = "Distribution native bookmark";
-    const id = await evalApp(`return ac.bookmarks.addBookmark(${jsLiteral({ profileId: "default", title, url })})`);
+    const id = await (await currentWriter()).mutate("addBookmark", { profileId: "default", title, url });
     const saved = await ownSnapshot();
     assert.ok(saved.document.nodes[id], "default distribution uses the actual native desired document");
     assert.ok(saved.facts[`bm:${id}`], "default distribution uses native edit facts");
-    const directory = join(scratch, "bookmark-distribution-extension");
+    const directory = join(data, "bookmark-distribution-extension");
     mkdirSync(directory, { recursive: true });
     writeFileSync(join(directory, "manifest.json"), JSON.stringify({ manifest_version: 3, name: "Bookmark distribution acceptance", version: "1.0", permissions: ["bookmarks"], background: { service_worker: "worker.js" } }));
     writeFileSync(join(directory, "worker.js"), 'chrome.runtime.onMessage.addListener(() => false); chrome.bookmarks.getTree().then(() => {});\n');
-    const installed = await exts(`install(${jsLiteral(directory)}, "")`);
+    const installed = await driver.engine("exts.install", directory, "");
     assert.ok(installed.id, JSON.stringify(installed));
     const scopeURL = `chrome-extension://${installed.id}/`;
     const wakeWorker = async () => {
@@ -1233,20 +1277,7 @@ try {
       report.say("distribution extension bookmark readback", { scopeURL, worker: worker.id, matches });
       return matches;
     };
-    const rawRefusals = () => evalApp(`
-      const out = [];
-      return ["ac_bookmarks_tree", "ac_bookmarks_apply", "ac_bookmarks_watch"].reduce((previous, name) => previous.then(() =>
-        Promise.resolve().then(() => globalThis.expo.modules.SolaraCEF.engineCall(name, "", '{"ops":[]}'))
-          .then((reply) => { const value = JSON.parse(reply); out.push(typeof value.error === "string"); })
-          .catch(() => { out.push(true); })
-      ), Promise.resolve()).then(() =>
-        Promise.resolve().then(() => ${native}.libraryCommand("applyBookmarks", "", {ops:[]}))
-          .then(() => { out.push(false); }, () => { out.push(true); })
-      ).then(() => {
-        const before=ac.store.getState().bookmarks;
-        out.push(ac.store.setState === undefined && ac.store.subscribe === undefined);
-        return {out,same:JSON.stringify(ac.store.getState().bookmarks)===JSON.stringify(before)};
-      });`);
+    const rawRefusals = () => bookmarkRefusals();
     try {
       await until("native default bookmark reaches Chrome", async () => (await chromeMatches()).length === 1);
       let refusal = await rawRefusals();
@@ -1269,8 +1300,8 @@ try {
       assert.equal((await ownSnapshot()).document.nodes[id]?.url, url);
       return { policy: "distribution launch policy with no initial writer override", overrideRefused: true, nativeFactRecorded: true, chromeMatches: (await chromeMatches()).length, relaunchIdempotent: true };
     } finally {
-      await evalApp(`return ac.bookmarks.removeBookmark("default", ${jsLiteral(id)})`).catch(() => null);
-      await exts(`uninstall(${jsLiteral(installed.id)}, "")`).catch(() => null);
+      await (await currentWriter()).mutate("removeBookmark", id).catch(() => null);
+      await driver.engine("exts.uninstall", installed.id, "").catch(() => null);
       await stopApp();
       await appUp("bookmarks-distribution-restored-default.out.log");
       await waitOwned();
@@ -1278,17 +1309,17 @@ try {
   });
 
   await check("bookmark-url-canonicalization", async () => {
-    const available = await evalApp(`return typeof globalThis.expo.modules.SolaraCEF.devCanonicalBookmarkURL === "function"`);
+    const available = (await driver.engine("devCanonicalBookmarkURL", JSON.stringify("https://example.test/"))).ok;
     assert.equal(available, true, "missing native bookmark URL acceptance adapter; rebuild the Debug app with source-v2.patch");
-    const canonicalize = (input) => cef(`devCanonicalBookmarkURL(${jsLiteral(JSON.stringify(input))})`);
+    const canonicalize = (input) => driver.engine("devCanonicalBookmarkURL", JSON.stringify(input));
     const profile = (await state()).profileId;
     assert.equal(typeof profile, "string", "a regular profile is loaded");
     assert.equal(profile.startsWith("incognito"), false, "bookmark fixtures use a regular profile");
-    const engineProfile = await evalApp(`return globalThis.expo.modules.SolaraSettings.bookmarkWriterSnapshot(${jsLiteral(profile)}).engine`);
+    const engineProfile = await writerSnapshot(profile).then(value => value.engine);
     const engine = async (name, args = {}) => {
       const operation = name === "ac_bookmarks_apply" ? "apply" : "tree";
       const input = JSON.stringify({ operation, engine: engineProfile, ...args });
-      const value = JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraSettings.devBookmarkFault(${jsLiteral(input)})`));
+      const value = JSON.parse(await drive("bookmarkFault", { input }).then(value => value.json));
       assert.equal(value.error, undefined, `${name}: ${JSON.stringify(value)}`);
       return value;
     };
@@ -1399,7 +1430,7 @@ try {
     let previousLifetime = null;
     let priorEnvelope = null;
     const snapshot = async (requireLive = true) => {
-      const value = await cef("notificationDebugSnapshot()");
+      const value = await driver.engine("notificationDebugSnapshot");
       assert.equal(value.protocol, 2);
       assert.equal(value.hub.mode, "memory");
       notificationJournal(value);
@@ -1414,7 +1445,7 @@ try {
       return value;
     };
     const displayed = async () => until("authoritative Chromium displayed callback", async () => {
-      const value = await cef(`notificationDebugDisplayed("", ${jsLiteral(base)})`);
+      const value = await driver.engine("notificationDebugDisplayed", "", base);
       displayedQueries.push(value);
       assert.equal(value.completed, true, "displayed callback completed");
       if (!value.supportsSynchronization) return null;
@@ -1460,14 +1491,14 @@ try {
       return route;
     };
     const authorizationControl = async (op, values = {}) => {
-      const value = await evalApp(`return globalThis.expo.modules.SolaraApp.notificationDebugAuthorization(${jsLiteral({ op, ...values })})`);
+      const value = await fixtureNotification("authorization", { payload: { op, ...values } });
       assert.equal(value.ok, true, `hidden authorization control ${op}`);
       return value;
     };
     const revokedAuthorization = async (delay, setting, calendarSurvivor = false) => {
       const phase = `revocation-${delay}-${setting}-${calendarSurvivor ? "calendar-survivor" : "alone"}`;
-      await cef(`setSiteSetting("", ${jsLiteral(base)}, "notifications", "allow")`);
-      await until(`${phase} starts at effective Allow`, async () => (await cef(`getSiteSettings("", ${jsLiteral(base)})`)).notifications.value === "allow", 5000);
+      await driver.engine("setSiteSetting", "", base, "notifications", "allow");
+      await until(`${phase} starts at effective Allow`, async () => (await driver.engine("getSiteSettings", "", base)).notifications.value === "allow", 5000);
       const before = await snapshot();
       const known = new Set(before.routes.map((route) => route.token));
       await authorizationControl("configure", { holdSettings: delay === "settings", holdConsumption: delay === "consumption" });
@@ -1482,7 +1513,7 @@ try {
       }, 5000);
       assert.equal(delayed.authorizationCalls, 0);
       if (calendarSurvivor) {
-        await evalApp(`globalThis.notificationCalendarSurvivor = { settled: false }; globalThis.expo.modules.SolaraApp.requestNotificationPermission().then((granted) => { globalThis.notificationCalendarSurvivor = { settled: true, granted }; }); return true`);
+        await fixtureNotification("request");
         const shared = await until(`${phase} joins the same pending settings operation`, async () => {
           const value = await authorizationControl("snapshot");
           return value.permissionWaiters === 2 && value;
@@ -1490,16 +1521,16 @@ try {
         assert.equal(shared.settingsCalls, 1);
         assert.equal(shared.authorizationCalls, 0);
       }
-      if (setting === "reset") await cef(`resetSiteSettings("", ${jsLiteral(base)})`);
-      else await cef(`setSiteSetting("", ${jsLiteral(base)}, "notifications", ${jsLiteral(setting)})`);
+      if (setting === "reset") await driver.engine("resetSiteSettings", "", base);
+      else await driver.engine("setSiteSetting", "", base, "notifications", setting);
       const effective = setting === "block" ? "block" : "ask";
-      await until(`${phase} revokes effective permission before release`, async () => (await cef(`getSiteSettings("", ${jsLiteral(base)})`)).notifications.value === effective, 5000);
+      await until(`${phase} revokes effective permission before release`, async () => (await driver.engine("getSiteSettings", "", base)).notifications.value === effective, 5000);
       const released = await authorizationControl(delay === "settings" ? "releaseSettings" : "releaseConsumption");
       assert.equal(released.authorizationCalls, calendarSurvivor ? 1 : 0, `${phase}: revoked site cannot initiate authorization`);
       assert.equal(released.authorizationPending, calendarSurvivor);
       if (calendarSurvivor) {
         await authorizationControl("completeAuthorization", { granted: true });
-        const calendar = await until(`${phase} completes surviving explicit calendar caller`, async () => evalApp(`return globalThis.notificationCalendarSurvivor?.settled ? globalThis.notificationCalendarSurvivor : null`), 5000);
+        const calendar = await until(`${phase} completes surviving explicit calendar caller`, async () => fixtureNotification("survivor"), 5000);
         assert.equal(calendar.granted, true);
       }
       await until(`${phase} settles without delivery`, async () => {
@@ -1515,15 +1546,15 @@ try {
       assert.equal(completed.heldConsumption, 0);
       assert.equal(completed.authorizationPending, false);
       authorizationRevocations.push({ phase, route, effective, delayed, released, completed });
-      await cef(`setSiteSetting("", ${jsLiteral(base)}, "notifications", "allow")`);
-      await until(`${phase} restores Allow before closing its fixture`, async () => (await cef(`getSiteSettings("", ${jsLiteral(base)})`)).notifications.value === "allow", 5000);
+      await driver.engine("setSiteSetting", "", base, "notifications", "allow");
+      await until(`${phase} restores Allow before closing its fixture`, async () => (await driver.engine("getSiteSettings", "", base)).notifications.value === "allow", 5000);
       await page("for (const notification of window.revocationNotifications ?? []) notification.close(); window.revocationNotifications = []; true");
       await removed(route);
       await authorizationControl("reset");
     };
     const respond = async (route, kind) => {
       const identifier = kind === "click" ? "com.apple.UNNotificationDefaultActionIdentifier" : "com.apple.UNNotificationDismissActionIdentifier";
-      const response = await evalApp(`return globalThis.expo.modules.SolaraApp.notificationDebugRespond(${jsLiteral(route.nativeID)}, ${jsLiteral(identifier)})`);
+      const response = await fixtureNotification("respond", { id: route.nativeID, identifier: identifier });
       assert.equal(response.accepted, true, "native response decoder accepted current route");
       assert.ok(response.token, "native action token");
       await until(`Chromium operation completion: ${kind}`, async () => {
@@ -1544,7 +1575,7 @@ try {
     try {
       await until("native startup coverage diagnostics", async () => {
         try {
-          const records = notificationJournal(await cef("notificationDebugSnapshot()"));
+          const records = notificationJournal(await driver.engine("notificationDebugSnapshot"));
           return records.some((row) => row.kind === "coverage-start") && records.some((row) => row.kind === "startup-complete") ? records : null;
         } catch (error) {
           if (!alive()) throw error;
@@ -1553,23 +1584,23 @@ try {
       }, 8000);
       assertNotificationJournal(notificationJournal());
       await notificationWatch.assertZero();
-      assert.equal(await evalApp("return ac.shell.backgroundInstance"), true);
+      assert.equal(await driver.probe("backgroundInstance").then(value => value.hidden), true);
       await until("notification consumer Live after replay", async () => (await snapshot(false)).state === "Live", 10000);
-      initialPermission = (await cef(`getSiteSettings("", ${jsLiteral(base)})`)).notifications;
+      initialPermission = (await driver.engine("getSiteSettings", "", base)).notifications;
       assert.equal(initialPermission.isDefault, true);
       settingTouched = true;
-      await cef(`setSiteSetting("", ${jsLiteral(base)}, "notifications", "allow")`);
-      await until("fixture site notification Allow", async () => (await cef(`getSiteSettings("", ${jsLiteral(base)})`)).notifications.value === "allow", 5000);
+      await driver.engine("setSiteSetting", "", base, "notifications", "allow");
+      await until("fixture site notification Allow", async () => (await driver.engine("getSiteSettings", "", base)).notifications.value === "allow", 5000);
       tab = await openTab(`${base}/notification-fixture/?${notificationRun}`, "Persistent notification fixture");
       target = await pageFor(tab.id, `${base}/notification-fixture/`);
       for (const delay of ["settings", "consumption"]) {
         for (const setting of ["block", "ask", "reset"]) await revokedAuthorization(delay, setting);
       }
       for (const setting of ["block", "ask"]) await revokedAuthorization("settings", setting, true);
-      await cef(`setSiteSetting("", ${jsLiteral(base)}, "notifications", "allow")`);
-      await until("persistent fixture permission restored to Allow", async () => (await cef(`getSiteSettings("", ${jsLiteral(base)})`)).notifications.value === "allow", 5000);
+      await driver.engine("setSiteSetting", "", base, "notifications", "allow");
+      await until("persistent fixture permission restored to Allow", async () => (await driver.engine("getSiteSettings", "", base)).notifications.value === "allow", 5000);
       const click = await post("click");
-      const unsupported = await evalApp(`return globalThis.expo.modules.SolaraApp.notificationDebugRespond(${jsLiteral(click.nativeID)}, "solara.unsupported.action")`);
+      const unsupported = await fixtureNotification("respond", { id: click.nativeID, identifier: "solara.unsupported.action" });
       assert.equal(unsupported.accepted, false, "v1 rejects action buttons before engine dispatch");
       assert.ok((await snapshot()).hub.delivered.some((row) => row.nativeID === click.nativeID));
       await respond(click, "click");
@@ -1586,7 +1617,7 @@ try {
       assert.deepEqual(notificationWorkerEvents.filter((row) => row.run === notificationRun).map((row) => `${row.kind}:${row.title}`).sort(), [`click:${notificationRun}:click`, `close:${notificationRun}:close`].sort(), "no synthetic programmatic-close or duplicate worker event");
       const quitLive = await post("quit-live");
       await post("quit-live-second");
-      const liveID = await evalApp(`return globalThis.expo.modules.SolaraApp.postNotification({ id: "notification-quit-live", title: "App quit removal", body: "native app namespace", silent: true })`);
+      const liveID = await fixtureNotification("post");
       assert.ok(liveID, "native app notification accepted before quit");
       const beforeQuit = await snapshot();
       assert.ok(beforeQuit.hub.delivered.some((row) => row.nativeID === liveID), "quit includes native app notifications as well as engine generations");
@@ -1607,9 +1638,9 @@ try {
       assert.notEqual(beforePrior.B, previousLifetime.B);
       assert.notEqual(notificationRun, previousLifetime.runNonce);
       assert.deepEqual(beforePrior.routes, [], "relaunch does not reconstruct route authority from the notification database");
-      assert.equal(await evalApp(`return globalThis.expo.modules.SolaraApp.notificationDebugRestorePrior(${jsLiteral(priorEnvelope)})`), true, "seed only the hidden native adapter with a prior-process item");
+      assert.equal(await fixtureNotification("restore", { envelope: priorEnvelope }), true, "seed only the hidden native adapter with a prior-process item");
       assert.ok((await snapshot()).hub.delivered.some((row) => row.nativeID === priorEnvelope.nativeID));
-      const prior = await evalApp(`return globalThis.expo.modules.SolaraApp.notificationDebugRespond(${jsLiteral(priorEnvelope.nativeID)}, "com.apple.UNNotificationDefaultActionIdentifier")`);
+      const prior = await fixtureNotification("respond", { id: priorEnvelope.nativeID, identifier: "com.apple.UNNotificationDefaultActionIdentifier" });
       assert.equal(prior.accepted, false);
       assert.equal(prior.error, "priorProcessAction");
       assert.equal(prior.removed, true);
@@ -1636,15 +1667,15 @@ try {
       if (alive()) await attempt(async () => {
         await authorizationControl("reset");
         if (target && !previousLifetime) {
-          await cef(`setSiteSetting("", ${jsLiteral(base)}, "notifications", "allow")`);
+          await driver.engine("setSiteSetting", "", base, "notifications", "allow");
           await page("for (const notification of window.revocationNotifications ?? []) notification.close(); window.revocationNotifications = []; true");
         }
-        await evalApp("delete globalThis.notificationCalendarSurvivor; return true");
+        await fixtureNotification("reset");
       });
       if (settingTouched && alive()) await attempt(async () => {
-        await cef(`setSiteSetting("", ${jsLiteral(base)}, "notifications", "default")`);
+        await driver.engine("setSiteSetting", "", base, "notifications", "default");
         await until("scratch site permission restored", async () => {
-          const setting = (await cef(`getSiteSettings("", ${jsLiteral(base)})`)).notifications;
+          const setting = (await driver.engine("getSiteSettings", "", base)).notifications;
           return setting.isDefault === true && setting.value === initialPermission.value;
         }, 5000);
       });
@@ -1678,12 +1709,12 @@ try {
 
   await check("window-profiles", async () => {
     const home = (await state()).windowId;
-    const titles = (w) => evalApp(`const s = ac.store.getState(); return (s.windows[${jsLiteral(w)}]?.tabIds ?? []).map((i) => s.tabs[i]?.title)`);
+    const titles = (w) => driver.read(workspace => { const s = workspace; return (s.windows[w]?.tabIds ?? []).map((i) => s.tabs[i]?.title) });
     const shows = (w, title) => until(`${title} in ${w}`, async () => ((await titles(w)).includes(title) ? true : null), 15000);
     const cookie = async (urlPart) => (await cdp(await until(urlPart, () => pageTarget(urlPart)), "Runtime.evaluate", { expression: "document.cookie", returnByValue: true })).result.value;
-    const open = (o) => evalApp(`return ac.actions.openWindow(${jsLiteral(o)})`);
-    const close = (w) => evalApp(`ac.store.getState().closeWindow(${jsLiteral(w)}); return true`);
-    const personalTab = await evalApp(`return ac.store.getState().newTab(${jsLiteral(home)}, { url: ${jsLiteral(`${base}/cookie?personal`)} })`);
+    const open = (o) => driver.openWindow(o);
+    const close = (w) => driver.closeWindow(w);
+    const personalTab = await driver.command("newTab", home, { url: `${base}/cookie?personal` });
     await shows(home, "Cookie");
     const steps = [];
     const p1 = await open({ incognito: true, url: `${base}/cookie?private1` });
@@ -1694,9 +1725,9 @@ try {
     await shows(p2, "Page B");
     steps.push("private, reopened at once");
     if ((await cookie("/b?private2")).includes("personal")) throw new Error("the reopened private window sees Personal's cookie");
-    await evalApp(`const s = ac.store.getState(); s.closeTabs([...s.windows[${jsLiteral(p2)}].tabIds]); return true`);
+    await driver.command("closeTabs", await driver.read(s => s.windows[p2].tabIds));
     await sleep(2500);
-    await evalApp(`ac.store.getState().newTab(${jsLiteral(p2)}, { url: ${jsLiteral(`${base}/c?private3`)} }); return true`);
+    await driver.command("newTab", p2, { url: `${base}/c?private3` });
     await shows(p2, "Page C");
     steps.push("private, a tab after its last tab closed");
     await close(p2);
@@ -1707,16 +1738,16 @@ try {
     if ((await cookie("/d?private4")).includes("personal")) throw new Error("a later private window sees Personal's cookie");
     let last = p4;
     for (let round = 0; round < 4; round++) {
-      const next = await evalApp(`const s = ac.store.getState(); s.closeWindow(${jsLiteral(last)}); return ac.actions.openWindow({ incognito: true, url: ${jsLiteral(`${base}/e?churn${round}`)} })`);
+      const next = await driver.closeWindow(last).then(() => driver.openWindow({ incognito: true, url: `${base}/e?churn${round}` }));
       await shows(next, "Page E");
       await sleep(round % 2 ? 200 : 1500);
-      await evalApp(`ac.store.getState().newTab(${jsLiteral(next)}, { url: ${jsLiteral(`${base}/b?churn${round}`)} }); return true`);
+      await driver.command("newTab", next, { url: `${base}/b?churn${round}` });
       await shows(next, "Page B");
       last = next;
     }
     steps.push("private, closed and reopened in one turn (4 rounds)");
     await close(last);
-    const id = await evalApp(`return ac.store.getState().createProfile({ name: "Spare" })`);
+    const id = await driver.command("createProfile", { name: "Spare" });
     const w1 = await open({ profileId: id, url: `${base}/cookie?spare` });
     await shows(w1, "Cookie");
     await close(w1);
@@ -1730,19 +1761,20 @@ try {
     steps.push("profile, reopened later");
     const spare = await cookie("/c?spare3");
     await close(w3);
-    await evalApp(`ac.store.getState().closeTab(${jsLiteral(personalTab)}); return true`);
+    await driver.closeTab(personalTab);
     if (!spare.includes("spare") || spare.includes("personal")) throw new Error(`the profile's window sees "${spare}"`);
     return { steps, spareCookie: spare };
   });
 
   await check("window-size", async () => {
-    const frame = await evalApp(`return ac.shell.windowFrame(${jsLiteral(mainWindow)})`);
-    if (frame?.[2] !== 1360 || frame?.[3] !== 860) throw new Error(`frame ${JSON.stringify(frame)}`);
-    return { frame };
+    const { frame, visibleSize } = await drive("fixtureFrame", { windowId: mainWindow });
+    const expected = [Math.min(1360, visibleSize[0]), Math.min(860, visibleSize[1])];
+    if (frame[2] !== expected[0] || frame[3] !== expected[1]) throw new Error(JSON.stringify({ frame, expected, visibleSize }));
+    return { frame, visibleSize };
   });
 
   await check("open-url", async () => {
-    await evalApp(`ac.actions.openUrls([${jsLiteral(`${base}/a`)}], ${jsLiteral(mainWindow)}); return true`);
+    await driver.openUrls([`${base}/a`], mainWindow);
     const s = await until("tab A titled", async () => {
       const s = await state();
       const t = s.tabs.find((t) => t.url?.startsWith(`${base}/a`));
@@ -1758,20 +1790,20 @@ try {
   await check("visibility", async () => {
     const t = await pageFor(first.id, `${base}/a`);
     const vis = (await cdp(t, "Runtime.evaluate", { expression: "document.visibilityState + '/' + document.hasFocus()", returnByValue: true })).result.value;
-    const windows = (await evalApp(`return globalThis.expo.modules.SolaraCEF.chromeWindows()`)).map((w) => ({ visible: w.visible, alpha: w.alpha, key: w.key, frame: w.frame }));
+    const windows = (await driver.engine("chromeWindows")).map((w) => ({ visible: w.visible, alpha: w.alpha, key: w.key, frame: w.frame }));
     return { page: vis, windows };
   });
 
   await check("occlusion", async () => {
     const allow = !!process.env.SOLARA_ALLOW_OCCLUSION;
-    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+    await driver.activate(first.id);
     await until("A shown", async () => (await state()).active === first.id);
     const t = await pageFor(first.id, `${base}/a`);
     const vis = async () => (await cdp(t, "Runtime.evaluate", { expression: "document.visibilityState", returnByValue: true })).result.value;
     const browser = await browserOf(first.id);
-    const windowNumber = await evalApp(`return globalThis.expo.modules.SolaraCEF.devWindowNumber(${jsLiteral(browser)})`);
-    const chromeSees = async () => (await evalApp(`return globalThis.expo.modules.SolaraCEF.chromeWindows()`)).find((x) => x.window === windowNumber);
-    await evalApp(`return globalThis.expo.modules.SolaraCEF.devWindow(${jsLiteral(windowNumber)}, "cover")`);
+    const windowNumber = await driver.engine("devWindowNumber", browser);
+    const chromeSees = async () => (await driver.engine("chromeWindows")).find((x) => x.window === windowNumber);
+    await driver.engine("devWindow", windowNumber, "cover");
     let samples = [], escape = null, w = null;
     try {
       w = await until("macOS to see the window occluded", async () => {
@@ -1785,13 +1817,13 @@ try {
       if (!allow) {
         const s = await state();
         const before = (await eventsOf(first.id)).filter((x) => x.name === "command" && x.payload?.command === "escape").length;
-        await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).focus()`);
-        await evalApp(`return ac.shell.devKeyEquivalent(${jsLiteral(s.windowId)}, { key: "\u001b", keyCode: 53, modifiers: [], focus: "page" })`);
+        await driver.page(first.id, "focus");
+        await drive("keyPress", { windowId: s.windowId, press: { asKey: true, key: "\u001b", keyCode: 53, modifiers: [], focus: "page" } });
         escape = await until("Esc while covered", async () =>
           (await eventsOf(first.id)).filter((x) => x.name === "command" && x.payload?.command === "escape").length > before ? true : null, 5000);
       }
     } finally {
-      await evalApp(`return globalThis.expo.modules.SolaraCEF.devWindow(${jsLiteral(windowNumber)}, "uncover")`);
+      await driver.engine("devWindow", windowNumber, "uncover");
     }
     const back = await until("visible again", async () => ((await vis()) === "visible" ? "visible" : null), 10000);
     const expected = allow ? "hidden" : "visible";
@@ -1806,21 +1838,21 @@ try {
   });
 
   await check("navigate-back-forward-reload", async () => {
-    await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/b`)}, { userInitiated: true }); return true`);
+    await driver.command("navigate", first.id, `${base}/b`, { userInitiated: true });
     await until("B", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Page B" && t.back));
-    await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).goBack()`);
+    await driver.page(first.id, "goBack");
     await until("back to A", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Page A" && t.fwd));
-    await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).goForward()`);
+    await driver.page(first.id, "goForward");
     await until("forward to B", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Page B"));
     const target = await pageTarget(`${base}/b`);
     await cdp(target, "Runtime.evaluate", { expression: "window.__mark = 1" });
-    await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).reload()`);
+    await driver.page(first.id, "reload");
     await until("reloaded", async () => {
       const t = await pageTarget(`${base}/b`);
       const r = t && (await cdp(t, "Runtime.evaluate", { expression: "String(window.__mark)", returnByValue: true }));
       return r?.result?.value === "undefined";
     });
-    await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/a`)}, { userInitiated: true }); return true`);
+    await driver.command("navigate", first.id, `${base}/a`, { userInitiated: true });
     await until("A again", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Page A" && !t.loading));
     return { ok: true };
   });
@@ -1865,14 +1897,14 @@ try {
   });
 
   await check("evaluate", async () => {
-    const title = await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).evaluate("post('result', JSON.stringify(document.title))")`);
+    const title = await driver.page(first.id, "evaluate", "post('result', JSON.stringify(document.title))");
     if (title !== "Page A") throw new Error(`evaluate gave ${JSON.stringify(title)}`);
-    const script = await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).evaluate("post('result', JSON.stringify(typeof window.Notification))")`);
+    const script = await driver.page(first.id, "evaluate", "post('result', JSON.stringify(typeof window.Notification))");
     return { title, notification: script };
   });
 
   await check("tab-strips", async () => {
-    const tx = await evalApp(`return globalThis.expo.modules.SolaraCEF.tabStrips()`);
+    const tx = await driver.engine("tabStrips");
     const s = await state();
     const strip = tx.strips.find((x) => x.tabs.some((t) => t.key === first.id));
     if (!strip) throw new Error(`no strip names ${first.id}: ${JSON.stringify(tx)}`);
@@ -1885,9 +1917,9 @@ try {
   await check("tab-switch", async () => {
     const s = await state();
     const other = s.tabs.find((x) => x.id !== first.id && x.url);
-    await evalApp(`ac.actions.switchToTab(${jsLiteral(other.id)}); return true`);
+    await driver.activate(other.id);
     await until("switched", async () => (await state()).active === other.id);
-    const back = await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+    const back = await driver.activate(first.id);
     await until("switched back", async () => (await state()).active === first.id);
     return { to: other.id, back };
   });
@@ -1895,13 +1927,13 @@ try {
   await check("cmd-t-cmd-w", async () => {
     const s = await state();
     const before = s.tabs.length;
-    const t = await evalApp(`return ac.shell.devKeyEquivalent(${jsLiteral(s.windowId)}, { key: "t", keyCode: 17, modifiers: ["command"], focus: "page" })`);
+    const t = await drive("keyPress", { windowId: s.windowId, press: { asKey: true, key: "t", keyCode: 17, modifiers: ["command"], focus: "page" } });
     log("  ⌘T:", JSON.stringify(t));
     const afterT = await until("a new tab (⌘T)", async () => {
       const n = await state();
       return n.tabs.length > before || n.active !== s.active ? n : null;
     });
-    const w = await evalApp(`return ac.shell.devKeyEquivalent(${jsLiteral(s.windowId)}, { key: "w", keyCode: 13, modifiers: ["command"], focus: "window" })`);
+    const w = await drive("keyPress", { windowId: s.windowId, press: { asKey: true, key: "w", keyCode: 13, modifiers: ["command"], focus: "window" } });
     await sleep(800);
     const afterW = await state();
     return { t, w, tabs: [before, afterT.tabs.length, afterW.tabs.length] };
@@ -1909,18 +1941,18 @@ try {
 
   await check("cmd-l-from-page", async () => {
     const s = await state();
-    const r = await evalApp(`return ac.shell.devKeyEquivalent(${jsLiteral(s.windowId)}, { key: "l", keyCode: 37, modifiers: ["command"], focus: "page" })`);
+    const r = await drive("keyPress", { windowId: s.windowId, press: { asKey: true, key: "l", keyCode: 37, modifiers: ["command"], focus: "page" } });
     if (!r.fired?.some((f) => f.command === "focusCommandBar")) throw new Error(`⌘L didn't reach the menu: ${JSON.stringify(r)}`);
     return { handledBy: r.handledBy, fired: r.fired.map((f) => f.command) };
   });
 
   await check("tab-keys-from-page", async () => {
     const s = await state();
-    const ctrlTab = await evalApp(`return ac.shell.devKeyEquivalent(${jsLiteral(s.windowId)}, { key: "\t", keyCode: 48, modifiers: ["control"], focus: "page" })`);
+    const ctrlTab = await drive("keyPress", { windowId: s.windowId, press: { asKey: true, key: "\t", keyCode: 48, modifiers: ["control"], focus: "page" } });
     if (!ctrlTab.fired?.some((f) => f.command === "nextTab")) throw new Error(`⌃Tab: ${JSON.stringify(ctrlTab)}`);
     await until("⌃Tab selected the next tab", async () => (await state()).active !== s.active);
     await shownAndMounted(s.active);
-    const next = await evalApp(`return ac.shell.devKeyEquivalent(${jsLiteral(s.windowId)}, { key: "}", keyCode: 30, modifiers: ["command", "shift"], focus: "page" })`);
+    const next = await drive("keyPress", { windowId: s.windowId, press: { asKey: true, key: "}", keyCode: 30, modifiers: ["command", "shift"], focus: "page" } });
     const after = await until("the next tab", async () => {
       const n = await state();
       return n.active !== s.active ? n : null;
@@ -1945,22 +1977,22 @@ try {
     const r = await cdp(t, "Runtime.evaluate", { expression: "JSON.stringify(document.getElementById('next').getBoundingClientRect())", returnByValue: true });
     const box = JSON.parse(r.result.value);
     await cdp(t, "Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 3, y: box.y + box.height / 2 });
-    const status = await until("a status", async () => (await evalApp(`return ac.pageState.getState().pages[${jsLiteral(first.id)}]?.status ?? ""`)) || null, 8000);
+    const status = await until("a status", async () => (await nativePage(first.id).then(page => page?.status ?? "")) || null, 8000);
     return { status };
   });
 
   await check("load-error", async () => {
-    await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, "http://127.0.0.1:9/nothing", { userInitiated: true }); return true`);
+    await driver.command("navigate", first.id, "http://127.0.0.1:9/nothing", { userInitiated: true });
     const e = await until("onLoadError", async () => (await eventsOf(first.id)).find((x) => x.name === "loadError"), 10000);
-    await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/a`)}, { userInitiated: true }); return true`);
+    await driver.command("navigate", first.id, `${base}/a`, { userInitiated: true });
     await until("A again", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Page A" && !t.loading));
     return { loadError: e.payload };
   });
 
   await check("chrome-strings", async () => {
-    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+    await driver.activate(first.id);
     await until("A shown", async () => (await state()).active === first.id);
-    await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, "chrome://version", { userInitiated: true }); return true`);
+    await driver.command("navigate", first.id, "chrome://version", { userInitiated: true });
     await until("chrome://version", async () => (await state()).tabs.find((t) => t.id === first.id && /^(chrome|solara|solara):\/\/version/.test(t.url ?? "") && t.title === "About Version"), 20000);
     try {
       const t = await pageFor(first.id, "chrome://version");
@@ -1970,14 +2002,14 @@ try {
       if (!/^(Solara|Solara)\t/.test(product ?? "") || !credit) throw new Error(`version page: ${product} / ${credit}`);
       return { product, credit };
     } finally {
-      await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/a`)}, { userInitiated: true }); return true`);
+      await driver.command("navigate", first.id, `${base}/a`, { userInitiated: true });
       await until("A again", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Page A" && !t.loading));
     }
   });
 
   await check("context-menu-search", async () => {
-    await evalApp(`return globalThis.expo.modules.SolaraCEF.setSearchEngineName("Acceptance").then(() => true)`);
-    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+    await driver.engine("setSearchEngineName", "Acceptance").then(() => true);
+    await driver.activate(first.id);
     await until("A shown", async () => (await state()).active === first.id);
     await sleep(300);
     let t = await pageFor(first.id, `${base}/a`);
@@ -2001,7 +2033,7 @@ try {
     let e = await rightClick();
     if (!e) {
       log("  context menu: none after 3 right-clicks; reloading the page and trying again");
-      await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).reload()`);
+      await driver.page(first.id, "reload");
       await sleep(1500);
       t = await pageFor(first.id, `${base}/a`);
       e = await rightClick();
@@ -2026,20 +2058,20 @@ try {
   });
 
   await check("duplicate-and-reopen", async () => {
-    const copyId = await evalApp(`const c = ac.store.getState().duplicateTab(${jsLiteral(first.id)}); return typeof c === "string" ? c : c?.id ?? null`);
+    const copyId = await driver.command("duplicateTab", first.id);
     if (!copyId) throw new Error("no copy");
     await until("the copy on A with history", async () => (await state()).tabs.find((t) => t.id === copyId && t.title === "Page A" && t.back && !t.loading), 15000);
-    await evalApp(`ac.store.getState().closeTab(${jsLiteral(copyId)}); return true`);
+    await driver.closeTab(copyId);
     await until("the copy closed", async () => !(await state()).tabs.some((t) => t.id === copyId));
     await sleep(500);
     const before = new Set((await state()).tabs.map((t) => t.id));
-    await evalApp(`ac.store.getState().reopenClosedTab(${jsLiteral(mainWindow)}); return true`);
+    await driver.command("reopenClosedTab", mainWindow);
     const back = await until("the reopened tab with history", async () => {
       const s = await state();
       return s.tabs.find((t) => !before.has(t.id) && t.title === "Page A" && t.back && !t.loading);
     }, 15000);
-    await evalApp(`ac.store.getState().closeTab(${jsLiteral(back.id)}); return true`);
-    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+    await driver.closeTab(back.id);
+    await driver.activate(first.id);
     await until("first tab active", async () => (await state()).active === first.id);
     return { copy: copyId, reopened: back.id };
   });
@@ -2104,16 +2136,16 @@ try {
     return { chooser: { id: chooser.id, title: chooser.title, options: chooser.optionCount }, page: result, retiredFrame: frameChooser.id };
   });
 
-  const chromeUI = (call) => evalApp(`return globalThis.expo.modules.SolaraChromeUI.${call}`);
+
   const chooserOf = (tabId) => promptState(tabId, "deviceChooser");
   const bluetoothChooser = async (unauthorized) => {
-    if (!(await chromeUI(`devShowBluetoothChooser(${jsLiteral(await browserOf(first.id))}, ${jsLiteral(unauthorized)})`))) throw new Error("devShowBluetoothChooser said no (switch off?)");
+    if (!(await engine("chrome.devShowBluetoothChooser", await browserOf(first.id), unauthorized))) throw new Error("devShowBluetoothChooser said no (switch off?)");
     return until("the app's Bluetooth chooser", async () => {
       const c = await chooserOf(first.id);
       return c && (unauthorized ? c.unauthorized : c.optionCount) ? c : null;
     }, 10000);
   };
-  const chooserEvents = () => chromeUI(`devChooserEvents()`);
+  const chooserEvents = () => engine("chrome.devChooserEvents");
   const chooserGone = () => until("the sheet gone", async () => !(await chooserOf(first.id)), 5000);
 
   await check("bluetooth-chooser", async () => {
@@ -2132,7 +2164,7 @@ try {
       assert.ok(Number.isInteger(staleOption) && Number.isInteger(liveOption));
       assert.notEqual(staleOption, liveOption);
       assert.equal(await promptAnswer(first.id, "deviceChooser", chooser.id, "select", String(staleOption)), false);
-      await chromeUI(`devSelectDevice(${chooser.id}, ${staleOption}).then(() => true)`);
+      await engine("chrome.devSelectDevice", chooser.id, staleOption);
       assert.equal((await chooserEvents()).slice(before).some((e) => e.event === "selected"), false);
       assert.equal((await chooserOf(first.id))?.id, chooser.id);
       await promptAnswer(first.id, "deviceChooser", chooser.id, "select", String(liveOption));
@@ -2147,7 +2179,7 @@ try {
   });
 
   await check("bluetooth-settings", async () => {
-    const launches = () => evalApp(`return globalThis.expo.modules.SolaraCEF.devExternalLaunches()`);
+    const launches = () => driver.engine("devExternalLaunches");
     const isSettings = (x) => /Privacy_Bluetooth/.test(x.url ?? "");
     const t = await pageFor(first.id, `${base}/a`);
     try {
@@ -2182,21 +2214,21 @@ try {
     }
   });
 
-  const castState = () => evalApp("return globalThis.expo.modules.SolaraMedia.devCastState().then(JSON.parse)");
+  const castState = () => drive("mediaCast").then(result => JSON.parse(result.json));
   const castDialog = async (tabId) => (await castState()).dialogs?.[tabId] ?? null;
-  const castToggle = (windowId, tabId) => evalApp(`return globalThis.expo.modules.SolaraMedia.devCastToggle(${jsLiteral(windowId)}, ${jsLiteral(tabId)})`);
-  const castAction = (tabId, dialogId, action, value = "") => evalApp(`return globalThis.expo.modules.SolaraMedia.devCastAction(${jsLiteral(mainWindow)}, ${jsLiteral(tabId)}, ${jsLiteral(dialogId)}, ${jsLiteral(action)}, ${jsLiteral(value)})`);
+  const castToggle = (windowId, tabId) => drive("castFixture", { windowId, tabId }).then(result => result.ok);
+  const castAction = (tabId, dialogId, action, value = "") => drive("castFixture", { windowId: mainWindow, tabId, dialogId, operation: action, value }).then(result => result.ok);
 
   await check("cast-dialog", async () => {
     const tab = await openTab(`${base}/a?cast-dialog`, "Page A");
     await shownAndMounted(tab.id);
-    const runCast = () => evalApp(`ac.runCommand({ command: "cast", windowId: ${jsLiteral(mainWindow)} }); return ac.commandHandlers.stats();`);
-    const before = await evalApp("ac.commandHandlers.setEnabled(false); return ac.commandHandlers.stats();");
+    const runCast = async () => { await commandMenu({ command: "cast", windowId: mainWindow }); await nativeOnly(); };
+    await nativeOnly();
     const waitDialog = (id = tab.id) => until("the native Cast dialog", () => castDialog(id), 10000);
     const waitClosed = (id = tab.id) => until("the native Cast dialog closed", async () => !(await castDialog(id)), 5000);
     try {
-      const calls = await runCast();
-      if (calls.calls !== before.calls || calls.blocked !== before.blocked) throw new Error("Cast ran in the JS command handler");
+      await runCast();
+
       const dialog = await waitDialog();
       const routes = await until("the native profile watch", async () => {
         const { routes } = await castState();
@@ -2209,8 +2241,8 @@ try {
       if (replacement.id === dialog.id || await castAction(tab.id, dialog.id, "dismiss")) throw new Error("stale Cast receipt");
       if (!castSafe) {
         const home = (await state()).profileId;
-        const work = await evalApp('return ac.store.getState().createProfile({ name: "Cast Work" })');
-        const switchTo = (profile) => evalApp(`ac.actions.switchProfile(${jsLiteral(mainWindow)}, ${jsLiteral(profile)}); return true`);
+        const work = await driver.command("createProfile", { name: "Cast Work" });
+        const switchTo = (profile) => driver.command("switchProfile", mainWindow, profile);
         try {
           await switchTo(work);
           await waitClosed();
@@ -2223,11 +2255,11 @@ try {
       }
       await closeTab(tab.id);
       await waitClosed();
-      const safeMode = castSafe ? await evalApp("return ac.native.status().safeMode") : null;
+      const safeMode = castSafe ? await drive("safeModeReason").then(value => value.reason) : null;
       if (castSafe && safeMode !== "option") throw new Error(`Cast safe mode is ${safeMode}`);
       return { header: dialog.header, sinks: dialog.sinks.length, routeProfiles: Object.keys(routes), safeMode };
     } finally {
-      await evalApp("ac.commandHandlers.setEnabled(true); return true;");
+      await nativeOnly();
       await closeTab(tab.id).catch(() => null);
     }
   });
@@ -2236,9 +2268,7 @@ try {
     await shownAndMounted(first.id);
     const routesNow = async () => Object.values((await castState()).routes ?? {}).flat();
     const dialogNow = () => castDialog(first.id);
-    const castButton = () => evalApp(`return globalThis.expo.modules.SolaraToolbar.devToolbar(
-      ${jsLiteral(mainWindow)}, ${jsLiteral(first.id)}
-    ).then(JSON.parse).then((bar) => bar.extensions.some((button) => button.id === "ext-cast"));`);
+    const castButton = () => readToolbar(mainWindow, first.id).then(JSON.parse).then(bar => bar.extensions.some(button => button.id === "ext-cast"));
     const openDialog = async () => {
       if (!(await castToggle(mainWindow, first.id))) throw new Error("native Cast refused the page");
       return until("the test sink in the native Cast dialog", async () => {
@@ -2289,25 +2319,25 @@ try {
 
   await check("theme-commit", async () => {
     const tab = await openTab(`${base}/red-header?commit`, "Red header");
-    const color = () => evalApp(`return ac.store.getState().live[${jsLiteral(tab.id)}]?.themeColor ?? null`);
+    const color = () => driver.read(workspace => { return workspace.live[tab.id]?.themeColor ?? null });
     const settled = (title) => until(title, async () => (await state()).tabs.find((t) => t.id === tab.id && t.title === title && !t.loading));
     try {
       await until("the red header's colour", async () => (await color()) === "#C80000", 5000);
       const failed = "http://127.0.0.1:9/theme-commit";
-      await evalApp(`ac.store.getState().navigate(${jsLiteral(tab.id)}, ${jsLiteral(failed)}, { userInitiated: true }); return true`);
+      await driver.command("navigate", tab.id, failed, { userInitiated: true });
       await until("the error page", async () => (await state()).tabs.find((t) => t.id === tab.id && t.url === failed && !t.loading), 10000);
       await sleep(100);
       const error = await color();
 
-      await evalApp(`ac.store.getState().navigate(${jsLiteral(tab.id)}, ${jsLiteral(`${base}/red-header?bf`)}, { userInitiated: true }); return true`);
+      await driver.command("navigate", tab.id, `${base}/red-header?bf`, { userInitiated: true });
       await settled("Red header");
       await until("red again", async () => (await color()) === "#C80000", 5000);
       const red = await pageFor(tab.id, "/red-header?bf");
       await cdp(red, "Runtime.evaluate", { expression: "window.__bf = 1" });
-      await evalApp(`ac.store.getState().navigate(${jsLiteral(tab.id)}, ${jsLiteral(`${base}/c?bf`)}, { userInitiated: true }); return true`);
+      await driver.command("navigate", tab.id, `${base}/c?bf`, { userInitiated: true });
       await settled("Page C");
       await until("Page C's colour", async () => (await color()) === "#FFFFFF", 5000);
-      await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).goBack()`);
+      await driver.page(tab.id, "goBack");
       await settled("Red header");
       const back = await pageFor(tab.id, "/red-header?bf");
       const cached = (await cdp(back, "Runtime.evaluate", { expression: "String(window.__bf)", returnByValue: true })).result.value === "1";
@@ -2317,7 +2347,7 @@ try {
       return { error, restored };
     } finally {
       await closeTab(tab.id);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await driver.activate(first.id);
     }
   });
 
@@ -2326,7 +2356,7 @@ try {
     for (const [path, title, want] of [["/mixed-header", "Mixed header", [231, 231, 232]], ["/oklch-painted", "Oklch painted", [46, 46, 46]], ["/clear-mixed-header", "Clear mixed header", [18, 52, 86]], ["/alpha-header", "Alpha header", [255, 102, 102]]]) {
       const tab = await openTab(`${base}${path}`, title);
       try {
-        const color = () => evalApp(`return ac.store.getState().live[${jsLiteral(tab.id)}]?.themeColor ?? null`);
+        const color = () => driver.read(workspace => { return workspace.live[tab.id]?.themeColor ?? null });
         const near = (c) => !!c && want.every((v, i) => Math.abs(parseInt(c.slice(1 + 2 * i, 3 + 2 * i), 16) - v) <= 2);
         seen[path] = await until(`${title}'s colour`, async () => ((c) => (near(c) ? c : null))(await color()), 5000).catch(color);
         if (!near(seen[path])) throw new Error(`${title} reports ${seen[path]}, not about rgb(${want.join(", ")}): ${JSON.stringify(seen)}`);
@@ -2334,15 +2364,15 @@ try {
         await closeTab(tab.id);
       }
     }
-    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+    await driver.activate(first.id);
     return seen;
   });
 
   await check("user-selection", async () => {
-    const searchBefore = await evalApp(`return ac.store.getState().settings.showSelectionSearch === true`);
-    await evalApp(`ac.store.getState().updateSettings({ showSelectionSearch: true }); return true`);
-    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
-    await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/text`)}, { userInitiated: true }); return true`);
+    const searchBefore = await driver.read(workspace => { return workspace.settings.showSelectionSearch === true });
+    await driver.command("updateSettings", { showSelectionSearch: true });
+    await driver.activate(first.id);
+    await driver.command("navigate", first.id, `${base}/text`, { userInitiated: true });
     await until("the text page", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Text" && !t.loading));
     try {
       const t = await pageFor(first.id, `${base}/text`);
@@ -2357,7 +2387,7 @@ try {
         (await eventsOf(first.id)).findLast((x) => x.name === "pageMessage" && x.payload?.kind === "selection" && x.payload?.data), 6000);
       return { text: String(JSON.stringify(e.payload.data)).slice(0, 80) };
     } finally {
-      await evalApp(`ac.store.getState().updateSettings({ showSelectionSearch: ${jsLiteral(searchBefore)} }); return true`).catch(() => null);
+      await driver.command("updateSettings", { showSelectionSearch: searchBefore }).catch(() => null);
       await backToA();
     }
   });
@@ -2376,23 +2406,21 @@ try {
       if (Object.keys(entry.payload).length !== 1) throw new Error("password diagnostics exposed offer fields");
       return entry.t;
     }, 10000);
-    const media = "globalThis.expo.modules.SolaraMedia";
-    const currentOffer = (phase) => credentialWait(`the ${phase} offer's native card`, () => evalApp(`return ${media}.devPromptState(${jsLiteral(first.id)})
-      .then((s) => JSON.parse(s).password?.state === ${jsLiteral(phase)} || null)`), 10000);
+    const currentOffer = (phase) => credentialWait(`the ${phase} offer's native card`, () => promptState(first.id, "password").then(prompt => prompt?.state === phase || null), 10000);
     const answerCurrent = async (phase, action, edits) => {
       await currentOffer(phase);
-      const before = (await evalApp(`return ${media}.devCredentialOutcomes()`)).count;
-      if (edits?.password) await evalApp(`return ${media}.devCredentialEdit(${jsLiteral(edits.password)}).then(() => true)`);
-      await credentialWait(`the ${phase} card takes the answer`, () => evalApp(`return ${media}.devPromptAnswer(${jsLiteral(first.id)}, "password", "", ${jsLiteral(action)}, "").then((fired) => fired || null)`), 5000);
+      const before = (await drive("credentialOutcomes")).count;
+      if (edits?.password) await drive("credentialEdit", { text: edits.password }).then(r => r.ok);
+      await credentialWait(`the ${phase} card takes the answer`, () => promptAnswer(first.id, "password", "", action).then(fired => fired || null), 5000);
       const outcome = await credentialWait(`the ${phase} answer's outcome`, async () => {
-        const seen = await evalApp(`return ${media}.devCredentialOutcomes()`);
+        const seen = await drive("credentialOutcomes");
         return seen.count > before ? seen.last : null;
       }, 10000);
       if (outcome !== "applied") throw new CredentialFixtureFailure(`the ${phase} answer was ${outcome}`);
-      const again = await evalApp(`return ${media}.devCredentialReplay(${jsLiteral(action)})`);
+      const again = await drive("credentialReplay", { operation: action }).then(value => value.ok);
       if (again === "applied") throw new CredentialFixtureFailure(`the ${phase} receipt answered twice`);
     };
-    await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/login`)}, { userInitiated: true }); return true`);
+    await driver.command("navigate", first.id, `${base}/login`, { userInitiated: true });
     await credentialWait("the login page", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Login" && !t.loading));
     const typedIn = [];
     try {
@@ -2411,9 +2439,9 @@ try {
       await phaseAfter("save", beforeSave);
       await answerCurrent("save", "save");
       const loginOrigin = `${base}/`;
-      const loginExists = (value) => evalApp(`return globalThis.expo.modules.SolaraCEF.getPassword("", ${jsLiteral(loginOrigin)}, ${jsLiteral(username)}).then((r) => r?.password === ${jsLiteral(value)})`);
+      const loginExists = (value) => driver.engine("getPassword", "", loginOrigin, username).then((r) => r?.password === value);
       await credentialWait("the saved login", () => loginExists(password), 10000);
-      await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/login?again`)}, { userInitiated: true }); return true`);
+      await driver.command("navigate", first.id, `${base}/login?again`, { userInitiated: true });
       await credentialWait("the login page again", async () => (await state()).tabs.find((t) => t.id === first.id && t.url?.endsWith("/login?again") && !t.loading));
       const t2 = await pageFor(first.id, `${base}/login?again`);
       typedIn.push(t2);
@@ -2433,10 +2461,10 @@ try {
       await credentialWait("the edited password", () => loginExists(editedPassword), 10000);
       assertNoCredentialMarkers(await eventsOf(first.id), markers);
       assertCredentialLogs(markers);
-      await cef(`deletePassword("", ${jsLiteral(loginOrigin)}, ${jsLiteral(username)})`);
+      await driver.engine("deletePassword", "", loginOrigin, username);
       const getUser = "get-form-user";
       const getPassword = "get-form-value";
-      await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/login?get`)}, { userInitiated: true }); return true`);
+      await driver.command("navigate", first.id, `${base}/login?get`, { userInitiated: true });
       await credentialWait("the GET login page", async () => (await state()).tabs.find((t) => t.id === first.id && t.url?.endsWith("/login?get") && !t.loading));
       const t3 = await pageFor(first.id, `${base}/login?get`);
       typedIn.push(t3);
@@ -2452,8 +2480,8 @@ try {
       await cdp(t3, "Input.dispatchMouseEvent", { type: "mouseReleased", ...at3, buttons: 0 });
       await phaseAfter("save", beforeGet);
       await answerCurrent("save", "save");
-      await credentialWait("the GET form's saved login", () => evalApp(`return globalThis.expo.modules.SolaraCEF.getPassword("", ${jsLiteral(loginOrigin)}, ${jsLiteral(getUser)}).then((r) => r?.password === ${jsLiteral(getPassword)})`), 10000);
-      await cef(`deletePassword("", ${jsLiteral(loginOrigin)}, ${jsLiteral(getUser)})`);
+      await credentialWait("the GET form's saved login", () => driver.engine("getPassword", "", loginOrigin, getUser).then((r) => r?.password === getPassword), 10000);
+      await driver.engine("deletePassword", "", loginOrigin, getUser);
       return { prompt: "save", update: "update", edited: true, get: true, singleUse: true, diagnosticMarkersAbsent: true };
     } finally {
       for (const target of typedIn) await cdp(target, "Runtime.evaluate", { expression: "document.activeElement?.blur()" }).catch(() => {});
@@ -2465,7 +2493,7 @@ try {
 
   await check("screen-share-activation", async () => {
     const results = [];
-    await cef("setDisplayMediaPicker(true)");
+    await driver.engine("setDisplayMediaPicker", true);
     for (const mode of ["top", "delegated", "denied"]) {
       const url = `${base}/display-activation?mode=${mode}`;
       const tab = await openTab(url, "Display activation");
@@ -2538,14 +2566,14 @@ try {
           assert.equal(pending.requestedActive, true, `${mode} click activation`);
           assert.equal(pending.outcome, "pending", `${mode} picker pending`);
           assert.equal((await requests()).length, before + 1, `${mode} one picker`);
-          await evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCapture(${jsLiteral(tab.id)}, "cancel", "", false)`);
+          await capture(tab.id, "cancel", "", false);
           await until(`${mode} picker canceled`, async () => (await probe())?.outcome === "NotAllowedError", 3000);
           results.push({ mode, command: "trusted-click", ...pending, picker: true, canceled: true });
         }
         await until(`${mode} activation expired`, async () => !(await probe())?.active, 8000);
         await refused("ask", mode === "denied" ? "NotAllowedError" : "InvalidStateError");
       } finally {
-        await evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCapture(${jsLiteral(tab.id)}, "cancel", "", false)`).catch(() => null);
+        await capture(tab.id, "cancel", "", false).catch(() => null);
         await closeTab(tab.id);
       }
     }
@@ -2556,8 +2584,8 @@ try {
     const target = await openTab(`${base}/capture-target?picker`, "Capture Target", true);
     const t = await pageFor(first.id, `${base}/a`);
     try {
-      await evalApp(`return globalThis.expo.modules.SolaraCEF.setDisplayMediaPicker(true).then(() => true)`);
-      await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).reload()`);
+      await driver.engine("setDisplayMediaPicker", true).then(() => true);
+      await driver.page(first.id, "reload");
       await until("A loaded", async () => (await state()).tabs.find((x) => x.id === first.id && x.title === "Page A" && !x.loading), 10000);
       await sleep(500);
       const page = await pageFor(first.id, `${base}/a`);
@@ -2566,9 +2594,9 @@ try {
         userGesture: true,
       });
       const request = await until("onDisplayMediaRequest", async () => (await eventsOf(first.id)).findLast((x) => x.name === "displayMediaRequest"), 10000);
-      const sourceId = await evalApp(`return ac.webviews.get(${jsLiteral(target.id)}).mediaCaptureSourceId()`);
+      const sourceId = await driver.page(target.id, "mediaCaptureSourceId");
       if (!sourceId) throw new Error("no capture source id for the target tab");
-      await evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCapture(${jsLiteral(first.id)}, "tab", ${jsLiteral(target.id)}, false)`);
+      await capture(first.id, "tab", target.id, false);
       const live = await until("a live capture", async () => {
         const v = (await cdp(page, "Runtime.evaluate", { expression: "window.__cap", returnByValue: true })).result.value;
         if (v !== "pending" && v !== "live") throw new Error(`getDisplayMedia: ${v}`);
@@ -2589,11 +2617,11 @@ try {
     const target = await openTab(`${base}/capture-target?stop-startup`, "Capture Target", true);
     const capturerPage = await openTab(`${base}/capturer?t=StopStartup`, "StopStartup", false);
     try {
-      await evalApp(`return globalThis.expo.modules.SolaraCEF.setDisplayMediaPicker(true).then(() => true)`);
-      await evalApp(`return ac.webviews.get(${jsLiteral(capturerPage.id)}).reload()`);
+      await driver.engine("setDisplayMediaPicker", true).then(() => true);
+      await driver.page(capturerPage.id, "reload");
       await until("capture fixture loaded", async () =>
         (await state()).tabs.some((tab) => tab.id === capturerPage.id && tab.title === "StopStartup" && !tab.loading));
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(capturerPage.id)}); return true`);
+      await driver.activate(capturerPage.id);
       await until("capturer is active", async () => (await state()).active === capturerPage.id);
       const page = await pageFor(capturerPage.id, "/capturer?t=StopStartup");
       await until("Solara capture picker installed", async () =>
@@ -2601,12 +2629,12 @@ try {
           expression: "navigator.mediaDevices.getDisplayMedia.__ac === true",
           returnByValue: true,
         })).result.value);
-      const id = jsLiteral(capturerPage.id);
+      const id = capturerPage.id;
       const browserId = await browserOf(capturerPage.id);
-      const source = await evalApp(`return ac.webviews.get(${jsLiteral(target.id)}).mediaCaptureSourceId()`);
+      const source = await driver.page(target.id, "mediaCaptureSourceId");
       assert.ok(source, "fixture tab has a source");
-      const snapshot = () => evalApp(`return globalThis.expo.modules.SolaraChromeUI.displayCaptureState(${jsLiteral(browserId)})`);
-      const stop = () => evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCapture(${id}, "stop", "", false)`);
+      const snapshot = () => engine("chrome.displayCaptureState", browserId);
+      const stop = () => capture(id, "stop", "", false);
       const outcome = () => cdp(page, "Runtime.evaluate", {
         expression: "window.__cap", returnByValue: true,
       }).then((r) => r.result.value);
@@ -2616,7 +2644,7 @@ try {
         await until("picker offer", async () =>
           (await eventsOf(capturerPage.id)).filter((event) => event.name === "displayMediaRequest").length > previous);
       };
-      const approve = () => evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCapture(${id}, "tab", ${jsLiteral(target.id)}, false)`);
+      const approve = () => capture(id, "tab", target.id, false);
       const rejected = async () => until("capture rejected without becoming live", async () => {
         const result = await outcome();
         assert.notEqual(result, "live");
@@ -2638,7 +2666,7 @@ try {
       }
       assert.equal(await outcome(), "pending");
       await until("native Stop while the stream is starting", async () =>
-        evalApp(`return globalThis.expo.modules.SolaraMedia.probe("media.shareBar", ${jsLiteral(mainWindow)}).then((json) => JSON.parse(json).some((row) => row.primary === "Stop Sharing"))`));
+        mediaRows("media.shareBar", mainWindow).then((json) => JSON.parse(json).some((row) => row.primary === "Stop Sharing")));
       assert.equal(await stop(), true);
       const during = await rejected();
       assert.equal((await snapshot()).state, "ended");
@@ -2653,13 +2681,13 @@ try {
   await check("screen-share-handoff", async () => {
     const target = await openTab(`${base}/capture-target?handoff`, "Capture Target", true);
     const capturerPage = await openTab(`${base}/capturer?t=CaptureHandoff`, "CaptureHandoff", false);
-    const id = jsLiteral(capturerPage.id);
+    const id = capturerPage.id;
     try {
-      await evalApp(`return globalThis.expo.modules.SolaraCEF.setDisplayMediaPicker(true).then(() => true)`);
-      await evalApp(`return ac.webviews.get(${id}).reload()`);
+      await driver.engine("setDisplayMediaPicker", true).then(() => true);
+      await driver.page(id, "reload");
       await until("handoff fixture loaded", async () =>
         (await state()).tabs.some((tab) => tab.id === capturerPage.id && tab.title === "CaptureHandoff" && !tab.loading));
-      await evalApp(`ac.actions.switchToTab(${id}); return true`);
+      await driver.activate(id);
       await until("capturer is active", async () => (await state()).active === capturerPage.id);
       const page = await pageFor(capturerPage.id, "/capturer?t=CaptureHandoff");
       await until("Solara capture picker installed", async () =>
@@ -2668,7 +2696,7 @@ try {
           returnByValue: true,
         })).result.value);
       const browserId = await browserOf(capturerPage.id);
-      const snapshot = (id) => evalApp(`return globalThis.expo.modules.SolaraChromeUI.displayCaptureState(${jsLiteral(id)})`);
+      const snapshot = (id) => engine("chrome.displayCaptureState", id);
       const trackState = (page) => cdp(page, "Runtime.evaluate", {
         expression: "window.__stream?.getVideoTracks()[0]?.readyState", returnByValue: true,
       }).then((r) => r.result.value);
@@ -2676,21 +2704,21 @@ try {
       await cdp(page, "Runtime.evaluate", { expression: "share()", userGesture: true });
       await until("handoff picker", async () =>
         (await eventsOf(capturerPage.id)).findLast((event) => event.name === "displayMediaRequest"));
-      await evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCapture(${id}, "tab", ${jsLiteral(target.id)}, false)`);
+      await capture(id, "tab", target.id, false);
       await until("live before move", async () => (await trackState(page)) === "live");
       assert.equal((await snapshot(browserId)).state, "active");
       const accessEvents = async () => (await eventsOf(capturerPage.id)).filter((event) => event.name === "mediaAccess");
-      const screenAccess = () => evalApp(`return ac.pageState.getState().pages[${id}]?.mediaAccess?.screen === true`);
+      const screenAccess = () => nativePage(id).then(page => page?.mediaAccess?.screen === true);
       await until("screen access before move", screenAccess);
-      const windowId = await evalApp(`return ac.store.getState().moveTabsToWindow([${id}], null)`);
+      const windowId = await driver.command("moveTabsToWindow", [id], null);
       assert.ok(windowId, "move opened a destination window");
       await until("new window owns capturer", async () =>
-        evalApp(`return ac.store.getState().tabs[${id}]?.windowId === ${jsLiteral(windowId)}`));
+        driver.read(workspace => { return workspace.tabs[id]?.windowId === windowId }));
       const moved = await pageFor(capturerPage.id, "/capturer?t=CaptureHandoff");
       assert.equal(moved.id, page.id, "the capturer document survived its handoff");
       const movedBrowser = await browserOf(capturerPage.id);
       await until("Chromium moved the capturer into the destination window", async () => {
-        const { strips } = await cef("tabStrips()");
+        const { strips } = await driver.engine("tabStrips");
         return strips.some((strip) => strip.appWindow === windowId && strip.tabs.some((tab) => tab.key === capturerPage.id));
       });
       await until("capture state restored in moved page", async () =>
@@ -2701,8 +2729,8 @@ try {
       assert.equal(await trackState(moved), "live");
       const beforeStop = (await accessEvents()).at(-1);
       await until("native Stop in the receiving window", async () =>
-        evalApp(`return globalThis.expo.modules.SolaraMedia.probe("media.shareBar", ${jsLiteral(windowId)}).then((json) => JSON.parse(json).some((row) => row.primary === "Stop Sharing"))`));
-      assert.equal(await evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCapture(${id}, "stop", "", false)`), true);
+        mediaRows("media.shareBar", windowId).then((json) => JSON.parse(json).some((row) => row.primary === "Stop Sharing")));
+      assert.equal(await capture(id, "stop", "", false), true);
       await until("video track ended", async () => (await trackState(moved)) === "ended");
       await until("native capture ended", async () => (await snapshot(movedBrowser))?.state === "ended");
       await until("ended event reached moved page", async () => {
@@ -2711,7 +2739,7 @@ try {
       });
       return { windowId, active: true, ended: true };
     } finally {
-      await evalApp(`const s = ac.store.getState(); const w = s.tabs[${id}]?.windowId; if (w && w !== ${jsLiteral(mainWindow)}) s.closeWindow(w); return true`).catch(() => null);
+      await driver.windowFor(id).then(w => w && w !== mainWindow && driver.closeWindow(w)).catch(() => null);
       await closeTab(capturerPage.id).catch(() => null);
       await closeTab(target.id).catch(() => null);
     }
@@ -2720,8 +2748,8 @@ try {
   await check("tab-capture", async () => {
     const target = await openTab(`${base}/capture-target`, "Capture Target", true);
     const other = await openTab(`${base}/d?share-instead`, "Page D", true);
-    await evalApp(`return globalThis.expo.modules.SolaraCEF.setDisplayMediaPicker(false).then(() => true)`);
-    await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).reload()`);
+    await driver.engine("setDisplayMediaPicker", false).then(() => true);
+    await driver.page(first.id, "reload");
     await until("A loaded", async () => (await state()).tabs.find((x) => x.id === first.id && x.title === "Page A" && !x.loading), 10000);
     await sleep(500);
     const t = await pageFor(first.id, `${base}/a`);
@@ -2742,27 +2770,27 @@ try {
         }
         return null;
       }, 8000);
-      const sourceId = await evalApp(`return ac.webviews.get(${jsLiteral(target.id)})?.mediaCaptureSourceId() ?? null`);
+      const sourceId = await driver.page(target.id, "mediaCaptureSourceId");
       const capturer = await browserOf(first.id);
       const instead = await browserOf(other.id);
-      const changed = await evalApp(`return globalThis.expo.modules.SolaraChromeUI.changeCaptureSource(${jsLiteral(capturer)}, ${jsLiteral(instead)})`);
-      if (changed !== true) throw new Error(`changeCaptureSource answered ${changed} (Chrome's last-used profile: ${(await cef(`engineInfo()`)).lastUsedProfile})`);
+      const changed = await engine("chrome.changeCaptureSource", capturer, instead);
+      if (changed !== true) throw new Error(`changeCaptureSource answered ${changed} (Chrome's last-used profile: ${(await driver.engine("engineInfo")).lastUsedProfile})`);
       await sleep(1000);
-      const stopped = await evalApp(`return globalThis.expo.modules.SolaraChromeUI.stopCapture(${jsLiteral(capturer)})`);
+      const stopped = await engine("chrome.stopCapture", capturer);
       const ended = await until("the track ended", async () =>
         (await cdp(t, "Runtime.evaluate", { expression: "window.__cap", returnByValue: true })).result.value === "ended" ? true : null, 8000);
-      const windowNumber = await cef(`devWindowNumber(${jsLiteral(capturer)})`);
+      const windowNumber = await driver.engine("devWindowNumber", capturer);
       const picker = await until("the picker closed", async () => {
-        const children = JSON.parse(await cef(`devWindow(${jsLiteral(windowNumber)}, "children")`));
+        const children = JSON.parse(await driver.engine("devWindow", windowNumber, "children"));
         return children.some((c) => c.visible && c.title.startsWith("Choose what to share")) ? null : "closed";
       }, 5000);
       return { live, access, sourceId: sourceId ? String(sourceId).slice(0, 40) : null, changed, stopped, ended, picker };
     } finally {
       await cdp(t, "Runtime.evaluate", { expression: "window.__stream?.getTracks().forEach((x) => x.stop())" }).catch(() => null);
-      await evalApp(`return globalThis.expo.modules.SolaraCEF.setDisplayMediaPicker(true).then(() => true)`);
+      await driver.engine("setDisplayMediaPicker", true).then(() => true);
       await closeTab(target.id);
       await closeTab(other.id);
-      await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).reload()`);
+      await driver.page(first.id, "reload");
       await until("A loaded", async () => (await state()).tabs.find((x) => x.id === first.id && x.title === "Page A" && !x.loading), 10000);
     }
   });
@@ -2771,17 +2799,17 @@ try {
     const opened = [];
     const pages = {};
     try {
-      await evalApp(`return globalThis.expo.modules.SolaraCEF.setDisplayMediaPicker(true).then(() => true)`);
+      await driver.engine("setDisplayMediaPicker", true).then(() => true);
       for (const [c, t] of [["ff0000", "Red"], ["00ff00", "Green"], ["0000ff", "Blue"]]) opened.push(await openTab(`${base}/solid?c=${c}&t=${t}`, t, true));
       for (const t of ["CallA", "CallB"]) opened.push(await openTab(`${base}/capturer?t=${t}`, t, true));
       const [red, green, blue, callA, callB] = opened;
       const share = async (call, target) => {
-        await evalApp(`ac.actions.switchToTab(${jsLiteral(call.id)}); return true`);
+        await driver.activate(call.id);
         await until(`${call.title} shown`, async () => (await state()).active === call.id);
         const page = await pageFor(call.id, `/capturer?t=${call.title}`);
         await cdp(page, "Runtime.evaluate", { expression: "share()", userGesture: true });
         await until(`${call.title}'s picker`, async () => (await eventsOf(call.id)).findLast((x) => x.name === "displayMediaRequest"), 10000);
-        assert.equal(await evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCapture(${jsLiteral(call.id)}, "tab", ${jsLiteral(target.id)}, true)`), true);
+        assert.equal(await capture(call.id, "tab", target.id, true), true);
         await until(`${call.title} live`, async () => {
           const v = (await cdp(page, "Runtime.evaluate", { expression: "window.__cap", returnByValue: true })).result.value;
           if (v !== "pending" && v !== "live") throw new Error(`${call.title} getDisplayMedia: ${v}`);
@@ -2801,11 +2829,11 @@ try {
         const c = await both();
         return c.A === "red" && c.B === "green" ? c : null;
       }, 10000);
-      const recorded = (await evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCaptureState().then((json) => { const s = JSON.parse(json).shares; return [s[${jsLiteral(callA.id)}]?.capturedTabId === ${jsLiteral(red.id)}, s[${jsLiteral(callB.id)}]?.capturedTabId === ${jsLiteral(green.id)}]; })`));
+      const recorded = (await captureState().then(JSON.stringify).then((json) => { const s = JSON.parse(json).shares; return [s[callA.id]?.capturedTabId === red.id, s[callB.id]?.capturedTabId === green.id]; }));
       if (!(recorded[0] && recorded[1])) throw new Error(`app records before: ${JSON.stringify(recorded)}`);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(blue.id)}); return true`);
+      await driver.activate(blue.id);
       await until("blue shown", async () => (await state()).active === blue.id);
-      const changed = await evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCapture(${jsLiteral(callB.id)}, "retarget", ${jsLiteral(blue.id)}, false)`);
+      const changed = await capture(callB.id, "retarget", blue.id, false);
       if (changed !== true) throw new Error(`share instead answered ${JSON.stringify(changed)}`);
       let after = null;
       try {
@@ -2819,20 +2847,20 @@ try {
       await sleep(1000);
       const settled = await both();
       if (settled.A !== "red" || settled.B !== "blue") throw new Error(`after B's share instead: A ${settled.A} (want red), B ${settled.B} (want blue)`);
-      const records = await evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCaptureState().then((json) => { const s = JSON.parse(json).shares; return { A: s[${jsLiteral(callA.id)}]?.capturedTabId ?? null, B: s[${jsLiteral(callB.id)}]?.capturedTabId ?? null }; })`);
+      const records = await captureState().then(JSON.stringify).then((json) => { const s = JSON.parse(json).shares; return { A: s[callA.id]?.capturedTabId ?? null, B: s[callB.id]?.capturedTabId ?? null }; });
       if (records.A !== red.id || records.B !== blue.id) throw new Error(`app records ${JSON.stringify(records)} (want A ${red.id}, B ${blue.id})`);
       return { before, after: settled, changed, records: { A: "red", B: "blue" } };
     } finally {
       for (const page of Object.values(pages)) await cdp(page, "Runtime.evaluate", { expression: "window.__stream?.getTracks().forEach((x) => x.stop()); true" }).catch(() => null);
       for (const t of opened) await closeTab(t.id).catch(() => null);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
+      await driver.activate(first.id).catch(() => null);
     }
   });
 
   // MARK: Tab lifecycle
 
   await check("share-bar-layout", async () => {
-    const shell = await evalApp(`return !!globalThis.expo.modules.SolaraWindowShell?.active(${jsLiteral(mainWindow)})`);
+    const shell = await drive("layoutActive", { windowId: mainWindow }).then(result => result.active);
     if (!shell) return { skipped: "no native window shell" };
     const opened = [];
     let page = null;
@@ -2840,27 +2868,27 @@ try {
     let restoreRail = null;
     const out = {};
     try {
-      await evalApp(`return globalThis.expo.modules.SolaraCEF.setDisplayMediaPicker(true).then(() => true)`);
+      await driver.engine("setDisplayMediaPicker", true).then(() => true);
       const red = await openTab(`${base}/solid?c=ff0000&t=Red`, "Red", true);
       opened.push(red);
       const call = await openTab(`${base}/capturer?t=CallBand`, "CallBand", true);
       opened.push(call);
       const other = await openTab(`${base}/solid?c=0000ff&t=Blue`, "Blue", true);
       opened.push(other);
-      const describe = async () => JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraWindowShell.describe(${jsLiteral(mainWindow)})`));
+      const describe = async () => JSON.parse(await windowShell(mainWindow));
       const slot = async (tabId) => (await describe())?.split?.overlays?.[tabId] ?? null;
       const shown = async (tabId) => {
-        await evalApp(`ac.actions.switchToTab(${jsLiteral(tabId)}); return true`);
+        await driver.activate(tabId);
         await until(`${tabId} shown`, async () => (await state()).active === tabId);
       };
       await shown(red.id);
       const redPage = await pageFor(red.id, "/solid?c=ff0000&t=Red");
       const inner = async () => (await cdp(redPage, "Runtime.evaluate", { expression: "innerHeight", returnByValue: true })).result.value;
-      const iconsOnly = () => evalApp(`const s = ac.store.getState(); return s.windows[${jsLiteral(mainWindow)}]?.sidebarIconsOnly ?? s.settings.sidebarIconsOnly ?? false`);
+      const iconsOnly = () => driver.read(workspace => { const s = workspace; return s.windows[mainWindow]?.sidebarIconsOnly ?? s.settings.sidebarIconsOnly ?? false });
       const railBefore = await iconsOnly();
-      restoreRail = async () => { if ((await iconsOnly()) !== railBefore) await evalApp(`ac.runCommand({ command: "toggleSidebarIconsOnly", arg: null, windowId: ${jsLiteral(mainWindow)} }); return true`); };
+      restoreRail = async () => { if ((await iconsOnly()) !== railBefore) await commandMenu({ command: "toggleSidebarIconsOnly", arg: null, windowId: mainWindow }); };
       const rail = async (on) => {
-        if ((await iconsOnly()) !== on) await evalApp(`ac.runCommand({ command: "toggleSidebarIconsOnly", arg: null, windowId: ${jsLiteral(mainWindow)} }); return true`);
+        if ((await iconsOnly()) !== on) await commandMenu({ command: "toggleSidebarIconsOnly", arg: null, windowId: mainWindow });
         await until(`the window ${on ? "in" : "out of"} the icons-only rail`, async () => (await iconsOnly()) === on, 3000);
         let last = null;
         return until(`the page settled ${on ? "in" : "out of"} the rail`, async () => {
@@ -2882,7 +2910,7 @@ try {
       page = await pageFor(call.id, "/capturer?t=CallBand");
       await cdp(page, "Runtime.evaluate", { expression: "share()", userGesture: true });
       await until("the picker", async () => (await eventsOf(call.id)).findLast((x) => x.name === "displayMediaRequest"), 10000);
-      await evalApp(`return globalThis.expo.modules.SolaraMedia.devDisplayCapture(${jsLiteral(call.id)}, "tab", ${jsLiteral(red.id)}, true)`);
+      await capture(call.id, "tab", red.id, true);
       await until("the call sharing", async () => {
         const v = (await cdp(page, "Runtime.evaluate", { expression: "window.__cap", returnByValue: true })).result.value;
         if (v !== "pending" && v !== "live") throw new Error(`getDisplayMedia: ${v}`);
@@ -2890,7 +2918,7 @@ try {
       }, 15000);
       await shown(red.id);
       const barRow = async () => {
-        const rows = JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraMedia.probe("media.shareBar", ${jsLiteral(mainWindow)})`));
+        const rows = JSON.parse(await mediaRows("media.shareBar", mainWindow));
         return (Array.isArray(rows) ? rows : rows?.rows ?? []).find((row) => row?.frames?.dismiss) ?? null;
       };
       const placed = await until("the share bar and the page", async () => {
@@ -2903,7 +2931,7 @@ try {
       const pageTop = settledPage.window[1];
       const dismissBottom = settledBar.frames.dismiss[1] + settledBar.frames.dismiss[3];
       out.cover = { pageTop, dismissBottom, page: settledPage.window, dismiss: settledBar.frames.dismiss, placedAt: placed.page.window };
-      await evalApp(`return ac.shell.devSnapshotWindow(${jsLiteral(mainWindow)}, ${jsLiteral(join(data, "share-bar-layout.png"))})`).catch(() => null);
+      await drive("windowSnapshot", { windowId: mainWindow, path: join(data, "share-bar-layout.png") }).then(r => r.value).catch(() => null);
       if (dismissBottom > pageTop + 0.5) throw new Error(`the share bar draws over the page's top instead of pushing it down: ${JSON.stringify(out.cover)}`);
       out.shared = await until("the bar over the shared tab, at full height", async () => {
         const s = await slot(red.id);
@@ -2912,7 +2940,7 @@ try {
       out.inner.bar = await rail(false);
       pushed("the page under the bar", out.inner.full, out.inner.bar);
       out.inner.barRail = await rail(true);
-      await evalApp(`return ac.shell.devSnapshotWindow(${jsLiteral(mainWindow)}, ${jsLiteral(join(data, "share-bar-rail.png"))})`).catch(() => null);
+      await drive("windowSnapshot", { windowId: mainWindow, path: join(data, "share-bar-rail.png") }).then(r => r.value).catch(() => null);
       pushed("the page under the bar in the icons-only rail", out.inner.fullRail, out.inner.barRail);
       await rail(false);
       const [, , , h0] = before.window;
@@ -2929,19 +2957,19 @@ try {
         const s = await slot(other.id);
         return s?.band === 38 ? s : null;
       }, 3000);
-      await evalApp(`ac.store.getState().createSplit([${jsLiteral(other.id)}, ${jsLiteral(red.id)}]); return true`);
+      await driver.split([other.id, red.id]);
       out.split = await until("the bar in both split panes", async () => {
         const [a, b] = [await slot(other.id), await slot(red.id)];
         return a?.band === 38 && b?.band === 38 ? { other: a, red: b } : null;
       }, 3000);
       out.inner.splitBar = await rail(false);
-      const profileId = await evalApp(`return ac.store.getState().windows[${jsLiteral(mainWindow)}].profileId`);
-      second = await evalApp(`return ac.store.getState().createWindow({ url: ${jsLiteral(`${base}/solid?c=00ff00&t=Green`)}, profileId: ${jsLiteral(profileId)}, background: true })`);
-      const describeOf = async (w) => JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraWindowShell.describe(${jsLiteral(w)})`));
-      const greenTab = await until("the second window's tab", () => evalApp(`const s = ac.store.getState(); const w = s.windows[${jsLiteral(second)}]; return w?.profileId === ${jsLiteral(profileId)} ? w.tabIds[0] ?? null : null`), 5000);
+      const profileId = await driver.read(workspace => { return workspace.windows[mainWindow].profileId });
+      second = await driver.command("createWindow", { url: `${base}/solid?c=00ff00&t=Green`, profileId: profileId, background: true });
+      const describeOf = async (w) => JSON.parse(await windowShell(w));
+      const greenTab = await until("the second window's tab", () => driver.read(workspace => { const s = workspace; const w = s.windows[second]; return w?.profileId === profileId ? w.tabIds[0] ?? null : null }), 5000);
       await until("the bar in a second window of the profile", async () => (await describeOf(second))?.shareBand?.shown?.includes(greenTab), 5000);
       const closed = second;
-      await evalApp(`ac.store.getState().closeWindow(${jsLiteral(closed)}); return true`);
+      await driver.closeWindow(closed);
       second = null;
       const dropped = async () => {
         const ids = (await describe())?.shareBandWindows;
@@ -2968,59 +2996,58 @@ try {
       return { h0, h1, closedMs: out.closedMs, inner: out.inner };
     } finally {
       if (page) await cdp(page, "Runtime.evaluate", { expression: "window.__stream?.getTracks().forEach((x) => x.stop()); true" }).catch(() => null);
-      if (second) await evalApp(`ac.store.getState().closeWindow(${jsLiteral(second)}); return true`).catch(() => null);
+      if (second) await driver.closeWindow(second).catch(() => null);
       if (restoreRail) await restoreRail().catch(() => null);
       for (const t of opened) await closeTab(t.id).catch(() => null);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
+      await driver.activate(first.id).catch(() => null);
     }
   });
 
   await check("restore-after-close", async () => {
-    const s = (expr) => evalApp(`const s = ac.store.getState(); return ${expr}`);
     const toB = async (tabId, tag) => {
-      await until(`A?${tag} loaded`, async () => (await s(`s.tabs["${tabId}"]?.title === "Page A" && !s.live["${tabId}"]?.isLoading && !!ac.webviews.get("${tabId}")`)) || null, 15000);
-      await evalApp(`ac.store.getState().navigate(${jsLiteral(tabId)}, ${jsLiteral(`${base}/b?${tag}`)}, { userInitiated: true }); return true`);
-      await until(`B?${tag} with Back`, async () => (await s(`s.tabs["${tabId}"]?.title === "Page B" && s.live["${tabId}"]?.canGoBack && !s.live["${tabId}"]?.isLoading`)) || null, 15000);
+      await until(`A?${tag} loaded`, async () => (await driver.read(async s => s.tabs[tabId]?.title === "Page A" && !s.live[tabId]?.isLoading && await driver.mounted(tabId))) || null, 15000);
+      await driver.command("navigate", tabId, `${base}/b?${tag}`, { userInitiated: true });
+      await until(`B?${tag} with Back`, async () => (await driver.read(async s => s.tabs[tabId]?.title === "Page B" && s.live[tabId]?.canGoBack && !s.live[tabId]?.isLoading)) || null, 15000);
     };
     const backReachesA = async (tabId, tag) => {
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(tabId)}); return true`);
-      await until(`the reopened B?${tag}`, async () => (await s(`s.tabs["${tabId}"]?.title === "Page B" && !s.live["${tabId}"]?.isLoading && !!ac.webviews.get("${tabId}")`)) || null, 15000);
-      const canGoBack = await s(`!!s.live["${tabId}"]?.canGoBack`);
+      await driver.activate(tabId);
+      await until(`the reopened B?${tag}`, async () => (await driver.read(async s => s.tabs[tabId]?.title === "Page B" && !s.live[tabId]?.isLoading && await driver.mounted(tabId))) || null, 15000);
+      const canGoBack = await driver.read(async s => !!s.live[tabId]?.canGoBack);
       if (!canGoBack) return { canGoBack };
-      await evalApp(`return ac.webviews.get(${jsLiteral(tabId)}).goBack()`);
-      const a = await until(`Back to A?${tag}`, async () => (await s(`s.tabs["${tabId}"]?.title === "Page A" && s.tabs["${tabId}"]?.url`)) || null, 10000).catch(() => null);
+      await driver.page(tabId, "goBack");
+      const a = await until(`Back to A?${tag}`, async () => (await driver.read(async s => s.tabs[tabId]?.title === "Page A" && s.tabs[tabId]?.url)) || null, 10000).catch(() => null);
       return { canGoBack, back: a ? new URL(a).pathname + new URL(a).search : null };
     };
     const windowCase = async (tag, close) => {
-      const w = await evalApp(`return ac.store.getState().createWindow({ url: ${jsLiteral(`${base}/a?${tag}`)}, background: true })`);
-      const tabId = await s(`s.windows["${w}"].tabIds[0]`);
+      const w = await driver.command("createWindow", { url: `${base}/a?${tag}`, background: true });
+      const tabId = await driver.read(async s => s.windows[w].tabIds[0]);
       await toB(tabId, tag);
-      const windowsBefore = new Set(await s(`Object.keys(s.windows)`));
+      const windowsBefore = new Set(await driver.read(async s => Object.keys(s.windows)));
       await close(w, tabId);
-      await until(`window ${tag} closed`, async () => !(await s(`!!s.windows["${w}"]`)), 15000);
-      await evalApp(`ac.store.getState().reopenClosedWindow(); return true`);
-      const reopened = await until("the reopened window", async () => (await s(`Object.keys(s.windows)`)).find((id) => !windowsBefore.has(id) && id !== w), 10000);
-      const again = await until("its tab", async () => s(`s.windows["${reopened}"]?.tabIds.find((id) => s.tabs[id]?.url?.includes("/b?${tag}")) ?? null`), 10000);
+      await until(`window ${tag} closed`, async () => !(await driver.read(async s => !!s.windows[w])), 15000);
+      await driver.command("reopenClosedWindow");
+      const reopened = await until("the reopened window", async () => (await driver.read(async s => Object.keys(s.windows))).find((id) => !windowsBefore.has(id) && id !== w), 10000);
+      const again = await until("its tab", async () => driver.read(async s => s.windows[reopened]?.tabIds.find((id) => s.tabs[id]?.url?.includes(`/b?${tag}`)) ?? null), 10000);
       try {
         return await backReachesA(again, tag);
       } finally {
-        await evalApp(`ac.store.getState().closeWindow(${jsLiteral(reopened)}); return true`);
+        await driver.closeWindow(reopened);
       }
     };
     const clickClose = async (windowId) => {
-      const described = await evalApp(`return expo.modules.SolaraApp.devWindowLifecycle("inventory", false)`);
+      const described = await drive("windowInventory");
       const window = described.windows.find((window) => window.id === windowId);
       assert.ok(window, `no AppKit window for ${windowId}`);
-      assert.equal(await cef(`devWindow(${jsLiteral(window.number)}, "close-button")`), "clicked");
+      assert.equal(await driver.engine("devWindow", window.number, "close-button"), "clicked");
     };
-    const warn = await s(`s.settings.warnBeforeClosingWindow`);
+    const warn = await driver.read(async s => s.settings.warnBeforeClosingWindow);
     const results = {};
     try {
-      results.appCommand = await windowCase("r1", (w) => evalApp(`ac.store.getState().closeWindow(${jsLiteral(w)}); return true`));
+      results.appCommand = await windowCase("r1", (w) => driver.closeWindow(w));
       results.closeWarning = await windowCase("r2", async (w) => {
-        await evalApp(`ac.store.getState().newTab(${jsLiteral(w)}, { url: ${jsLiteral(`${base}/c?r2`)}, background: true }); ac.store.getState().updateSettings({ warnBeforeClosingWindow: true }); return true`);
-        await until("two tabs before closing", () => s(`s.windows["${w}"].tabIds.length === 2`));
-        const warning = (action) => evalApp(`return expo.modules.SolaraSettings.devCloseWarning(${jsLiteral(w)}, ${jsLiteral(action)})`);
+        await driver.command("newTab", w, { url: `${base}/c?r2`, background: true }).then(() => driver.command("updateSettings", { warnBeforeClosingWindow: true }));
+        await until("two tabs before closing", () => driver.read(async s => s.windows[w].tabIds.length === 2));
+        const warning = (action) => drive("closeWarning", { windowId: w, operation: action }).then(result => result.result);
         await warning("arm");
         try {
           await clickClose(w);
@@ -3030,24 +3057,24 @@ try {
         }
       });
       results.nativeClose = await windowCase("r3", async (w) => {
-        await evalApp(`ac.store.getState().updateSettings({ warnBeforeClosingWindow: false }); return true`);
+        await driver.command("updateSettings", { warnBeforeClosingWindow: false });
         await clickClose(w);
       });
       const tabCase = async (tag, close) => {
         const tab = await openTab(`${base}/a?${tag}`, "Page A", true);
         await toB(tab.id, tag);
         await close(tab);
-        await until(`tab ${tag} closed`, async () => !(await s(`!!s.tabs["${tab.id}"]`)), 10000);
-        const before = new Set(await s(`s.windows["${mainWindow}"].tabIds`));
-        await evalApp(`ac.store.getState().reopenClosedTab(${jsLiteral(mainWindow)}); return true`);
-        const again = await until("the reopened tab", async () => (await s(`s.windows["${mainWindow}"].tabIds`)).find((id) => !before.has(id)), 10000);
+        await until(`tab ${tag} closed`, async () => !(await driver.read(async s => !!s.tabs[tab.id])), 10000);
+        const before = new Set(await driver.read(async s => s.windows[mainWindow].tabIds));
+        await driver.command("reopenClosedTab", mainWindow);
+        const again = await until("the reopened tab", async () => (await driver.read(async s => s.windows[mainWindow].tabIds)).find((id) => !before.has(id)), 10000);
         try {
           return await backReachesA(again, tag);
         } finally {
           await closeTab(again);
         }
       };
-      const installed = await exts(`install(${jsLiteral(extPath)}, "")`);
+      const installed = await driver.engine("exts.install", extPath, "");
       if (installed?.error) throw new Error(installed.error);
       try {
         const worker = await until("the extension's worker", async () =>
@@ -3060,21 +3087,21 @@ try {
           if (!r.result.value) throw new Error(`chrome.tabs.remove: ${JSON.stringify(r)}`);
         });
       } finally {
-        await exts(`uninstall(${jsLiteral(installed.id)}, "")`);
+        await driver.engine("exts.uninstall", installed.id, "");
       }
       results.windowClose = await (async () => {
         const opener = await pageFor(first.id, `${base}/a`);
         const before = new Set((await state()).tabs.map((t) => t.id));
         await cdp(opener, "Runtime.evaluate", { expression: `window.__r5 = window.open(${jsLiteral(`${base}/a?r5`)}, "_blank"); true`, userGesture: true });
         const tab = await until("the opened tab", async () => (await state()).tabs.find((t) => !before.has(t.id) && t.url?.includes("/a?r5")), 10000);
-        await evalApp(`ac.actions.switchToTab(${jsLiteral(tab.id)}); return true`);
+        await driver.activate(tab.id);
         await toB(tab.id, "r5");
         const page = await pageTarget(`${base}/b?r5`);
         await closeFromPage(page);
-        await until("tab r5 closed", async () => !(await s(`!!s.tabs["${tab.id}"]`)), 10000);
-        const now = new Set(await s(`s.windows["${mainWindow}"].tabIds`));
-        await evalApp(`ac.store.getState().reopenClosedTab(${jsLiteral(mainWindow)}); return true`);
-        const again = await until("the reopened tab", async () => (await s(`s.windows["${mainWindow}"].tabIds`)).find((id) => !now.has(id)), 10000);
+        await until("tab r5 closed", async () => !(await driver.read(async s => !!s.tabs[tab.id])), 10000);
+        const now = new Set(await driver.read(async s => s.windows[mainWindow].tabIds));
+        await driver.command("reopenClosedTab", mainWindow);
+        const again = await until("the reopened tab", async () => (await driver.read(async s => s.windows[mainWindow].tabIds)).find((id) => !now.has(id)), 10000);
         try {
           return await backReachesA(again, "r5");
         } finally {
@@ -3082,7 +3109,7 @@ try {
         }
       })();
     } finally {
-      await evalApp(`ac.store.getState().updateSettings({ warnBeforeClosingWindow: ${jsLiteral(warn)} }); ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
+      await driver.command("updateSettings", { warnBeforeClosingWindow: warn }).then(() => driver.activate(first.id)).catch(() => null);
     }
     const failed = Object.entries(results).filter(([, r]) => !r.canGoBack || !r.back?.startsWith("/a?"));
     if (failed.length) throw new Error(`no Back to A after: ${failed.map(([k, r]) => `${k} ${JSON.stringify(r)}`).join(", ")}`);
@@ -3092,25 +3119,25 @@ try {
   await check("discard-outcomes", async () => {
     const tab = await openTab(`${base}/d?discard`, "Page D", true);
     const browser = await browserOf(tab.id);
-    const renderer = async () => (await evalApp(`return globalThis.expo.modules.SolaraCEF.listTasks()`)).some((t) => t.browserIds?.includes(Number(browser)));
-    const flags = () => evalApp(`const sleeping = !!ac.store.getState().live[${jsLiteral(tab.id)}]?.discarded; return { sleeping, loaded: !sleeping && ac.webviews.has(${jsLiteral(tab.id)}) }`);
-    const raw = (opts) => evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).discard(${jsLiteral(opts)})`);
+    const renderer = async () => (await driver.engine("listTasks")).some((t) => t.browserIds?.includes(Number(browser)));
+    const flags = () => driver.read(async s => { const sleeping = !!s.live[tab.id]?.discarded; return { sleeping, loaded: !sleeping && await driver.mounted(tab.id) }; });
+    const raw = (opts) => driver.page(tab.id, "discard", opts?.unload ?? false);
     try {
       const out = {};
       if (!(await renderer())) throw new Error("no renderer before the discard");
       out.unload = await raw({ unload: true });
       out.afterUnload = { renderer: await renderer(), ...(await flags()) };
-      out.slept = await evalApp(`return globalThis.expo.modules.SolaraStoreAdapter.sleepTab(${jsLiteral(tab.id)})`);
+      out.slept = await sleepTab(tab.id);
       out.afterSleep = { renderer: await until("the renderer gone", async () => ((await renderer()) ? null : "gone"), 5000).catch(() => "still there"), ...(await flags()) };
       out.again = await raw();
       const other = await openTab(`${base}/e?refused`, "Page E", true);
       try {
-        out.refusedSlept = await evalApp(`ac.actions.switchToTab(${jsLiteral(other.id)}); return globalThis.expo.modules.SolaraStoreAdapter.sleepTab(${jsLiteral(other.id)})`);
-        out.refusedFlags = await evalApp(`return !!ac.store.getState().live[${jsLiteral(other.id)}]?.discarded`);
+        out.refusedSlept = await driver.activate(other.id).then(() => sleepTab(other.id));
+        out.refusedFlags = await driver.read(workspace => { return !!workspace.live[other.id]?.discarded });
       } finally {
         await closeTab(other.id);
       }
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(tab.id)}); return true`);
+      await driver.activate(tab.id);
       out.woke = await until("awake", async () => {
         const f = await flags();
         return !f.sleeping && (await renderer()) ? { renderer: true, ...f } : null;
@@ -3125,7 +3152,7 @@ try {
       return out;
     } finally {
       await closeTab(tab.id);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
+      await driver.activate(first.id).catch(() => null);
     }
   });
 
@@ -3149,16 +3176,16 @@ try {
     });
     await new Promise((r) => host.listen(0, "127.0.0.1", r));
     const hostUrl = `http://127.0.0.1:${host.address().port}/`;
-    const reasons = (id) => evalApp(`return ac.webviews.get(${jsLiteral(id)}).reasonsNotToSleep()`);
-    const sleepIfEligible = (id) => evalApp(`return ac.webviews.get(${jsLiteral(id)}).sleepIfEligible()`);
+    const reasons = (id) => driver.page(id, "reasonsNotToSleep");
+    const sleepIfEligible = (id) => driver.page(id, "sleepIfEligible");
     const awake = async (id) => {
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(id)}); return true`);
+      await driver.activate(id);
       await until(`${id} reloaded`, async () => {
-        const l = await evalApp(`const sleeping = !!ac.store.getState().live[${jsLiteral(id)}]?.discarded; return { sleeping, loaded: !sleeping && ac.webviews.has(${jsLiteral(id)}) }`);
+        const l = await driver.read(async s => { const sleeping = !!s.live[id]?.discarded; return { sleeping, loaded: !sleeping && await driver.mounted(id) }; });
         const tab = (await state()).tabs.find((t) => t.id === id);
         return !l.sleeping && l.loaded && tab && !tab.loading ? true : null;
       }, 15000);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await driver.activate(first.id);
       await until("A shown", async () => (await state()).active === first.id);
       await until(`${id} eligible again`, async () => ((await reasons(id))?.length === 0 ? true : null), 5000);
     };
@@ -3181,33 +3208,33 @@ try {
       out.frameEdited = await until("the frame's edit", async () => ((await cdp(hostPage, "Runtime.evaluate", { expression: "window.__edited", returnByValue: true })).result.value === true ? true : null), 5000).catch(() => false);
       out.editedReasons = await reasons(edited.id);
       out.editedSlept = await sleepIfEligible(edited.id);
-      out.editedForced = await evalApp(`return ac.webviews.get(${jsLiteral(edited.id)}).discard()`);
+      out.editedForced = await driver.page(edited.id, "discard");
 
       const audible = await openTab(`${base}/media?sleep-audible`, "Media", false);
       opened.push(audible.id);
       const t = await pageFor(audible.id, `${base}/media?sleep-audible`);
       await cdp(t, "Runtime.evaluate", { expression: "document.getElementById('tone').play(); true", userGesture: true });
       await until("live.playingAudio", async () => (await live(audible.id))?.playingAudio === true, 8000);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await driver.activate(first.id);
       await until("A shown", async () => (await state()).active === first.id);
       out.audibleReasons = await reasons(audible.id);
       out.audibleSlept = await sleepIfEligible(audible.id);
 
       const excepted = await openTab(`${base}/b?sleep-excepted`, "Page B", true);
       opened.push(excepted.id);
-      const before = await cef(`sleepExceptions("")`);
+      const before = await driver.engine("sleepExceptions", "");
       try {
-        out.exceptionSet = await cef(`setSleepExceptions("", ${jsLiteral([...new Set([...(before ?? []), "127.0.0.1"])])})`);
-        out.exceptions = await cef(`sleepExceptions("")`);
+        out.exceptionSet = await driver.engine("setSleepExceptions", "", [...new Set([...(before ?? []), "127.0.0.1"])]);
+        out.exceptions = await driver.engine("sleepExceptions", "");
         out.exceptedReasons = await until("the exception applied", async () => {
           const r = await reasons(excepted.id);
           return r?.includes("siteException") ? r : null;
         }, 5000).catch(() => reasons(excepted.id));
         out.exceptedSlept = await sleepIfEligible(excepted.id);
       } finally {
-        await cef(`setSleepExceptions("", ${jsLiteral(before ?? [])})`);
+        await driver.engine("setSleepExceptions", "", before ?? []);
       }
-      out.exceptionCleared = await cef(`sleepExceptions("")`);
+      out.exceptionCleared = await driver.engine("sleepExceptions", "");
 
       const problems = [];
       if (!Array.isArray(out.plainReasons) || out.plainReasons.length) problems.push(`plain reasons: ${JSON.stringify(out.plainReasons)}`);
@@ -3229,64 +3256,64 @@ try {
       for (const id of opened) await closeTab(id).catch(() => null);
       editor.close();
       host.close();
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
+      await driver.activate(first.id).catch(() => null);
     }
   });
 
   await check("keep-awake-sites", async () => {
-    const setting = () => evalApp(`return ac.store.getState().settings.keepAwakeSites ?? []`);
-    const setSites = (sites) => evalApp(`ac.store.getState().updateSettings({ keepAwakeSites: ${jsLiteral(sites)} }); return true`);
+    const setting = () => driver.read(workspace => { return workspace.settings.keepAwakeSites ?? [] });
+    const setSites = (sites) => driver.command("updateSettings", { keepAwakeSites: sites });
     const before = await setting();
-    const adoptedBefore = await evalApp(`return ac.store.getState().settings.keepAwakeAdoptedProfiles ?? []`);
+    const adoptedBefore = await driver.read(workspace => { return workspace.settings.keepAwakeAdoptedProfiles ?? [] });
     const sub = `https://one.${siteDataDomain}/site-data`;
     const out = {};
     let tab;
     try {
       tab = await openTab(sub, "Site data", true);
-      out.reasonsBefore = await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).reasonsNotToSleep()`);
+      out.reasonsBefore = await driver.page(tab.id, "reasonsNotToSleep");
       await setSites([siteDataDomain]);
       out.engineAll = await until("the list in the engine's own exceptions", async () => {
-        const list = await cef(`sleepExceptions("")`);
+        const list = await driver.engine("sleepExceptions", "");
         return list?.some((domain) => domain === siteDataDomain) ? list : null;
-      }, 5000).catch(() => cef(`sleepExceptions("")`));
+      }, 5000).catch(() => driver.engine("sleepExceptions", ""));
       out.reasonsKept = await until("a subdomain kept awake by its parent", async () => {
-        const reasons = await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).reasonsNotToSleep()`);
+        const reasons = await driver.page(tab.id, "reasonsNotToSleep");
         return reasons?.includes("siteException") ? reasons : null;
-      }, 5000).catch(() => evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).reasonsNotToSleep()`));
-      out.sleptWhileKept = await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).sleepIfEligible()`);
+      }, 5000).catch(() => driver.page(tab.id, "reasonsNotToSleep"));
+      out.sleptWhileKept = await driver.page(tab.id, "sleepIfEligible");
       await setSites([]);
       out.engineCleared = await until("the engine's exceptions cleared", async () => {
-        const list = await cef(`sleepExceptions("")`);
+        const list = await driver.engine("sleepExceptions", "");
         return list && !list.some((domain) => domain === siteDataDomain) ? list : null;
-      }, 5000).catch(() => cef(`sleepExceptions("")`));
-      out.reasonsCleared = await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).reasonsNotToSleep()`);
-      out.chromeSet = await cef(`setSleepExceptions("", ${jsLiteral(["[*.]kept.example"])})`);
-      await evalApp(`ac.store.getState().updateSettings({ keepAwakeAdoptedProfiles: [] }); return true`);
+      }, 5000).catch(() => driver.engine("sleepExceptions", ""));
+      out.reasonsCleared = await driver.page(tab.id, "reasonsNotToSleep");
+      out.chromeSet = await driver.engine("setSleepExceptions", "", ["[*.]kept.example"]);
+      await driver.command("updateSettings", { keepAwakeAdoptedProfiles: [] });
       out.adopted = await until("Chrome's own exception adopted into Settings › Tabs", async () => {
         const sites = await setting();
         return sites.includes("kept.example") ? sites : null;
       }, 5000).catch(setting);
       out.engineAfterAdopting = await until("the adopted list written back", async () => {
-        const list = await cef(`sleepExceptions("")`);
+        const list = await driver.engine("sleepExceptions", "");
         return list?.some((domain) => domain === "kept.example") && !list.some((domain) => domain === "[*.]kept.example") ? list : null;
-      }, 5000).catch(() => cef(`sleepExceptions("")`));
-      const engineNow = (await cef(`sleepExceptions("")`)) ?? [];
-      out.chromeAddedLater = await cef(`setSleepExceptions("", ${jsLiteral([...engineNow, "later.example"])})`);
+      }, 5000).catch(() => driver.engine("sleepExceptions", ""));
+      const engineNow = (await driver.engine("sleepExceptions", "")) ?? [];
+      out.chromeAddedLater = await driver.engine("setSleepExceptions", "", [...engineNow, "later.example"]);
       await setSites([...(await setting()), "other.example"]);
       out.adoptedLater = await until("an exception added in Chrome after adoption kept and adopted", async () => {
         const sites = await setting();
         return sites.includes("later.example") ? sites : null;
       }, 5000).catch(setting);
       out.engineLater = await until("the engine keeping both", async () => {
-        const list = await cef(`sleepExceptions("")`);
+        const list = await driver.engine("sleepExceptions", "");
         return list?.some((domain) => domain === "later.example") && list.some((domain) => domain === "other.example") ? list : null;
-      }, 5000).catch(() => cef(`sleepExceptions("")`));
+      }, 5000).catch(() => driver.engine("sleepExceptions", ""));
       {
         writeFileSync(join(data, ".solara-probe-scratch"), "");
-        const running = async () => JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraStoreAdapter.devTabSleep("status")`)).running;
-        await evalApp(`ac.store.getState().updateSettings({ sleepInactiveTabs: false }); return true`);
+        const running = async () => JSON.parse(await nativeSleep("status")).running;
+        await driver.command("updateSettings", { sleepInactiveTabs: false });
         out.runnerWhenOff = await until("the native runner stopped", async () => ((await running()) === false ? false : null), 5000).catch(() => running());
-        await evalApp(`ac.store.getState().updateSettings({ sleepInactiveTabs: true }); return true`);
+        await driver.command("updateSettings", { sleepInactiveTabs: true });
         out.runnerWhenOn = await until("the native runner running again", async () => ((await running()) === true ? true : null), 5000).catch(() => running());
       }
       const problems = [];
@@ -3303,10 +3330,10 @@ try {
       return out;
     } finally {
       await setSites(before).catch(() => null);
-      await evalApp(`ac.store.getState().updateSettings({ sleepInactiveTabs: true }); return true`).catch(() => null);
-      await evalApp(`ac.store.getState().updateSettings({ keepAwakeAdoptedProfiles: ${jsLiteral(adoptedBefore)} }); return true`).catch(() => null);
+      await driver.command("updateSettings", { sleepInactiveTabs: true }).catch(() => null);
+      await driver.command("updateSettings", { keepAwakeAdoptedProfiles: adoptedBefore }).catch(() => null);
       if (tab) await closeTab(tab.id).catch(() => null);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
+      await driver.activate(first.id).catch(() => null);
     }
   });
 
@@ -3314,19 +3341,19 @@ try {
     const opened = [];
     let capturerPage;
     let capturedPage;
-    const reasons = (id) => evalApp(`return ac.webviews.get(${jsLiteral(id)}).reasonsNotToSleep()`);
-    const waive = (id) => evalApp(`return ac.webviews.get(${jsLiteral(id)}).sleepIfEligible({ waivingPinned: true })`);
+    const reasons = (id) => driver.page(id, "reasonsNotToSleep");
+    const waive = (id) => driver.page(id, "sleepIfEligible", true);
     const pin = async (id) => {
-      await evalApp(`ac.store.getState().pinTabs([${jsLiteral(id)}], true); return true`);
+      await driver.command("pinTabs", [id], true);
       return until(`${id} pinned in Chrome's tab strip`, async () =>
-        (await cef(`tabStrips()`)).strips.flatMap((strip) => strip.tabs).find((tab) => tab.key === id && tab.pinned && !tab.active) ?? null, 10000);
+        (await driver.engine("tabStrips")).strips.flatMap((strip) => strip.tabs).find((tab) => tab.key === id && tab.pinned && !tab.active) ?? null, 10000);
     };
     const out = {};
     try {
       const target = await openTab(`${base}/capture-target?sleep-pinned`, "Capture Target", true);
       opened.push(target.id);
       capturedPage = await pageFor(target.id, `${base}/capture-target?sleep-pinned`);
-      await cef(`setDisplayMediaPicker(false)`);
+      await driver.engine("setDisplayMediaPicker", false);
       const capturer = await openTab(`${base}/b?sleep-pinned-capture`, "Page B");
       opened.push(capturer.id);
       capturerPage = await pageFor(capturer.id, `${base}/b?sleep-pinned-capture`);
@@ -3339,7 +3366,7 @@ try {
         if (value !== "pending" && value !== "live") throw new Error(`getDisplayMedia: ${value}`);
         return value === "live" ? true : null;
       }, 15000);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await driver.activate(first.id);
       await until("A shown", async () => (await state()).active === first.id);
       out.captureStrip = await pin(target.id);
       out.captureReasons = await until("pin and capture reasons together", async () => {
@@ -3370,16 +3397,16 @@ try {
     } finally {
       if (capturerPage) await cdp(capturerPage, "Runtime.evaluate", { expression: "window.__stream?.getTracks().forEach((track) => track.stop()); true" }).catch(() => null);
       for (const id of opened) {
-        await evalApp(`ac.store.getState().pinTabs([${jsLiteral(id)}], false); return true`).catch(() => null);
+        await driver.command("pinTabs", [id], false).catch(() => null);
         await closeTab(id).catch(() => null);
       }
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
+      await driver.activate(first.id).catch(() => null);
     }
   });
 
   await check("native-tab-sleep", async () => {
     writeFileSync(join(data, ".solara-probe-scratch"), "");
-    const dev = async (action) => JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraStoreAdapter.devTabSleep(${jsLiteral(action)})`));
+    const dev = async (action) => JSON.parse(await nativeSleep(action));
     const started = await until("the native runner running by default", async () => ((await dev("status")).running ? true : null), 10000).catch(() => false);
     if (!started) throw new Error(`the native runner isn't running: ${JSON.stringify(await dev("status"))}`);
     const sleeping = async (id) => (await live(id))?.discarded === true;
@@ -3394,9 +3421,9 @@ try {
       return slept;
     };
     const pin = async (id) => {
-      await evalApp(`ac.store.getState().pinTabs([${jsLiteral(id)}], true); return true`);
+      await driver.command("pinTabs", [id], true);
       return until(`${id} pinned in Chrome's tab strip`, async () =>
-        (await cef(`tabStrips()`)).strips.flatMap((strip) => strip.tabs).find((tab) => tab.key === id && tab.pinned && !tab.active) ?? null, 10000);
+        (await driver.engine("tabStrips")).strips.flatMap((strip) => strip.tabs).find((tab) => tab.key === id && tab.pinned && !tab.active) ?? null, 10000);
     };
     const opened = [];
     const out = {};
@@ -3418,11 +3445,11 @@ try {
       await until("live.playingAudio", async () => (await live(audible.id))?.playingAudio === true, 8000);
       const video = await openTab(`${base}/video?native-sleep-pip`, "Video", false);
       opened.push(video.id);
-      await evalApp(`return ac.webviews.get(${jsLiteral(video.id)}).setMuted(true)`);
+      await driver.page(video.id, "setMuted", true);
       const v = await startVideo(video.id, false);
       const entered = await cdp(v, "Runtime.evaluate", { expression: "document.getElementById('v').requestPictureInPicture().then(() => 'ok', (e) => e.name)", awaitPromise: true, userGesture: true, returnByValue: true });
       out.pip = entered.result?.value;
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await driver.activate(first.id);
       await until("A shown", async () => (await state()).active === first.id);
 
       out.normalSweep = (await dev("sweep")).slept ?? [];
@@ -3433,13 +3460,13 @@ try {
       out.protected = { shown: await sleeping(first.id), audible: await sleeping(audible.id), pip: await sleeping(video.id) };
       out.pipStillOpen = !!(await pipWindows())?.find((w) => w.video && w.visible);
 
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(plain.id)}); return true`);
+      await driver.activate(plain.id);
       out.woke = await until("the plain tab awake and reloaded", async () => {
         const tab = (await state()).tabs.find((t) => t.id === plain.id);
         return !(await sleeping(plain.id)) && tab && !tab.loading && tab.title === "Page B" ? true : null;
       }, 15000).catch(() => false);
       out.wokeShownNotReslept = !((await dev("sweep")).slept ?? []).includes(plain.id) && !(await sleeping(plain.id));
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await driver.activate(first.id);
       await until("A shown", async () => (await state()).active === first.id);
 
       const closedUrl = `${base}/c?native-sleep-closed`;
@@ -3465,19 +3492,19 @@ try {
     } finally {
       const reset = await dev("pressure:normal").catch((e) => ({ error: String(e) }));
       for (const id of opened) {
-        await evalApp(`return ac.webviews.get(${jsLiteral(id)})?.exitPictureInPicture?.()`).catch(() => null);
-        await evalApp(`ac.store.getState().pinTabs([${jsLiteral(id)}], false); return true`).catch(() => null);
+        await driver.page(id, "exitPictureInPicture").catch(() => null);
+        await driver.command("pinTabs", [id], false).catch(() => null);
         await closeTab(id).catch(() => null);
       }
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
+      await driver.activate(first.id).catch(() => null);
       if (reset?.pressure !== "normal") throw new Error(`the runner's pressure wasn't reset: ${JSON.stringify(reset)}`);
     }
   });
 
   await check("capture-picture", async () => {
-    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+    await driver.activate(first.id);
     await until("A shown", async () => (await state()).active === first.id);
-    const picture = await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).capturePicture(0.3)`);
+    const picture = await driver.page(first.id, "capturePicture", 0.3);
     if (!picture?.data || !Buffer.from(picture.data, "base64").subarray(0, 2).equals(Buffer.from([0xff, 0xd8])))
       throw new Error(`no JPEG: ${JSON.stringify(picture)?.slice(0, 120)}`);
     return { bytes: Buffer.from(picture.data, "base64").length, frame: picture.frame };
@@ -3486,22 +3513,22 @@ try {
   await check("unresponsive", async () => {
     const busy = await openTab(`${base}/b?busy`, "Page B");
     try {
-      await evalApp(`return ac.webviews.get(${jsLiteral(busy.id)}).focus()`);
-      await evalApp(`return ac.webviews.get(${jsLiteral(busy.id)}).executeJavaScript("setTimeout(() => { document.title = 'Busy'; const end = Date.now() + 40000; while (Date.now() < end); }, 50)")`);
+      await driver.page(busy.id, "focus");
+      await driver.page(busy.id, "executeJavaScript", "setTimeout(() => { document.title = 'Busy'; const end = Date.now() + 40000; while (Date.now() < end); }, 50)");
       await until("the page busy", async () => (await state()).tabs.find((t) => t.id === busy.id && t.title === "Busy"), 10000);
       await sleep(300);
       const s = await state();
-      const sent = await evalApp(`return ac.shell.devKeyEquivalent(${jsLiteral(s.windowId)}, { key: "a", keyCode: 0, modifiers: [], focus: "page" })`);
+      const sent = await drive("keyPress", { windowId: s.windowId, press: { asKey: true, key: "a", keyCode: 0, modifiers: [], focus: "page" } });
       const busyNow = "-";
       const hung = await until("onUnresponsive", async () => (await eventsOf(busy.id)).find((x) => x.name === "unresponsive"), 35000)
         .catch(async (e) => { throw new Error(`${e.message}; page ${busyNow}; key ${JSON.stringify(sent)}; events ${JSON.stringify((await eventsOf(busy.id)).map((x) => x.name).slice(-8))}; active ${(await state()).active === busy.id}`); });
-      await evalApp(`return ac.webviews.get(${jsLiteral(busy.id)}).resolveUnresponsive(false)`);
+      await driver.page(busy.id, "resolveUnresponsive", false);
       const back = await until("onResponsive", async () => (await eventsOf(busy.id)).find((x) => x.name === "responsive"), 45000)
         .catch(async (e) => { throw new Error(`${e.message}; events ${JSON.stringify((await eventsOf(busy.id)).map((x) => x.name).slice(-10))}`); });
       return { unresponsive: !!hung, responsive: !!back };
     } finally {
       await closeTab(busy.id);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await driver.activate(first.id);
     }
   });
 
@@ -3513,7 +3540,7 @@ try {
         const t = await pageFor(tab.id, `${base}/perm-detach?${mode}`);
         await cdp(t, "Runtime.evaluate", { expression: `run(${jsLiteral(mode)})`, awaitPromise: true, returnByValue: true }).catch(() => null);
         await sleep(1000);
-        const crashed = await evalApp(`return ac.pageState.getState().pages[${jsLiteral(tab.id)}]?.crashed ?? null`);
+        const crashed = await nativePage(tab.id).then(page => page?.crashed ?? null);
         const result = crashed ? null : (await cdp(await pageFor(tab.id, `${base}/perm-detach?${mode}`), "Runtime.evaluate", { expression: "window.__r", returnByValue: true }).catch(() => null))?.result?.value;
         seen[mode] = { crashed, result };
         if (crashed || result !== `survived ${mode}`) throw new Error(`removeEventListener on a detached frame's PermissionStatus: ${JSON.stringify(seen)}`);
@@ -3521,7 +3548,7 @@ try {
         await closeTab(tab.id);
       }
     }
-    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+    await driver.activate(first.id);
     return seen;
   });
 
@@ -3546,17 +3573,17 @@ try {
       return { request: request.id, nextRequest: nextRequest.id };
     } finally {
       if (next) await closeTab(next.id);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await driver.activate(first.id);
     }
   });
 
   await check("task-manager", async () => {
     const tab = await openTab(`${base}/c?tasks`, "Page C", true);
-    const call = (args) => evalApp(`return globalThis.expo.modules.SolaraCEF.engineCall("ac_task_manager_open", "", ${jsLiteral(args)})`).then(JSON.parse);
+    const call = (args) => driver.engine("engineCall", "ac_task_manager_open", "", args).then(JSON.parse);
     try {
       const browser = Number(await browserOf(tab.id));
       const task = await until("the tab's task", async () => {
-        const tasks = await evalApp(`return globalThis.expo.modules.SolaraCEF.listTasks()`);
+        const tasks = await driver.engine("listTasks");
         return tasks.find((x) => (x.browserIds ?? []).includes(browser)) ?? null;
       }, 10000);
       const opened = await call(null);
@@ -3570,16 +3597,12 @@ try {
 
   const resourceCall = async (name, args, profile = "") => {
     const started = Date.now();
-    const value = JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraCEF.engineCall(${jsLiteral(name)}, ${jsLiteral(profile)}, ${jsLiteral(typeof args === "string" ? args : JSON.stringify(args))})`, 15000));
+    const value = JSON.parse(await driver.engine("engineCall", name, profile, typeof args === "string" ? args : JSON.stringify(args)));
     return { value, started, ended: Date.now() };
   };
   const resourceRace = async (name, id, { tab, url, windowId }) => {
     const started = Date.now();
-    const value = JSON.parse(await evalApp(`const pending = globalThis.expo.modules.SolaraCEF.engineCall(${jsLiteral(name)}, "", ${jsLiteral(JSON.stringify({ tabIds: [id] }))});
-      const store = ac.store.getState();
-      if (${jsLiteral(windowId)}) store.closeWindow(${jsLiteral(windowId)});
-      else store.navigate(${jsLiteral(tab)}, ${jsLiteral(url)}, { userInitiated: true });
-      return pending`, 15000));
+    const value = JSON.parse(await drive("resourceRace", { name, id, tab, url, targetWindow: windowId }).then(result => result.json));
     return { value, started, ended: Date.now() };
   };
   const resourceRows = (reply, ids, kind) => {
@@ -3607,7 +3630,7 @@ try {
   const resourceSessionId = (tab) => until("the scratch tab's session ID", async () => {
     const browser = Number(await browserOf(tab));
     if (!Number.isInteger(browser) || browser <= 0) return null;
-    const id = await cef(`chromeTabId(${jsLiteral(browser)})`);
+    const id = await driver.engine("chromeTabId", browser);
     return Number.isInteger(id) && id >= 0 ? id : null;
   }, 10000);
   const resourceArguments = async (name) => {
@@ -3622,6 +3645,7 @@ try {
 
   await check("cli-tabs-memory", async () => {
     const tokenData = mkdtempSync(join(scratch, "cli-tabs-"));
+    writeFileSync(join(tokenData, ".solara-probe-scratch"), "", { flag: "wx", mode: 0o600 });
     const marker = randomUUID();
     const normalUrl = `${base}/c?cli-tabs-${marker}`;
     const privateUrl = `${base}/c?cli-tabs-private-${marker}`;
@@ -3629,14 +3653,14 @@ try {
     let privateWindow = null;
     try {
       controlled = await launchInstance(app, {
-        data: tokenData, control: true, onboarded: true,
+        data: tokenData, probe: true, control: true, onboarded: true,
         log: join(scratch, "cli-tabs.out.log"),
         session: fixtureSession({ settings: { cliControl: true }, tabs: [{ id: "cli-memory", url: normalUrl }] }),
         switches: "--disable-audio-output",
         env: { SOLARA_ALLOW_AUDIO: "0", SOLARA_CLI_HOME: join(tokenData, "cli-home"), SOLARA_CLI_BIN_DIR: join(tokenData, "cli-bin") },
       });
-      const evaluate = (code) => controlled.eval(code, { timeout: 15000 });
-      const call = async (name, args) => JSON.parse(await evaluate(`return globalThis.expo.modules.SolaraCEF.engineCall(${jsLiteral(name)}, "", ${jsLiteral(JSON.stringify(args))})`));
+      const controlledDriver = acceptanceProbe(() => controlled);
+      const call = async (name, args) => JSON.parse(await controlledDriver.engine("engineCall", name, "", JSON.stringify(args)));
       const control = JSON.parse(readFileSync(join(tokenData, "Chromium", "SolaraControl.json"), "utf8"));
       assert.equal(control.pid, controlled.pid);
       assert.equal(control.port, controlled.port);
@@ -3658,13 +3682,15 @@ try {
         }
         return rows;
       };
-      await until("the token fixture tab loaded", () => evaluate('const s = ac.store.getState(); return s.tabs["cli-memory"]?.title === "Page C" && !s.live["cli-memory"]?.isLoading'), 30000);
+      await until("the token fixture tab loaded", () => controlledDriver.read(s => s.tabs["cli-memory"]?.title === "Page C" && !s.live["cli-memory"]?.isLoading), 30000);
       const sessionId = await until("the token fixture session ID", async () => {
-        const id = await evaluate('const browser = Object.entries(ac.pageState.getState().browsers ?? {}).find(([, id]) => id === "cli-memory")?.[0]; return browser ? globalThis.expo.modules.SolaraCEF.chromeTabId(Number(browser)) : null');
+        const browser = await controlledDriver.browserOf("cli-memory");
+        const id = browser ? await controlledDriver.engine("chromeTabId", browser) : null;
         return Number.isInteger(id) && id >= 0 ? { id } : null;
       }, 10000);
-      privateWindow = await evaluate(`return ac.actions.openWindow({ incognito: true, url: ${jsLiteral(privateUrl)} })`);
-      await until("the token private fixture loaded", () => evaluate(`const s = ac.store.getState(); const w = s.windows[${jsLiteral(privateWindow)}]; return w?.tabIds.some((id) => s.tabs[id]?.url === ${jsLiteral(privateUrl)} && s.tabs[id]?.title === "Page C" && !s.live[id]?.isLoading)`), 15000);
+      privateWindow = await controlledDriver.openWindow({ incognito: true, url: privateUrl });
+      await until("the token private fixture loaded", () => controlledDriver.read(s => s.windows[privateWindow]?.tabIds.some(id =>
+        s.tabs[id]?.url === privateUrl && s.tabs[id]?.title === "Page C" && !s.live[id]?.isLoading)), 15000);
       assert.equal((await request(`${control.token}-wrong`)).status, 404, "a bad token is refused");
       assert.equal((await request(control.token, { headers: { Origin: base } })).status, 404, "an Origin is refused");
       assert.equal((await request(control.token, { method: "POST" })).status, 404, "non-GET is refused");
@@ -3679,12 +3705,15 @@ try {
       assert.equal(sample.discarded, false);
       assert.ok(sample.targetId.length > 0);
       assert.equal(sample.profile, "Personal");
-      await evaluate('ac.store.getState().updateProfile("default", { name: "CLI renamed" }); return true');
+      await controlledDriver.command("updateProfile", "default", { name: "CLI renamed" });
       await until("the renamed profile in the token inventory", async () => (await inventory()).find((row) => row.targetId === sample.targetId)?.profile === "CLI renamed", 10000);
-      const foreground = await evaluate(`const s = ac.store.getState(); return s.newTab(s.tabs["cli-memory"].windowId, { url: ${jsLiteral(`${base}/c?cli-tabs-foreground-${marker}`)} })`);
-      await evaluate(`ac.actions.switchToTab(${jsLiteral(foreground)}); return true`);
-      await until("the token fixture in the background", () => evaluate(`const s = ac.store.getState(); const w = s.windows[s.tabs["cli-memory"].windowId]; return w.activeTabIds[w.profileId] === ${jsLiteral(foreground)} && !!ac.webviews.get(${jsLiteral(foreground)})`), 15000);
-      assert.equal(await evaluate('return ac.webviews.get("cli-memory")?.discard()'), "discarded");
+      const foreground = await controlledDriver.command("newTab", await controlledDriver.windowFor("cli-memory"), { url: `${base}/c?cli-tabs-foreground-${marker}` });
+      await controlledDriver.activate(foreground);
+      await until("the token fixture in the background", async () => await controlledDriver.read(s => {
+        const w = s.windows[s.tabs["cli-memory"].windowId];
+        return w.activeTabIds[w.profileId] === foreground;
+      }) && await controlledDriver.mounted(foreground), 15000);
+      assert.equal(await controlledDriver.page("cli-memory", "discard"), "discarded");
       await until("the sleeping tab retained with null memory", async () => {
         const row = (await inventory()).find((row) => row.url === normalUrl);
         return row?.discarded === true && row.bytes === null;
@@ -3692,7 +3721,7 @@ try {
       return { bytes: sample.bytes, targetId: sample.targetId, privateExcluded: true, badTokenRefused: true, originRefused: true, renamedProfile: true, sleepingRetained: true };
     } finally {
       if (controlled) {
-        if (privateWindow) await controlled.eval(`ac.store.getState().closeWindow(${jsLiteral(privateWindow)}); return true`, { timeout: 5000 }).catch(() => null);
+        if (privateWindow) await pageProbe(controlled).closeWindow(privateWindow).catch(() => null);
         await controlled.quit();
       }
     }
@@ -3703,25 +3732,25 @@ try {
     let privateWindow = null;
     const profiles = (await state()).profiles;
     try {
-      const tab = await evalApp(`return ac.store.getState().newTab(${jsLiteral(mainWindow)}, { url: ${jsLiteral(`${base}/c?api38-memory`)} })`);
+      const tab = await driver.command("newTab", mainWindow, { url: `${base}/c?api38-memory` });
       opened.push(tab);
       await shownAndMounted(tab);
-      await until("the scratch memory page", () => evalApp(`const s = ac.store.getState(); return s.tabs[${jsLiteral(tab)}]?.title === "Page C" && !s.live[${jsLiteral(tab)}]?.isLoading`), 15000);
+      await until("the scratch memory page", () => driver.read(workspace => { const s = workspace; return s.tabs[tab]?.title === "Page C" && !s.live[tab]?.isLoading }), 15000);
       const id = await resourceSessionId(tab);
       await resourceArguments("ac_tabs_memory");
       const sample = await until("the live tab's memory attribution", async () => resourceRows(await resourceCall("ac_tabs_memory", `{"tabIds":[${id}.0,${id},-1]}`), [id, -1], "memory").find((row) => row.tabId === id) ?? null, 30000);
-      privateWindow = await evalApp(`return ac.actions.openWindow({ incognito: true, url: ${jsLiteral(`${base}/c?api38-private-memory`)} })`);
-      const privateTab = await until("the scratch private page", () => evalApp(`const s = ac.store.getState(); const w = s.windows[${jsLiteral(privateWindow)}]; return w?.tabIds.find((id) => s.tabs[id]?.title === "Page C" && !s.live[id]?.isLoading) ?? null`), 15000);
+      privateWindow = await driver.openWindow({ incognito: true, url: `${base}/c?api38-private-memory` });
+      const privateTab = await until("the scratch private page", () => driver.read(workspace => { const s = workspace; const w = s.windows[privateWindow]; return w?.tabIds.find((id) => s.tabs[id]?.title === "Page C" && !s.live[id]?.isLoading) ?? null }), 15000);
       const privateId = await resourceSessionId(privateTab);
       const paired = await until("regular and private memory attribution", async () => {
         const rows = resourceRows(await resourceCall("ac_tabs_memory", { tabIds: [privateId, id, privateId] }), [privateId, id], "memory");
         return rows.length === 2 ? rows : null;
       }, 30000);
       resourceRows(await resourceRace("ac_tabs_memory", id, { tab, url: `${base}/c?api38-memory-next` }), [id], "memory");
-      await until("the scratch memory navigation", () => evalApp(`const s = ac.store.getState(); return s.tabs[${jsLiteral(tab)}]?.url === ${jsLiteral(`${base}/c?api38-memory-next`)} && !s.live[${jsLiteral(tab)}]?.isLoading`), 15000);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await until("the scratch memory navigation", () => driver.read(workspace => { const s = workspace; return s.tabs[tab]?.url === `${base}/c?api38-memory-next` && !s.live[tab]?.isLoading }), 15000);
+      await driver.activate(first.id);
       await until("the scratch memory tab in the background", async () => (await state()).active === first.id, 5000);
-      assert.equal(await evalApp(`return ac.webviews.get(${jsLiteral(tab)})?.discard()`), "discarded");
+      assert.equal(await driver.page(tab, "discard"), "discarded");
       await until("the scratch memory page discarded", async () => (await eventsOf(tab)).some((event) => event.name === "discarded"), 10000);
       assert.deepEqual(resourceRows(await resourceCall("ac_tabs_memory", { tabIds: [id] }), [id], "memory"), []);
       resourceRows(await resourceRace("ac_tabs_memory", privateId, { windowId: privateWindow }), [privateId], "memory");
@@ -3730,9 +3759,9 @@ try {
       assert.deepEqual((await state()).profiles, profiles);
       return { sample, paired, discardedOmitted: true, closedOmitted: true };
     } finally {
-      if (privateWindow) await evalApp(`ac.store.getState().closeWindow(${jsLiteral(privateWindow)}); return true`).catch(() => null);
+      if (privateWindow) await driver.closeWindow(privateWindow).catch(() => null);
       for (const tab of opened) await closeTab(tab).catch(() => null);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
+      await driver.activate(first.id).catch(() => null);
     }
   });
 
@@ -3740,9 +3769,9 @@ try {
     let tab = null;
     const profiles = (await state()).profiles;
     try {
-      tab = await evalApp(`return ac.store.getState().newTab(${jsLiteral(mainWindow)}, { url: ${jsLiteral(`${base}/c?api38-cpu`)} })`);
+      tab = await driver.command("newTab", mainWindow, { url: `${base}/c?api38-cpu` });
       await shownAndMounted(tab);
-      await until("the scratch CPU page", () => evalApp(`const s = ac.store.getState(); return s.tabs[${jsLiteral(tab)}]?.title === "Page C" && !s.live[${jsLiteral(tab)}]?.isLoading`), 15000);
+      await until("the scratch CPU page", () => driver.read(workspace => { const s = workspace; return s.tabs[tab]?.title === "Page C" && !s.live[tab]?.isLoading }), 15000);
       const id = await resourceSessionId(tab);
       await resourceArguments("ac_tabs_cpu");
       const sample = async () => resourceRows(await resourceCall("ac_tabs_cpu", { tabIds: [id, id] }), [id], "cpu").find((row) => row.tabId === id) ?? null;
@@ -3754,7 +3783,7 @@ try {
       assert.ok(idle.elapsedMs > baseline.elapsedMs && idle.cpuMs >= baseline.cpuMs);
       const idlePercent = 100 * (idle.cpuMs - baseline.cpuMs) / (idle.elapsedMs - baseline.elapsedMs);
       const code = `window.__api38Busy = true; window.__api38BusyEnd = performance.now() + 10000; const tick = () => { if (!window.__api38Busy || performance.now() >= window.__api38BusyEnd) return; const end = performance.now() + 35; while (performance.now() < end) Math.sqrt(Math.random()); window.__api38BusyTimer = setTimeout(tick, 0); }; window.__api38BusyTimer = setTimeout(tick, 0); true`;
-      await evalApp(`return ac.webviews.get(${jsLiteral(tab)}).executeJavaScript(${jsLiteral(code)})`, 5000);
+      await driver.page(tab, "executeJavaScript", code);
       await sleep(3500);
       const busy = await sample();
       assert.ok(busy, "the busy sample is available");
@@ -3762,9 +3791,9 @@ try {
       assert.ok(busy.elapsedMs > idle.elapsedMs && busy.cpuMs > idle.cpuMs + 10);
       const busyPercent = 100 * (busy.cpuMs - idle.cpuMs) / (busy.elapsedMs - idle.elapsedMs);
       assert.ok(busyPercent > idlePercent * 1.25 + 1, `same-tab busy CPU ${busyPercent}% did not exceed idle ${idlePercent}%`);
-      await evalApp(`return ac.webviews.get(${jsLiteral(tab)}).executeJavaScript("window.__api38Busy = false; clearTimeout(window.__api38BusyTimer); true")`, 5000);
+      await driver.page(tab, "executeJavaScript", "window.__api38Busy = false; clearTimeout(window.__api38BusyTimer); true");
       resourceRows(await resourceRace("ac_tabs_cpu", id, { tab, url: `${base}/c?api38-cpu-next` }), [id], "cpu");
-      await until("the scratch CPU navigation", () => evalApp(`const s = ac.store.getState(); return s.tabs[${jsLiteral(tab)}]?.url === ${jsLiteral(`${base}/c?api38-cpu-next`)} && !s.live[${jsLiteral(tab)}]?.isLoading`), 15000);
+      await until("the scratch CPU navigation", () => driver.read(workspace => { const s = workspace; return s.tabs[tab]?.url === `${base}/c?api38-cpu-next` && !s.live[tab]?.isLoading }), 15000);
       await closeTab(tab);
       tab = null;
       await until("the closed scratch page omitted from CPU", async () => resourceRows(await resourceCall("ac_tabs_cpu", { tabIds: [id] }), [id], "cpu").length === 0, 10000);
@@ -3772,47 +3801,45 @@ try {
       return { baseline, idle, busy, idlePercent, busyPercent, comparison: "same-tab idle and busy intervals", closedOmitted: true };
     } finally {
       if (tab) {
-        await evalApp(`return ac.webviews.get(${jsLiteral(tab)})?.executeJavaScript("window.__api38Busy = false; clearTimeout(window.__api38BusyTimer); true")`, 5000).catch(() => null);
+        await driver.page(tab, "executeJavaScript", "window.__api38Busy = false; clearTimeout(window.__api38BusyTimer); true").catch(() => null);
         await closeTab(tab).catch(() => null);
       }
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
+      await driver.activate(first.id).catch(() => null);
     }
   });
 
   await check("module-events", async () => {
-    await evalApp(`globalThis.__acEvents = []; globalThis.__acSubs?.forEach((x) => x.remove());
-      globalThis.__acSubs = [globalThis.expo.modules.SolaraCEF.addListener("onContentBlocker", (e) => globalThis.__acEvents.push(["blocker", e])),
-        globalThis.expo.modules.SolaraExtensions.addListener("onChanged", (e) => globalThis.__acEvents.push(["extensions", e]))]; return true`);
+    await extensionEvent("start");
     try {
-      await evalApp(`return globalThis.expo.modules.SolaraCEF.setContentBlockerEnabled(false)`);
-      await evalApp(`return globalThis.expo.modules.SolaraCEF.setContentBlockerEnabled(true)`);
-      const installed = await exts(`install(${jsLiteral(extPath)}, "")`);
-      const configured = await exts(`configure(${jsLiteral(installed.id)}, "", { incognito: true })`);
+      await driver.engine("setContentBlockerEnabled", false);
+      await driver.engine("setContentBlockerEnabled", true);
+      const installed = await driver.engine("exts.install", extPath, "");
+      const configured = await driver.engine("exts.configure", installed.id, "", { incognito: true });
       if (configured?.error) throw new Error(`configure: ${configured.error}`);
-      await exts(`uninstall(${jsLiteral(installed.id)}, "")`);
+      await driver.engine("exts.uninstall", installed.id, "");
       const events = await until("both events", async () => {
-        const list = await evalApp(`return globalThis.__acEvents`);
+        const list = await extensionEvent("read");
         return list.some((x) => x[0] === "blocker") && list.filter((x) => x[0] === "extensions").length >= 2 ? list : null;
-      }, 15000).catch(async (e) => { throw new Error(`${e.message}; got ${JSON.stringify(await evalApp(`return globalThis.__acEvents`)).slice(0, 300)}`); });
-      const sources = await evalApp(`return globalThis.expo.modules.SolaraCEF.displayMediaSources()`);
+      }, 15000).catch(async (e) => { throw new Error(`${e.message}; got ${JSON.stringify(await extensionEvent("read")).slice(0, 300)}`); });
+      const sources = await driver.engine("displayMediaSources");
       if (!sources.some((x) => x.kind === "screen")) throw new Error("no screen among the display media sources");
       return { blocker: events.filter((x) => x[0] === "blocker").length, extensions: events.filter((x) => x[0] === "extensions").map((x) => x[1].event), configured: true, sources: sources.length };
     } finally {
-      await evalApp(`globalThis.__acSubs?.forEach((x) => x.remove()); return true`);
+      await extensionEvent("end");
     }
   });
 
-  const closeDownloads = () => evalApp(`ac.store.getState().setDownloadsOpen(${jsLiteral(mainWindow)}, false); return true`).catch(() => null);
+  const closeDownloads = () => driver.command("setDownloadsOpen", mainWindow, false).catch(() => null);
 
   await check("save-page", async () => {
     const file = join(scratch, "saved-page.html");
     writeFileSync(join(data, "file-chooser.txt"), file + "\n");
-    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
-    await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).runPageCommand("savePage")`);
+    await driver.activate(first.id);
+    await driver.page(first.id, "runPageCommand", "savePage");
     try {
       const saved = await until("the saved page", async () => existsSync(file) && readFileSync(file, "utf8").includes("Page A"), 15000);
       await until("the saved page in the app's downloads", () =>
-        evalApp(`return ac.store.getState().downloads.some((d) => d.state === "finished" && (d.path ?? d.filename ?? "").endsWith("saved-page.html"))`), 10000);
+        driver.read(workspace => { return workspace.downloads.some((d) => d.state === "finished" && (d.path ?? d.filename ?? "").endsWith("saved-page.html")) }), 10000);
       return { saved };
     } finally {
       await closeDownloads();
@@ -3820,13 +3847,13 @@ try {
   });
 
   await check("activate-request", async () => {
-    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+    await driver.activate(first.id);
     const t = await pageFor(first.id, `${base}/a`);
     const before = new Set((await state()).tabs.map((x) => x.id));
     await cdp(t, "Runtime.evaluate", { expression: `window.__popup = window.open(${jsLiteral(`${base}/c?focus-me`)}, "_blank"); true`, userGesture: true });
     const popup = await until("the popup", async () => (await state()).tabs.find((x) => !before.has(x.id) && x.title === "Page C" && !x.loading), 10000);
     try {
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await driver.activate(first.id);
       await until("A shown", async () => (await state()).active === first.id);
       await cdp(t, "Runtime.evaluate", { expression: "window.__popup.focus(); true", userGesture: true });
       const e = await until("onActivateRequest", async () => (await eventsOf(popup.id)).findLast((x) => x.name === "activateRequest"), 8000)
@@ -3835,23 +3862,23 @@ try {
       return { reason: e.payload.reason };
     } finally {
       await closeTab(popup.id);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await driver.activate(first.id);
     }
   });
 
   await check("private-release", async () => {
-    const a = await evalApp(`return ac.actions.openWindow({ incognito: true, url: ${jsLiteral(`${base}/cookie?private1`)} })`);
+    const a = await driver.openWindow({ incognito: true, url: `${base}/cookie?private1` });
     await until("the private cookie set", async () => {
-      const tabs = await evalApp(`const s = ac.store.getState(); return (s.windows[${jsLiteral(a)}]?.tabIds ?? []).map((i) => s.tabs[i]?.title)`);
+      const tabs = await driver.read(workspace => { const s = workspace; return (s.windows[a]?.tabIds ?? []).map((i) => s.tabs[i]?.title) });
       return tabs.includes("Cookie") ? true : null;
     }, 10000);
     await sleep(500);
-    await evalApp(`ac.store.getState().closeWindow(${jsLiteral(a)}); return true`);
+    await driver.closeWindow(a);
     await sleep(2000);
-    const b = await evalApp(`return ac.actions.openWindow({ incognito: true, url: ${jsLiteral(`${base}/b?private2`)} })`);
+    const b = await driver.openWindow({ incognito: true, url: `${base}/b?private2` });
     try {
       await until("the second private window's page", async () => {
-        const tabs = await evalApp(`const s = ac.store.getState(); return (s.windows[${jsLiteral(b)}]?.tabIds ?? []).map((i) => s.tabs[i]?.title)`);
+        const tabs = await driver.read(workspace => { const s = workspace; return (s.windows[b]?.tabIds ?? []).map((i) => s.tabs[i]?.title) });
         return tabs.includes("Page B") ? true : null;
       }, 10000);
       const pt = await pageTarget(`${base}/b?private2`);
@@ -3859,19 +3886,19 @@ try {
       if (cookie.includes("private1")) throw new Error(`the first private window's cookie survived: ${cookie}`);
       return { cookie: cookie || "(none)" };
     } finally {
-      await evalApp(`ac.store.getState().closeWindow(${jsLiteral(b)}); return true`);
+      await driver.closeWindow(b);
     }
   });
 
   await check("private-churn", async () => {
-    const titles = (w) => evalApp(`const s = ac.store.getState(); return (s.windows[${jsLiteral(w)}]?.tabIds ?? []).map((i) => s.tabs[i]?.title)`);
-    let last = await evalApp(`return ac.actions.openWindow({ incognito: true, url: ${jsLiteral(`${base}/e?churn-start`)} })`);
+    const titles = (w) => driver.read(workspace => { const s = workspace; return (s.windows[w]?.tabIds ?? []).map((i) => s.tabs[i]?.title) });
+    let last = await driver.openWindow({ incognito: true, url: `${base}/e?churn-start` });
     const waits = [];
     try {
       await until("the first private page", async () => ((await titles(last)).includes("Page E") ? true : null), 15000);
       for (let round = 0; round < 50; round++) {
         const started = Date.now();
-        const next = await evalApp(`ac.store.getState().closeWindow(${jsLiteral(last)}); return ac.actions.openWindow({ incognito: true, url: ${jsLiteral(`${base}/e?churn${round}`)} })`);
+        const next = await driver.closeWindow(last).then(() => driver.openWindow({ incognito: true, url: `${base}/e?churn${round}` }));
         last = next;
         await until(`round ${round}: a live tab`, async () => ((await titles(next)).includes("Page E") ? true : null), 15000);
         waits.push(Date.now() - started);
@@ -3882,24 +3909,23 @@ try {
         }
       }
       for (let round = 0; round < 10; round++)
-        last = await evalApp(`ac.store.getState().closeWindow(${jsLiteral(last)}); return ac.actions.openWindow({ incognito: true, url: ${jsLiteral(`${base}/e?burst${round}`)} })`);
+        last = await driver.closeWindow(last).then(() => driver.openWindow({ incognito: true, url: `${base}/e?burst${round}` }));
       await until("the burst's last window: a live tab", async () => ((await titles(last)).includes("Page E") ? true : null), 15000);
       await sleep(1500);
       if (!(await titles(last)).includes("Page E")) throw new Error(`the burst's last tab went: ${JSON.stringify(await titles(last))}`);
       if (exited) throw new Error("the app exited");
       return { rounds: 50, burst: 10, slowestMs: Math.max(...waits), medianMs: waits.sort((a, b) => a - b)[25] };
     } finally {
-      await evalApp(`ac.store.getState().closeWindow(${jsLiteral(last)}); return true`).catch(() => null);
+      await driver.closeWindow(last).catch(() => null);
     }
   });
 
   // MARK: Chrome services and extensions
 
   const extensionSheet = (action = "read", id = null, window = null) =>
-    evalApp(`return expo.modules.SolaraToolbar.devExtensionSheet(${jsLiteral(action)}, ${jsLiteral(id)}, ${jsLiteral(window)})`);
-  const startCrxInstall = (path) => evalApp(`globalThis.__acSheetCrx = null;
-    expo.modules.SolaraExtensions.installCrx(${jsLiteral(path)}, "").then((r) => (globalThis.__acSheetCrx = r)); return true`);
-  const crxInstallResult = () => evalApp("return globalThis.__acSheetCrx");
+    drive("extensionSheet", { operation: action, id, target: window }).then(value => value.sheet);
+  const startCrxInstall = (path) => drive("beginCrx", { path, profile: "" });
+  const crxInstallResult = () => drive("crxResult").then(result => result.value);
   const crxInstallPrompt = () => until("the extension install request", async () => {
     const value = await extensionSheet();
     return value?.name === "SolaraCore crx fixture" ? value : null;
@@ -3911,8 +3937,8 @@ try {
     assert.ok(window, "the sheet's window is in the native snapshot");
     return window.sheet;
   };
-  const nativeExtensionPopup = async (windowId = mainWindow) => JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraToolbar.devExtensionPopup(${jsLiteral(windowId)})`));
-  const activateExtension = (id) => evalApp(`return expo.modules.SolaraToolbar.extensionCommand(JSON.stringify({ command: "openExtension", windowId: ${jsLiteral(mainWindow)}, id: ${jsLiteral(id)}, anchor: { x: 100, y: 40, width: 20, height: 20 } })).then(() => true)`);
+  const nativeExtensionPopup = async (windowId = mainWindow) => JSON.parse(await drive("extensionPopup", { target: windowId }).then(value => JSON.stringify(Object.keys(value).length ? value : null)));
+  const activateExtension = (id) => extensionCommand({ command: "openExtension", windowId: mainWindow, id: id, anchor: { x: 100, y: 40, width: 20, height: 20 } }).then(() => true);
   const popupTargetFor = (id) => until("the popup page", async () =>
     (await targets()).find((target) => target.type === "page" && target.url === `chrome-extension://${id}/popup.html`), 10000);
   const requestPopupPermissions = async (popup, id) => {
@@ -3932,16 +3958,16 @@ try {
   };
 
   await check("extension-popup-and-panel", async () => {
-    const installed = await exts(`install(${jsLiteral(extPath)}, "")`);
+    const installed = await driver.engine("exts.install", extPath, "");
     if (installed?.error) throw new Error(installed.error);
-    const windowsBefore = (await cef(`chromeWindows()`)).length;
+    const windowsBefore = (await driver.engine("chromeWindows")).length;
     try {
-      await evalApp(`return ac.extensions.refreshExtensions("").then(() => true)`);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
-      await evalApp(`return globalThis.expo.modules.SolaraToolbar.extensionCommand(JSON.stringify({ command: "openExtension", windowId: ${jsLiteral(mainWindow)}, id: ${jsLiteral(installed.id)}, anchor: { x: 100, y: 40, width: 20, height: 20 } })).then(() => true)`);
+      await drive("extensionRefresh");
+      await driver.activate(first.id);
+      await extensionCommand({ command: "openExtension", windowId: mainWindow, id: installed.id, anchor: { x: 100, y: 40, width: 20, height: 20 } }).then(() => true);
       await until("the native popup frame", async () => (await nativeExtensionPopup())?.frame ?? null, 8000);
       const popupTarget = await until("the popup page", async () => (await targets()).find((t) => t.type === "page" && t.url.includes(`${installed.id}/popup.html`)), 10000);
-      const strips = await cef(`tabStrips()`);
+      const strips = await driver.engine("tabStrips");
       const inStrip = strips.strips.some((st) => st.tabs.some((x) => x.key == null));
       const popupVisible = (await cdp(popupTarget, "Runtime.evaluate", { expression: "document.visibilityState", returnByValue: true })).result.value;
       const pageSize = async (t) => (await cdp(t, "Runtime.evaluate", { expression: "[innerWidth, innerHeight]", returnByValue: true })).result.value;
@@ -3958,44 +3984,44 @@ try {
         const t = (await targets()).find((x) => x.type === "page" && x.url.includes(`${installed.id}/popup.html`));
         return t && (await cdp(t, "Runtime.evaluate", { expression: "window.__acOld === undefined", returnByValue: true })).result.value ? t : null;
       }, 8000);
-      await evalApp(`ac.extensions.closeExtensionPopup(); return true`);
+      await drive("extensionClose", { windowId: mainWindow });
       await until("the popup gone", async () => !(await targets()).some((t) => t.url.includes(`${installed.id}/popup.html`)), 8000);
-      await evalApp(`return expo.modules.SolaraToolbar.devSidePanel(${jsLiteral(mainWindow)}, "open", ${jsLiteral(installed.id)})`);
+      await openSidePanel(mainWindow, "open", installed.id);
       const panelTarget = await until("the side panel page", async () => (await targets()).find((t) => t.type === "page" && t.url.includes(`${installed.id}/panel.html`)), 10000);
       const panelVisible = (await cdp(panelTarget, "Runtime.evaluate", { expression: "document.visibilityState", returnByValue: true })).result.value;
-      const stripsWithPanel = await cef(`tabStrips()`);
+      const stripsWithPanel = await driver.engine("tabStrips");
       const panelInStrip = stripsWithPanel.strips.some((st) => st.tabs.length !== strips.strips.find((x) => x.strip === st.strip)?.tabs.length);
-      await evalApp(`return expo.modules.SolaraToolbar.devSidePanel(${jsLiteral(mainWindow)}, "close", null)`);
+      await openSidePanel(mainWindow, "close", null);
       await until("the panel gone", async () => !(await targets()).some((t) => t.url.includes(`${installed.id}/panel.html`)), 8000);
       const windowsAfter = await until("the standalone window closed", async () => {
-        const n = (await cef(`chromeWindows()`)).length;
+        const n = (await driver.engine("chromeWindows")).length;
         return n <= windowsBefore ? n : null;
-      }, 8000).catch(async () => (await cef(`chromeWindows()`)).length);
+      }, 8000).catch(async () => (await driver.engine("chromeWindows")).length);
       if (inStrip || panelInStrip) throw new Error("a standalone WebView's tab is in the window's strip");
       if (popupVisible !== "visible" || panelVisible !== "visible") throw new Error(`popup ${popupVisible}, panel ${panelVisible}`);
       return { popup: popupVisible, panel: panelVisible, popupSize: `${grown.join("x")} → ${shrunk.join("x")}`, openPopup: opened, windowsBefore, windowsAfter };
     } finally {
-      await evalApp(`ac.extensions.closeExtensionPopup(); return expo.modules.SolaraToolbar.devSidePanel(${jsLiteral(mainWindow)}, "close", null)`).catch(() => null);
-      await exts(`uninstall(${jsLiteral(installed.id)}, "")`);
+      await drive("extensionClose", { windowId: mainWindow }).then(() => openSidePanel(mainWindow, "close", null)).catch(() => null);
+      await driver.engine("exts.uninstall", installed.id, "");
     }
   });
 
   await check("print-preview", async () => {
-    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
-    await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).print()`);
+    await driver.activate(first.id);
+    await driver.page(first.id, "print");
     const preview = await until("the print preview", async () => (await targets()).find((t) => t.url.startsWith("chrome://print")), 15000);
-    await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/a?after-print`)}, { userInitiated: true }); return true`);
+    await driver.command("navigate", first.id, `${base}/a?after-print`, { userInitiated: true });
     await until("the preview closed", async () => !(await targets()).some((t) => t.url.startsWith("chrome://print")), 10000);
     await backToA();
     return { preview: preview.url };
   });
 
   await check("extension-prompts", async () => {
-    const installed = await exts(`install(${jsLiteral(extPath)}, "")`);
+    const installed = await driver.engine("exts.install", extPath, "");
     if (installed?.error) throw new Error(installed.error);
     try {
-      await evalApp(`return ac.extensions.refreshExtensions("").then(() => true)`);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await drive("extensionRefresh");
+      await driver.activate(first.id);
       await activateExtension(installed.id);
       const popup = await popupTargetFor(installed.id);
       const prompt = await requestPopupPermissions(popup, installed.id);
@@ -4006,23 +4032,23 @@ try {
       }, 10000);
       assert.equal(granted, "true");
       assert.equal(await extensionSheet(), null);
-      await evalApp(`ac.extensions.closeExtensionPopup(); return true`);
+      await drive("extensionClose", { windowId: mainWindow });
       const worker = await extensionWorker(installed.id, "sidePanel.open");
       await cdp(worker, "Runtime.evaluate", { expression: "chrome.action.setPopup({ popup: '' }); chrome.action.onClicked.addListener((tab) => chrome.sidePanel.open({ tabId: tab.id })); true" });
       await sleep(300);
       await activateExtension(installed.id);
       const panel = await until("the side panel", async () => (await targets()).find((t) => t.type === "page" && t.url.includes(`${installed.id}/panel.html`)), 10000);
-      const shown = await evalApp(`return expo.modules.SolaraToolbar.devSidePanel(${jsLiteral(mainWindow)}, "read", null).then(Boolean)`);
+      const shown = await openSidePanel(mainWindow, "read", null).then(Boolean);
       return { granted, panel: !!panel, shown };
     } finally {
       await extensionSheet("cancel").catch(() => null);
-      await evalApp(`ac.extensions.closeExtensionPopup(); return expo.modules.SolaraToolbar.devSidePanel(${jsLiteral(mainWindow)}, "close", null)`).catch(() => null);
-      await exts(`uninstall(${jsLiteral(installed.id)}, "")`);
+      await drive("extensionClose", { windowId: mainWindow }).then(() => openSidePanel(mainWindow, "close", null)).catch(() => null);
+      await driver.engine("exts.uninstall", installed.id, "");
     }
   });
 
   await check("extension-sheet-native", async () => {
-    const crxPath = join(scratch, "extension-sheet-native.crx");
+    const crxPath = join(data, "extension-sheet-native.crx");
     writeFileSync(crxPath, fixtureCrx());
     let tab = null;
     const pageFocus = () => until("focus restored to the shown page", async () => {
@@ -4033,7 +4059,7 @@ try {
       const x = sheet.scrim[0] + 20;
       const y = sheet.scrim[1] + sheet.scrim[3] / 2;
       assert.ok(x < sheet.card[0] - 30, "the scrim click is well outside the card");
-      const result = await evalApp(`return ac.shell.devClick(${jsLiteral(mainWindow)}, { x: ${jsLiteral(x)}, y: ${jsLiteral(y)}, asKey: false })`);
+      const result = await drive("fixtureClick", { windowId: mainWindow, click: { x: x, y: y, asKey: false } });
       if (result.error) throw new Error(result.error);
       return result.hit;
     };
@@ -4044,7 +4070,7 @@ try {
     try {
       tab = await freshTab(`${base}/b?extension-sheet-native`);
       await until("the source page", () => pageFor(tab, "/b?extension-sheet-native"), 10000);
-      await evalApp(`return ac.webviews.get(${jsLiteral(tab)}).focus()`);
+      await driver.page(tab, "focus");
       const ask = async () => {
         await startCrxInstall(crxPath);
         const prompt = await crxInstallPrompt();
@@ -4065,7 +4091,7 @@ try {
         await until("install state cleared", async () => !(await extensionSheet()), 5000);
         const answer = await until("the install result", crxInstallResult, 5000);
         assert.deepEqual(answer, { error: "" });
-        const { extensions } = await exts('list("")');
+        const { extensions } = await driver.engine("exts.list", "");
         assert.ok(!extensions.some((extension) => extension.id === prompt.id), "the cancelled CRX was never installed");
         await gone();
         return answer;
@@ -4078,10 +4104,10 @@ try {
       const second = await ask();
       assert.notEqual(second.prompt.requestId, firstPrompt.prompt.requestId);
       await sleep(650);
-      const escape = await evalApp(`return ac.shell.devKeyEquivalent(${jsLiteral(mainWindow)}, { key: "\\u001b", keyCode: 53, modifiers: [] })`);
+      const escape = await drive("keyPress", { windowId: mainWindow, press: { key: "\u001b", keyCode: 53, modifiers: [] } });
       if (escape.error) throw new Error(escape.error);
       const escapeAnswer = await cancelled(second.prompt);
-      await evalApp(`return expo.modules.SolaraToolbar.extensionCommand(JSON.stringify({ command: "pinExtensions", windowId: ${jsLiteral(mainWindow)} }))`);
+      await extensionCommand({ command: "pinExtensions", windowId: mainWindow });
       const pins = await until("the native pin sheet", async () => {
         const value = await extensionSheetSnapshot();
         return value?.kind === "pins" ? value : null;
@@ -4097,34 +4123,34 @@ try {
       await extensionSheet("cancel").catch(() => null);
       await extensionSheet("dismissPins", null, mainWindow).catch(() => null);
       if (tab) await closeTab(tab).catch(() => null);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
+      await driver.activate(first.id).catch(() => null);
     }
   });
 
   await check("extension-prompt-closed", async () => {
-    const crxPath = join(scratch, "extension-prompt-closed.crx");
+    const crxPath = join(data, "extension-prompt-closed.crx");
     writeFileSync(crxPath, fixtureCrx());
-    const popupPath = join(scratch, "extension-prompt-closed-popup");
+    const popupPath = join(data, "extension-prompt-closed-popup");
     cpSync(extPath, popupPath, { recursive: true });
     const pagePoint = { in: "page", x: 200, y: 200 };
     const hitAt = async (point) => {
-      const click = await evalApp(`return ac.shell.devClick(${jsLiteral(mainWindow)}, ${jsLiteral({ ...point, asKey: false })})`);
+      const click = await drive("fixtureClick", { windowId: mainWindow, click: { ...point, asKey: false } });
       assert.equal(click.error, undefined);
       return click.hit;
     };
-    const installed = await exts(`install(${jsLiteral(popupPath)}, "")`);
+    const installed = await driver.engine("exts.install", popupPath, "");
     if (installed?.error) throw new Error(installed.error);
     let installedId = null;
     try {
       await shownAndMounted(first.id);
       const before = await hitAt(pagePoint);
       assert.match(before, /RenderWidgetHostView/);
-      await evalApp(`return ac.extensions.refreshExtensions("").then(() => true)`);
+      await drive("extensionRefresh");
       await activateExtension(installed.id);
       const popup = await popupTargetFor(installed.id);
       const permission = await requestPopupPermissions(popup, installed.id);
       assert.equal((await nativeExtensionPopup()).extensionId, installed.id);
-      await evalApp(`return ac.extensions.closeExtensionPopup(${jsLiteral(mainWindow)}).then(() => true)`);
+      await drive("extensionClose", { windowId: mainWindow });
       await until("the popup's permission sheet removed", async () => (await extensionSheetSnapshot()) === null, 5000);
       assert.equal(await extensionSheet(), null);
       assert.deepEqual(await extensionSheet("accept", permission.requestId), { answered: false });
@@ -4155,34 +4181,34 @@ try {
       assert.equal(answered, before);
       return { before, covered, answered, permission: permission.requestId, request: prompt.requestId, installedId };
     } finally {
-      await evalApp(`return ac.extensions.closeExtensionPopup(${jsLiteral(mainWindow)}).then(() => true)`).catch(() => null);
+      await drive("extensionClose", { windowId: mainWindow }).catch(() => null);
       await extensionSheet("cancel").catch(() => null);
-      await exts(`uninstall(${jsLiteral(installed.id)}, "")`);
-      if (installedId) await exts(`uninstall(${jsLiteral(installedId)}, "")`);
+      await driver.engine("exts.uninstall", installed.id, "");
+      if (installedId) await driver.engine("exts.uninstall", installedId, "");
     }
   });
 
   await check("crash", async () => {
-    await evalApp(`ac.actions.openUrls([${jsLiteral(`${base}/crash-me`)}], ${jsLiteral(mainWindow)}); return true`);
+    await driver.openUrls([`${base}/crash-me`], mainWindow);
     const tab = await until("the tab to crash", async () => (await state()).tabs.find((x) => x.url?.includes("crash-me") && x.title === "/crash-me" && x.loading === false));
     const t = await pageTarget("crash-me");
     cdp(t, "Page.crash").catch(() => null);
-    const crashed = await until("onCrashed", async () => evalApp(`return ac.pageState.getState().pages[${jsLiteral(tab.id)}]?.crashed ?? null`), 10000);
+    const crashed = await until("onCrashed", async () => nativePage(tab.id).then(page => page?.crashed ?? null), 10000);
     return { crashed };
   });
 
   await check("traffic-lights-after-profile-switch", async () => {
     const s = await state();
     const browser = await browserOf(first.id);
-    const windowNumber = await evalApp(`return globalThis.expo.modules.SolaraCEF.devWindowNumber(${jsLiteral(browser)})`);
-    const lights = () => evalApp(`return globalThis.expo.modules.SolaraCEF.devWindow(${jsLiteral(windowNumber)}, "lights")`);
+    const windowNumber = await driver.engine("devWindowNumber", browser);
+    const lights = () => driver.engine("devWindow", windowNumber, "lights");
     const before = await lights();
-    const id = await evalApp(`return ac.store.getState().createProfile({ name: "Lights" })`);
-    await evalApp(`ac.actions.switchProfile(${jsLiteral(s.windowId)}, ${jsLiteral(id)}); return true`);
+    const id = await driver.command("createProfile", { name: "Lights" });
+    await driver.command("switchProfile", s.windowId, id);
     await until("profile shown", async () => (await state()).profileId === id);
     await sleep(500);
     const during = await lights();
-    await evalApp(`ac.actions.switchProfile(${jsLiteral(s.windowId)}, ${jsLiteral(s.profileId)}); return true`);
+    await driver.command("switchProfile", s.windowId, s.profileId);
     await until("profile back", async () => (await state()).profileId === s.profileId);
     await sleep(500);
     const after = await lights();
@@ -4193,67 +4219,67 @@ try {
 
   await check("passwords", async () => {
     const origin = "https://example.test";
-    const saved = await cef(`savePassword("", ${jsLiteral(origin)}, "nnuser", "s3cret")`);
+    const saved = await driver.engine("savePassword", "", origin, "nnuser", "s3cret");
     if (saved?.error) throw new Error(saved.error);
     const list = await until("the saved login", async () => {
-      const r = await cef(`listPasswords("")`);
+      const r = await driver.engine("listPasswords", "");
       return r.passwords?.find((p) => p.username === "nnuser") ? r : null;
     });
-    const revealed = await cef(`getPassword("", ${jsLiteral(origin)}, "nnuser")`);
-    await cef(`deletePassword("", ${jsLiteral(origin)}, "nnuser")`);
-    const after = await cef(`listPasswords("")`);
+    const revealed = await driver.engine("getPassword", "", origin, "nnuser");
+    await driver.engine("deletePassword", "", origin, "nnuser");
+    const after = await driver.engine("listPasswords", "");
     if (after.passwords?.some((p) => p.username === "nnuser")) throw new Error("not deleted");
-    const autofill = await cef(`getPasswordAutofill("")`);
-    await cef(`setPasswordAutofill("", false)`);
-    const off = await cef(`getPasswordAutofill("")`);
-    await cef(`setPasswordAutofill("", true)`);
+    const autofill = await driver.engine("getPasswordAutofill", "");
+    await driver.engine("setPasswordAutofill", "", false);
+    const off = await driver.engine("getPasswordAutofill", "");
+    await driver.engine("setPasswordAutofill", "", true);
     return { listed: list.passwords.length, revealed: revealed?.password ?? revealed, autofill, off };
   });
 
   await check("autofill", async () => {
-    const saved = await cef(`saveAddress("", { fullName: "The mascot", city: "Tel Aviv", country: "IL" })`);
+    const saved = await driver.engine("saveAddress", "", { fullName: "The mascot", city: "Tel Aviv", country: "IL" });
     if (saved?.error) throw new Error(saved.error);
     const list = await until("the address", async () => {
-      const r = await cef(`listAddresses("")`);
+      const r = await driver.engine("listAddresses", "");
       return r.addresses?.length ? r : null;
     });
     const id = list.addresses[0].id;
-    await cef(`deleteAutofillEntry("", ${jsLiteral(id)})`);
-    const settings = await cef(`getAutofillSettings("")`);
+    await driver.engine("deleteAutofillEntry", "", id);
+    const settings = await driver.engine("getAutofillSettings", "");
     return { addresses: list.addresses.length, first: list.addresses[0].fullName ?? list.addresses[0].name, settings };
   });
 
   await check("zoom-levels", async () => {
-    await cef(`setZoom("", "zoom.test", 1.5)`);
+    await driver.engine("setZoom", "", "zoom.test", 1.5);
     const levels = await until("the zoom level", async () => {
-      const l = await cef(`getZoomLevels("")`);
+      const l = await driver.engine("getZoomLevels", "");
       return l["zoom.test"] ? l : null;
     });
-    await cef(`setZoom("", "zoom.test", 1)`);
+    await driver.engine("setZoom", "", "zoom.test", 1);
     return { levels };
   });
 
   await check("extensions", async () => {
-    const inspected = await exts(`inspectUnpacked(${jsLiteral(extPath)})`);
-    const installed = await exts(`install(${jsLiteral(extPath)}, "")`);
+    const inspected = await driver.engine("exts.inspectUnpacked", extPath);
+    const installed = await driver.engine("exts.install", extPath, "");
     if (installed?.error) throw new Error(installed.error);
     const list = await until("the extension listed", async () => {
-      const r = await exts(`list("")`);
+      const r = await driver.engine("exts.list", "");
       return r.extensions?.find((e) => e.id === installed.id) ? r : null;
     });
-    await exts(`setEnabled(${jsLiteral(installed.id)}, "", false)`);
-    await exts(`uninstall(${jsLiteral(installed.id)}, "")`);
-    const engines = await exts(`searchEngineList("")`);
+    await driver.engine("exts.setEnabled", installed.id, "", false);
+    await driver.engine("exts.uninstall", installed.id, "");
+    const engines = await driver.engine("exts.searchEngineList", "");
     return { id: installed.id, name: inspected.name, listed: list.extensions.length, engines: !!engines.list };
   });
 
   await check("extension-configure", async () => {
-    const installed = await exts(`install(${jsLiteral(extPath)}, "")`);
+    const installed = await driver.engine("exts.install", extPath, "");
     if (installed?.error) throw new Error(installed.error);
     const id = installed.id;
-    const info = async () => (await exts(`list("")`)).extensions?.find((e) => e.id === id) ?? null;
+    const info = async () => (await driver.engine("exts.list", "")).extensions?.find((e) => e.id === id) ?? null;
     const configure = async (options) => {
-      const r = await exts(`configure(${jsLiteral(id)}, "", ${jsLiteral(options)})`);
+      const r = await driver.engine("exts.configure", id, "", options);
       if (r?.error) throw new Error(`configure ${JSON.stringify(options)}: ${r.error}`);
     };
     const scriptRan = async (tag) => {
@@ -4271,8 +4297,7 @@ try {
         await closeTab(tab.id);
       }
     };
-    await evalApp(`globalThis.__acCfg = []; globalThis.__acCfgSub?.remove();
-      globalThis.__acCfgSub = globalThis.expo.modules.SolaraExtensions.addListener("onChanged", (e) => globalThis.__acCfg.push(e)); return true`);
+    await extensionEvent("start");
     try {
       const before = await until("the extension listed", info);
       if (!before.siteAccess) throw new Error("the fixture has no site access to change");
@@ -4297,10 +4322,10 @@ try {
       const ranAgain = await scriptRan("allsites");
       if (!ranAgain) throw new Error("the content script didn't run again on all sites");
       const configured = await until("onChanged configured", async () => {
-        const list = await evalApp(`return globalThis.__acCfg`);
+        const list = await extensionEvent("read").then(rows => rows.filter(row => row[0] === "extensions").map(row => row[1]));
         const mine = list.filter((x) => x.event === "configured" && x.id === id);
         return mine.length >= 5 ? mine : null;
-      }, 10000).catch(async (e) => { throw new Error(`${e.message}; got ${JSON.stringify(await evalApp(`return globalThis.__acCfg`)).slice(0, 300)}`); });
+      }, 10000).catch(async (e) => { throw new Error(`${e.message}; got ${JSON.stringify(await extensionEvent("read").then(rows => rows.filter(row => row[0] === "extensions").map(row => row[1]))).slice(0, 300)}`); });
       await configure({ pinned: before.pinned, incognito: before.incognito, fileAccess: before.fileAccess });
       return {
         set,
@@ -4309,14 +4334,14 @@ try {
         configuredEvents: configured.length,
       };
     } finally {
-      await evalApp(`globalThis.__acCfgSub?.remove(); return true`).catch(() => null);
-      await exts(`uninstall(${jsLiteral(id)}, "")`).catch(() => null);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
+      await extensionEvent("end").catch(() => null);
+      await driver.engine("exts.uninstall", id, "").catch(() => null);
+      await driver.activate(first.id).catch(() => null);
     }
   });
 
   await check("chrome-windows-create", async () => {
-    const installed = await exts(`install(${jsLiteral(extPath)}, "")`);
+    const installed = await driver.engine("exts.install", extPath, "");
     if (installed?.error) throw new Error(installed.error);
     const worker = await extensionWorker(installed.id, "windows.create");
     const made = await cdp(worker, "Runtime.evaluate", {
@@ -4326,23 +4351,23 @@ try {
     });
     log("  chrome.windows.create:", JSON.stringify(made.result?.value ?? made.exceptionDetails?.exception?.description ?? made));
     const tab = await until("the window's tab in the app", async () => {
-      const tabs = await evalApp(`const s = ac.store.getState(); return Object.values(s.tabs).map((t) => ({ id: t.id, url: t.url, adoptId: t.adoptId, windowId: t.windowId }))`);
+      const tabs = await driver.read(workspace => { const s = workspace; return Object.values(s.tabs).map((t) => ({ id: t.id, url: t.url, adoptId: t.adoptId, windowId: t.windowId })) });
       return tabs.find((t) => t.url?.includes("e?window")) ?? null;
     }, 15000);
     try {
       if (tab.windowId === mainWindow) throw new Error("the window's tab landed in the run's window, not a new one");
       const created = JSON.parse(made.result?.value ?? "{}");
-      const strip = await until("the new window's strip", async () => (await cef(`tabStrips()`)).strips.find((st) => st.appWindow === tab.windowId && st.tabs.length) ?? null, 10000);
+      const strip = await until("the new window's strip", async () => (await driver.engine("tabStrips")).strips.find((st) => st.appWindow === tab.windowId && st.tabs.length) ?? null, 10000);
       if (strip.strip !== created.id) throw new Error(`chrome.windows.create answered window ${created.id}, the app shows ${strip.strip}`);
       return { tab: tab.id, adoptId: tab.adoptId ?? null, window: tab.windowId, chromeWindow: created.id };
     } finally {
-      if (tab.windowId !== mainWindow) await evalApp(`ac.store.getState().closeWindow(${jsLiteral(tab.windowId)}); return true`).catch(() => null);
-      await exts(`uninstall(${jsLiteral(installed.id)}, "")`).catch(() => null);
+      if (tab.windowId !== mainWindow) await driver.closeWindow(tab.windowId).catch(() => null);
+      await driver.engine("exts.uninstall", installed.id, "").catch(() => null);
     }
   });
 
   await check("chrome-windows-remove", async () => {
-    const installed = await exts(`install(${jsLiteral(extPath)}, "")`);
+    const installed = await driver.engine("exts.install", extPath, "");
     if (installed?.error) throw new Error(installed.error);
     const inWorker = async (expression) => {
       const worker = await extensionWorker(installed.id, "windows.remove");
@@ -4351,7 +4376,7 @@ try {
       return r.result?.value;
     };
     const tabIdOf = (m) => until(`the store tab for ${m}`, async () => (await storeTabs()).find((t) => t.url?.includes(`e?${m}`))?.id, 10000);
-    const storeTabs = () => evalApp(`const s = ac.store.getState(); return Object.values(s.tabs).map((t) => ({ id: t.id, url: t.url, windowId: t.windowId, windowOpen: !!s.windows[t.windowId] }))`);
+    const storeTabs = () => driver.read(workspace => { const s = workspace; return Object.values(s.tabs).map((t) => ({ id: t.id, url: t.url, windowId: t.windowId, windowOpen: !!s.windows[t.windowId] })) });
     const pages = async (marks) => (await targets()).filter((t) => t.type === "page" && marks.some((m) => t.url.includes(m))).map((t) => t.url.split("?")[1]);
     const before = (await storeTabs()).filter((t) => t.windowId === mainWindow).map((t) => t.id).sort();
     const made = [];
@@ -4372,7 +4397,7 @@ try {
     };
     const remove = async (marks, keep, beforeunload = []) => {
       const { id, appWindow } = await openWindow(marks, beforeunload);
-      if (keep && (await cef(`devKeepTabsOnClose(${jsLiteral(keep)})`)) < 0) throw new Error("devKeepTabsOnClose needs a Debug build");
+      if (keep && (await driver.engine("devKeepTabsOnClose", keep)) < 0) throw new Error("devKeepTabsOnClose needs a Debug build");
       await inWorker(`chrome.windows.remove(${id}).then(() => true)`);
       const kept = marks.slice(0, keep), closed = marks.slice(keep);
       const live = await until(`windows.remove of ${marks} (keeping ${keep})`, async () => {
@@ -4390,12 +4415,12 @@ try {
     try {
       const plain = await remove(["rm-a", "rm-b"], 0);
       const plainStore = await until("the app window closing with chrome.windows.remove", async () => {
-        const open = await evalApp(`return !!ac.store.getState().windows[${jsLiteral(made[0])}]`);
+        const open = await driver.read(workspace => { return !!workspace.windows[made[0]] });
         const left = (await storeTabs()).filter((t) => t.windowId === made[0] || ["e?rm-a", "e?rm-b"].some((m) => t.url?.includes(m)));
         return !open && !left.length ? { windowClosed: true, tabsLeft: 0 } : null;
       }, 10000).catch(async (e) => {
         const store = (await storeTabs()).filter((t) => t.windowId === made[0]);
-        const strips = (await cef("tabStrips()").catch(() => null))?.strips.filter((strip) => strip.appWindow === made[0]) ?? [];
+        const strips = (await driver.engine("tabStrips").catch(() => null))?.strips.filter((strip) => strip.appWindow === made[0]) ?? [];
         throw new Error(`${e.message}; removal: ${JSON.stringify(plain)}; store tabs: ${JSON.stringify(store)}; strips: ${JSON.stringify(strips)}`);
       });
       const unload = await remove(["rm-c", "rm-d"], 0, ["rm-c"]);
@@ -4420,9 +4445,9 @@ try {
         try {
           await sleep(300);
           const keptBrowser = await browserOf((await tabIdOf("rm-j")));
-          await evalApp(`ac.actions.switchToTab(${jsLiteral((await tabIdOf("rm-i")))}); return true`);
+          await driver.activate((await tabIdOf("rm-i")));
           await sleep(300);
-          await cef(`devKeepBrowsersOnClose([${jsLiteral(keptBrowser)}], [])`);
+          await driver.engine("devKeepBrowsersOnClose", [keptBrowser], []);
           await inWorker(`chrome.windows.remove(${id}).then(() => true, () => true)`);
           await until("the beforeunload prompt", async () => prompts.length >= 1, 10000).catch(async (e) => {
             const listed = await inWorker(`chrome.windows.get(${id}, { populate: true }).then((w) => w.tabs.map((t) => t.url), () => "gone")`);
@@ -4465,14 +4490,14 @@ try {
         ws.send(JSON.stringify({ id: 1, method: "Page.enable" }));
         try {
           await sleep(300);
-          const windowNumber = await cef(`devWindowNumber(${jsLiteral(await browserOf((await tabIdOf("rm-k"))))})`);
-          await evalApp(`ac.store.getState().updateSettings({ warnBeforeClosingWindow: false }); return true`);
-          await cef(`devKeepBrowsersOnClose([${jsLiteral(await browserOf((await tabIdOf("rm-k"))))}], [])`);
-          const clicked = await cef(`devWindow(${jsLiteral(windowNumber)}, "close-button")`);
+          const windowNumber = await driver.engine("devWindowNumber", await browserOf((await tabIdOf("rm-k"))));
+          await driver.command("updateSettings", { warnBeforeClosingWindow: false });
+          await driver.engine("devKeepBrowsersOnClose", [await browserOf((await tabIdOf("rm-k")))], []);
+          const clicked = await driver.engine("devWindow", windowNumber, "close-button");
           await until("the window closing", async () => !(await storeTabs()).some((t) => t.windowId === appWindow), 15000);
           await until("rm-l closing", async () => !(await pages(marks)).includes("rm-l"), 15000);
           await sleep(1000);
-          const unused = await cef(`devKeepBrowsersOnClose([], [])`);
+          const unused = await driver.engine("devKeepBrowsersOnClose", [], []);
           const live = await pages(marks);
           if (unused !== 0) throw new Error(`the host close never asked which tabs to keep (knobs left ${unused})`);
           if (!live.includes("rm-k")) throw new Error(`the kept page with beforeunload closed with the window: ${live}`);
@@ -4485,13 +4510,13 @@ try {
         }
       })();
       const hostCloseFrees = await (async () => {
-        const poolIds = () => evalApp(`const pool = globalThis.expo.modules.SolaraTabPool; return pool?.available() ? pool.devPageIds() : null`);
+        const poolIds = () => pool().then(result => result.available ? result.ids : null);
         const baseline = await poolIds();
         const marks = ["rm-q", "rm-r"];
         const { appWindow } = await openWindow(marks, []);
         const ids = [await tabIdOf("rm-q"), await tabIdOf("rm-r")];
-        const windowNumber = await cef(`devWindowNumber(${jsLiteral(await browserOf(ids[0]))})`);
-        await cef(`devWindow(${jsLiteral(windowNumber)}, "close-button")`);
+        const windowNumber = await driver.engine("devWindowNumber", await browserOf(ids[0]));
+        await driver.engine("devWindow", windowNumber, "close-button");
         await until("the window closing", async () => !(await storeTabs()).some((t) => t.windowId === appWindow), 15000);
         await until(`${marks} closing`, async () => (await pages(marks)).length === 0, 15000);
         if (baseline === null) return { pool: false };
@@ -4503,27 +4528,36 @@ try {
         });
         return { pool: true, pages: after.length };
       })();
+      const cleanupPins = async (previous, pinKey) => {
+        await driver.command("updateSettings", { warnBeforeClosingWindow: previous });
+        const pins = await driver.read(s => Object.values(s.tabs).filter(t => (t.pinKey ?? t.id) === pinKey).map(t => t.id));
+        for (const id of pins) {
+          if (!await driver.windowFor(id)) continue;
+          await driver.command("pinTabs", [id], false);
+          await driver.command("closeTabs", [id]);
+        }
+      };
       const sharePinBack = async (tabId, pinKey, appWindow, label) => {
-        const copy = await until(`${label}: its copy in another window`, () => evalApp(`const s = ac.store.getState(); return Object.values(s.tabs).find((t) => t.id !== ${jsLiteral(tabId)} && t.windowId !== ${jsLiteral(appWindow)} && s.windows[t.windowId] && (t.pinKey ?? t.id) === ${jsLiteral(pinKey)})?.id ?? null`), 10000);
-        await evalApp(`ac.store.getState().activate(${jsLiteral(copy)}); return true`);
-        const frozen = await until(`${label}: its page shown in the other window`, () => evalApp(`const s = ac.store.getState(); return s.tabs[${jsLiteral(tabId)}]?.windowId !== ${jsLiteral(appWindow)} ? Object.values(s.tabs).find((t) => t.windowId === ${jsLiteral(appWindow)} && t.pageIn === ${jsLiteral(tabId)})?.id ?? null : null`), 10000);
-        await evalApp(`ac.store.getState().activate(${jsLiteral(frozen)}); return true`);
+        const copy = await until(`${label}: its copy in another window`, () => driver.read(workspace => { const s = workspace; return Object.values(s.tabs).find((t) => t.id !== tabId && t.windowId !== appWindow && s.windows[t.windowId] && (t.pinKey ?? t.id) === pinKey)?.id ?? null }), 10000);
+        await driver.activate(copy);
+        const frozen = await until(`${label}: its page shown in the other window`, () => driver.read(workspace => { const s = workspace; return s.tabs[tabId]?.windowId !== appWindow ? Object.values(s.tabs).find((t) => t.windowId === appWindow && t.pageIn === tabId)?.id ?? null : null }), 10000);
+        await driver.activate(frozen);
       };
       const poolHoldThroughLeave = await (async () => {
-        const poolIds = () => evalApp(`const pool = globalThis.expo.modules.SolaraTabPool; return pool?.available() ? pool.devPageIds() : null`);
+        const poolIds = () => pool().then(result => result.available ? result.ids : null);
         if (await poolIds() === null) return { pool: false };
         const marks = ["rm-hold-pin", "rm-hold-leave"];
         const { appWindow } = await openWindow(marks, []);
         const ids = [await tabIdOf(marks[0]), await tabIdOf(marks[1])];
-        const previous = await evalApp(`const s = ac.store.getState(); s.pinTabs([${jsLiteral(ids[0])}], true); return s.settings.warnBeforeClosingWindow`);
-        const pinKey = await evalApp(`return ac.store.getState().tabs[${jsLiteral(ids[0])}].pinKey ?? ${jsLiteral(ids[0])}`);
+        const previous = await driver.command("pinTabs", [ids[0]], true).then(() => driver.read(s => s.settings.warnBeforeClosingWindow));
+        const pinKey = await driver.read(workspace => { return workspace.tabs[ids[0]].pinKey ?? ids[0] });
         let ws;
         let prompt = false;
         let leaving = false;
         let windowNumber;
         try {
           await sharePinBack(ids[0], pinKey, appWindow, "the held pin");
-          await until("the pinned page mirrored into another window", () => evalApp(`const s = ac.store.getState(); return Object.values(s.tabs).some((t) => t.id !== ${jsLiteral(ids[0])} && t.windowId !== ${jsLiteral(appWindow)} && t.pageIn === ${jsLiteral(ids[0])})`), 10000);
+          await until("the pinned page mirrored into another window", () => driver.read(workspace => { const s = workspace; return Object.values(s.tabs).some((t) => t.id !== ids[0] && t.windowId !== appWindow && t.pageIn === ids[0]) }), 10000);
           const target = await pageTarget(`e?${marks[1]}`);
           const installed = await cdp(target, "Runtime.evaluate", { expression: `addEventListener("beforeunload", (e) => { e.preventDefault(); e.returnValue = ""; }); true`, userGesture: true });
           if (installed.exceptionDetails) throw new Error(`installing Leave beforeunload: ${JSON.stringify(installed.exceptionDetails)}`);
@@ -4543,13 +4577,13 @@ try {
           ws.send(JSON.stringify({ id: 1, method: "Page.enable" }));
           await Promise.race([ready, sleep(5000).then(() => { throw new Error("Page.enable timed out for Leave"); })]);
           const pinBrowser = await browserOf(ids[0]);
-          windowNumber = await cef(`devWindowNumber(${jsLiteral(await browserOf(ids[1]))})`);
-          await evalApp(`const s = ac.store.getState(); s.updateSettings({ warnBeforeClosingWindow: false }); s.activate(${jsLiteral(ids[1])}); return true`);
-          await cef(`devKeepBrowsersOnClose([${jsLiteral(pinBrowser)}], [])`);
-          await cef(`devWindow(${jsLiteral(windowNumber)}, "close-button")`);
+          windowNumber = await driver.engine("devWindowNumber", await browserOf(ids[1]));
+          await driver.command("updateSettings", { warnBeforeClosingWindow: false }).then(() => driver.activate(ids[1]));
+          await driver.engine("devKeepBrowsersOnClose", [pinBrowser], []);
+          await driver.engine("devWindow", windowNumber, "close-button");
           await until("the Leave beforeunload prompt", async () => prompt, 15000);
           for (let sample = 0; sample < 3; sample++) {
-            const probe = await evalApp(`const s = ac.store.getState(); const pool = globalThis.expo.modules.SolaraTabPool; return Promise.all([pool.devClosingWindows(), pool.devPageIds()]).then(([holds, pages]) => ({ holds, pages, open: !!s.windows[${jsLiteral(appWindow)}], survivor: s.tabs[${jsLiteral(ids[0])}]?.windowId }))`);
+            const probe = await pool().then(({ closing: holds, ids: pages }) => driver.read(s => ({ holds, pages, open: !!s.windows[appWindow], survivor: s.tabs[ids[0]]?.windowId })));
             if (probe.open || !probe.survivor || probe.survivor === appWindow) throw new Error(`Leave did not exercise a shared pinned survivor: ${JSON.stringify(probe)}`);
             if (!Object.values(probe.holds).includes(windowNumber) || !probe.pages.includes(ids[1])) throw new Error(`the pool released its hold before Leave finished the close: ${JSON.stringify(probe)}`);
             if (!(await pages(marks)).includes(marks[1])) throw new Error(`the held page's engine page closed before Leave: ${JSON.stringify(probe)}`);
@@ -4557,9 +4591,9 @@ try {
           }
           leaving = true;
           ws.send(JSON.stringify({ id: 101, method: "Page.handleJavaScriptDialog", params: { accept: true } }));
-          await until("Leave finishing the Chrome window close", async () => !(await cef(`chromeWindows()`)).some((w) => w.window === windowNumber) && !(await pages(marks)).includes(marks[1]), 15000);
+          await until("Leave finishing the Chrome window close", async () => !(await driver.engine("chromeWindows")).some((w) => w.window === windowNumber) && !(await pages(marks)).includes(marks[1]), 15000);
           const holds = await until("the pool releasing the finished Leave hold", async () => {
-            const now = await evalApp(`return globalThis.expo.modules.SolaraTabPool.devClosingWindows()`);
+            const now = await pool().then(result => result.closing);
             return Object.values(now).includes(windowNumber) ? null : now;
           }, 10000);
           return { pool: true, pinned: ids[0], prompt, holdSamples: 3, holds };
@@ -4567,21 +4601,24 @@ try {
           leaving = true;
           if (prompt) try { ws?.send(JSON.stringify({ id: 102, method: "Page.handleJavaScriptDialog", params: { accept: true } })); } catch {}
           setTimeout(() => { try { ws?.close(); } catch {} }, 3000);
-          await cef(`devKeepBrowsersOnClose([], [])`).catch(() => null);
-          await evalApp(`const s = ac.store.getState(); s.updateSettings({ warnBeforeClosingWindow: ${jsLiteral(previous)} }); const pins = Object.values(s.tabs).filter((t) => (t.pinKey ?? t.id) === ${jsLiteral(pinKey)}); for (const t of pins) { s.pinTabs([t.id], false); s.closeTab(t.id); } return true`).catch(() => null);
+          await driver.engine("devKeepBrowsersOnClose", [], []).catch(() => null);
+          await cleanupPins(previous, pinKey);
         }
       })();
       const poolHeldIdentityChange = await (async () => {
-        if (!await evalApp(`return !!globalThis.expo.modules.SolaraTabPool?.available()`)) return { pool: false, skip: "held identity replacement requires the native page pool" };
-        for (const call of ["devKeepTabsOnClose(0)", "devFailKeptMoves(0)", "devKeepBrowsersOnClose([], [])"]) {
-          if (await cef(call) < 0) throw new Error(`${call} requires a Debug build`);
+        if (!await pool().then(result => result.available)) return { pool: false, skip: "held identity replacement requires the native page pool" };
+        for (const [call, ...args] of [["devKeepTabsOnClose", 0], ["devFailKeptMoves", 0], ["devKeepBrowsersOnClose", [], []]]) {
+          if (await driver.engine(call, ...args) < 0) throw new Error(`${call} requires a Debug build`);
         }
         const marks = ["rm-identity-pin", "rm-identity-leave"];
         const url = `${base}/e?${marks[0]}`;
         const { appWindow } = await openWindow(marks, []);
         const ids = [await tabIdOf(marks[0]), await tabIdOf(marks[1])];
-        const previous = await evalApp(`return ac.store.getState().settings.warnBeforeClosingWindow`);
-        const probe = () => evalApp(`const pool = globalThis.expo.modules.SolaraTabPool; return Promise.all([pool.devClosingWindows(), pool.devPageIds(), pool.livePages()]).then(([holds, ids, live]) => { const s = ac.store.getState(); const tab = s.tabs[${jsLiteral(ids[0])}]; const events = globalThis.__acHeldIdentity; return { holds, ids, live, sourceOpen: !!s.windows[${jsLiteral(appWindow)}], tab, survivorOpen: !!s.windows[tab?.windowId], created: events?.created ?? 0, gone: events?.gone ?? 0 }; })`);
+        const previous = await driver.read(workspace => { return workspace.settings.warnBeforeClosingWindow });
+        const probe = () => pool().then(({ closing: holds, ids: pageIds, live, created, gone }) => driver.read(s => {
+          const tab = s.tabs[ids[0]];
+          return { holds, ids: pageIds, live, sourceOpen: !!s.windows[appWindow], tab, survivorOpen: !!s.windows[tab?.windowId], created, gone };
+        }));
         const tokenOf = (page) => `${page.engine}|${page.ready?.browserId}`;
         let pinKey;
         let ws;
@@ -4589,11 +4626,11 @@ try {
         let leaving = false;
         let windowNumber;
         try {
-          await evalApp(`ac.store.getState().pinTabs([${jsLiteral(ids[0])}], true); return true`);
-          pinKey = await evalApp(`return ac.store.getState().tabs[${jsLiteral(ids[0])}].pinKey ?? ${jsLiteral(ids[0])}`);
+          await driver.command("pinTabs", [ids[0]], true);
+          pinKey = await driver.read(workspace => { return workspace.tabs[ids[0]].pinKey ?? ids[0] });
           await sharePinBack(ids[0], pinKey, appWindow, "the identity pin");
-          await until("the identity pin mirrored elsewhere", () => evalApp(`const s = ac.store.getState(); return Object.values(s.tabs).some((t) => t.id !== ${jsLiteral(ids[0])} && t.windowId !== ${jsLiteral(appWindow)} && t.pageIn === ${jsLiteral(ids[0])})`), 10000);
-          await until("the identity source shell and pane roots", () => evalApp(`const shell = globalThis.expo.modules.SolaraWindowShell; return !!shell?.active(${jsLiteral(appWindow)}) && !!shell?.paneRoots(${jsLiteral(appWindow)})`), 10000);
+          await until("the identity pin mirrored elsewhere", () => driver.read(workspace => { const s = workspace; return Object.values(s.tabs).some((t) => t.id !== ids[0] && t.windowId !== appWindow && t.pageIn === ids[0]) }), 10000);
+          await until("the identity source shell and pane roots", () => drive("paneRoots", { windowId: appWindow }).then(result => result.ready), 10000);
           const original = await until("the original pooled identity page loaded", async () => {
             const now = await probe();
             const pages = now.live.filter((p) => p.tabId === ids[0]);
@@ -4625,9 +4662,9 @@ try {
           };
           ws.send(JSON.stringify({ id: 1, method: "Page.enable" }));
           await Promise.race([ready, sleep(5000).then(() => { throw new Error("identity Page.enable timed out"); })]);
-          windowNumber = await cef(`devWindowNumber(${jsLiteral(await browserOf(ids[1]))})`);
-          await evalApp(`const s = ac.store.getState(); s.updateSettings({ warnBeforeClosingWindow: false }); s.activate(${jsLiteral(ids[1])}); return true`);
-          await cef(`devWindow(${jsLiteral(windowNumber)}, "close-button")`);
+          windowNumber = await driver.engine("devWindowNumber", await browserOf(ids[1]));
+          await driver.command("updateSettings", { warnBeforeClosingWindow: false }).then(() => driver.activate(ids[1]));
+          await driver.engine("devWindow", windowNumber, "close-button");
           await until("the identity closing beforeunload prompt", async () => prompt, 15000);
           const held = await until("the identity source held with its pin transferred", async () => {
             const now = await probe();
@@ -4636,7 +4673,8 @@ try {
           const pin = held.live.filter((p) => p.tabId === ids[0]);
           if (pin.length !== 1 || tokenOf(pin[0]) !== oldToken) throw new Error(`identity pin changed before the command: ${JSON.stringify(held)}`);
           if (!(await targets()).some((t) => t.id === oldTarget.id)) throw new Error("the identity pin's Chromium page closed before the engine command");
-          await evalApp(`globalThis.__acHeldIdentity?.subs?.forEach((sub) => sub.remove()); const counts = { created: 0, gone: 0 }; const pool = globalThis.expo.modules.SolaraTabPool; counts.subs = [pool.addListener("onPageCreated", (e) => { if (e.tabId === ${jsLiteral(ids[0])}) counts.created++; }), pool.addListener("onPageGone", (e) => { if (e.tabId === ${jsLiteral(ids[0])}) counts.gone++; })]; globalThis.__acHeldIdentity = counts; const s = ac.store.getState(); s.activate(${jsLiteral(ids[0])}); ac.runCommand({ command: "togglePageEngine", windowId: ${jsLiteral(held.tab.windowId)} }); return true`);
+          await drive("identityWatch", { tabId: ids[0] });
+          assert.ok((await drive("switchHeldPin", { source: appWindow, tabId: ids[0], windowId: held.tab.windowId })).ok);
           const replacement = await until("one new WebKit page under the held pin id", async () => {
             const now = await probe();
             const pages = now.live.filter((p) => p.tabId === ids[0]);
@@ -4662,7 +4700,7 @@ try {
           ws.send(JSON.stringify({ id: 101, method: "Page.handleJavaScriptDialog", params: { accept: true } }));
           await until("the identity source window and hold released", async () => {
             const now = await probe();
-            return !Object.values(now.holds).includes(windowNumber) && !now.ids.includes(ids[1]) && !(await cef(`chromeWindows()`)).some((w) => w.window === windowNumber) && !(await targets()).some((t) => t.id === target.id) ? now : null;
+            return !Object.values(now.holds).includes(windowNumber) && !now.ids.includes(ids[1]) && !(await driver.engine("chromeWindows")).some((w) => w.window === windowNumber) && !(await targets()).some((t) => t.id === target.id) ? now : null;
           }, 15000);
           const final = await probe();
           verify(final, false);
@@ -4671,7 +4709,8 @@ try {
         } finally {
           leaving = true;
           if (prompt) try { ws?.send(JSON.stringify({ id: 102, method: "Page.handleJavaScriptDialog", params: { accept: true } })); } catch {}
-          await evalApp(`globalThis.__acHeldIdentity?.subs?.forEach((sub) => sub.remove()); delete globalThis.__acHeldIdentity; const s = ac.store.getState(); s.updateSettings({ warnBeforeClosingWindow: ${jsLiteral(previous)} }); const pins = Object.values(s.tabs).filter((t) => (t.pinKey ?? t.id) === ${jsLiteral(pinKey ?? ids[0])}); for (const t of pins) { s.pinTabs([t.id], false); s.closeTab(t.id); } return true`).catch(() => null);
+          await drive("identityWatch").catch(() => null);
+          await cleanupPins(previous, pinKey ?? ids[0]);
           if (ws && ws.readyState !== WebSocket.CLOSED) await Promise.race([new Promise((resolve) => { ws.onclose = resolve; try { ws.close(); } catch { resolve(); } }), sleep(1000)]);
         }
       })();
@@ -4693,10 +4732,10 @@ try {
         try {
           await sleep(300);
           const failingBrowser = await browserOf((await tabIdOf("rm-m")));
-          await cef(`devKeepBrowsersOnClose([${jsLiteral(failingBrowser)}], [${jsLiteral(failingBrowser)}])`);
+          await driver.engine("devKeepBrowsersOnClose", [failingBrowser], [failingBrowser]);
           await inWorker(`chrome.windows.remove(${id}).then(() => true)`);
           await until("the window closing after the failed move", async () => (await pages(marks)).length === 0, 15000);
-          const unusedKnobs = await cef(`devKeepBrowsersOnClose([], [])`);
+          const unusedKnobs = await driver.engine("devKeepBrowsersOnClose", [], []);
           if (unusedKnobs !== 0) throw new Error(`the forced failure didn't run (knobs left ${unusedKnobs})`);
           if (!prompts.includes("beforeunload")) throw new Error(`the tab whose move failed closed without its beforeunload: ${prompts}`);
           return { prompts };
@@ -4723,17 +4762,17 @@ try {
         try {
           await sleep(300);
           const tabId = (await tabIdOf("rm-o"));
-          const windowNumber = await cef(`devWindowNumber(${jsLiteral(await browserOf(tabId))})`);
-          await evalApp(`ac.store.getState().updateSettings({ warnBeforeClosingWindow: false }); return true`);
+          const windowNumber = await driver.engine("devWindowNumber", await browserOf(tabId));
+          await driver.command("updateSettings", { warnBeforeClosingWindow: false });
           const failingBrowser = await browserOf(tabId);
-          await cef(`devKeepBrowsersOnClose([${jsLiteral(failingBrowser)}], [${jsLiteral(failingBrowser)}])`);
-          await cef(`devWindow(${jsLiteral(windowNumber)}, "close-button")`);
+          await driver.engine("devKeepBrowsersOnClose", [failingBrowser], [failingBrowser]);
+          await driver.engine("devWindow", windowNumber, "close-button");
           await until("the beforeunload prompt after the failed move", async () => prompts.length >= 1, 15000);
           await sleep(1000);
           const afterStay = await pages(marks);
           if (!afterStay.includes("rm-o")) throw new Error(`the page closed though beforeunload said Stay: ${afterStay}`);
           leave = true;
-          const again = await cef(`devWindow(${jsLiteral(windowNumber)}, "close-button")`);
+          const again = await driver.engine("devWindow", windowNumber, "close-button");
           await until("the window closing on the second try", async () => !(await pages(marks)).includes("rm-o"), 15000);
           return { prompts, afterStay, again };
         } finally {
@@ -4742,18 +4781,18 @@ try {
         }
       })();
       const twoProfiles = await (async () => {
-        const windowId = await evalApp(`return ac.actions.openWindow({ url: ${jsLiteral(`${base}/e?mp-a`)} })`);
+        const windowId = await driver.openWindow({ url: `${base}/e?mp-a` });
         made.push(windowId);
-        const profile = await evalApp(`return ac.store.getState().createProfile({ name: "Close keep" })`);
-        await evalApp(`ac.actions.switchProfile(${jsLiteral(windowId)}, ${jsLiteral(profile)}); return true`);
-        await evalApp(`ac.actions.openUrls([${jsLiteral(`${base}/e?mp-b1`)}, ${jsLiteral(`${base}/e?mp-b3`)}], ${jsLiteral(windowId)}); return true`);
+        const profile = await driver.command("createProfile", { name: "Close keep" });
+        await driver.command("switchProfile", windowId, profile);
+        await driver.openUrls([`${base}/e?mp-b1`, `${base}/e?mp-b3`], windowId);
         const marks = ["mp-a", "mp-b1", "mp-b3"];
         await until("the two profiles' pages", async () => (await pages(marks)).length === 3, 15000);
         const [a, b1] = await Promise.all(["mp-a", "mp-b1"].map(async (m) => browserOf(await tabIdOf(m))));
-        const personal = await evalApp(`return Object.keys(ac.store.getState().profiles).find((id) => id !== ${jsLiteral(profile)})`);
+        const personal = await driver.read(workspace => { return Object.keys(workspace.profiles).find((id) => id !== profile) });
         await until("mp-a shown", async () => {
-          await evalApp(`ac.actions.switchProfile(${jsLiteral(windowId)}, ${jsLiteral(personal)}); return true`);
-          return evalApp(`return ac.store.getState().windows[${jsLiteral(windowId)}]?.profileId === ${jsLiteral(personal)}`);
+          await driver.command("switchProfile", windowId, personal);
+          return driver.read(workspace => { return workspace.windows[windowId]?.profileId === personal });
         }, 10000);
         const pageA = await pageTarget("e?mp-a");
         await cdp(pageA, "Runtime.evaluate", { expression: `addEventListener("beforeunload", (e) => { e.preventDefault(); e.returnValue = ""; }); true`, userGesture: true });
@@ -4769,17 +4808,17 @@ try {
         ws.send(JSON.stringify({ id: 1, method: "Page.enable" }));
         try {
           await sleep(300);
-          const windowNumber = await cef(`devWindowNumber(${jsLiteral(a)})`);
-          await evalApp(`ac.store.getState().updateSettings({ warnBeforeClosingWindow: false }); return true`);
-          await cef(`devKeepBrowsersOnClose([${jsLiteral(a)}, ${jsLiteral(b1)}], [${jsLiteral(a)}])`);
-          await cef(`devWindow(${jsLiteral(windowNumber)}, "close-button")`);
+          const windowNumber = await driver.engine("devWindowNumber", a);
+          await driver.command("updateSettings", { warnBeforeClosingWindow: false });
+          await driver.engine("devKeepBrowsersOnClose", [a, b1], [a]);
+          await driver.engine("devWindow", windowNumber, "close-button");
           await until("profile A's beforeunload prompt", async () => prompts.length >= 1, 15000);
           await until("profile B's close finishing", async () => !(await pages(marks)).includes("mp-b3"), 15000);
           const live = await until("both kept pages settled", async () => {
             const now = await pages(marks);
             return now.includes("mp-a") && now.includes("mp-b1") ? now : null;
           }, 5000).catch(async () => { throw new Error(`a kept page closed: live ${JSON.stringify(await pages(marks))}`); });
-          const left = await cef(`devKeepBrowsersOnClose([], [])`);
+          const left = await driver.engine("devKeepBrowsersOnClose", [], []);
           if (left !== 0) throw new Error(`knobs left ${left}`);
           return { prompts, live };
         } finally {
@@ -4788,52 +4827,52 @@ try {
             if (t) await fetch(`http://127.0.0.1:${port}/json/close/${t.id}`).catch(() => null);
           }
           setTimeout(() => { try { ws.close(); } catch {} }, 3000);
-          await evalApp(`const s = ac.store.getState(); const p = Object.values(s.profiles ?? {}).find((x) => x.name === "Close keep"); if (p && s.deleteProfile) s.deleteProfile(p.id); return true`).catch(() => null);
+          await driver.read(s => Object.values(s.profiles).find(p => p.name === "Close keep")).then(p => p && driver.command("deleteProfile", p.id)).catch(() => null);
         }
       })();
       const held = await until("the pool holding only hidden windows Chrome still has", async () => {
-        const holds = await evalApp(`const pool = globalThis.expo.modules.SolaraTabPool; return pool?.available() ? pool.devClosingWindows() : {}`);
-        const chrome = await cef(`chromeWindows()`);
+        const holds = await pool().then(result => result.available ? result.closing : {});
+        const chrome = await driver.engine("chromeWindows");
         const alive = new Set(chrome.map((w) => w.window));
         const hidden = new Set(chrome.filter((w) => !w.visible && !w.hasRoot).map((w) => w.window));
         const heldWindows = Object.values(holds);
         return heldWindows.every((w) => alive.has(w) && hidden.has(w)) ? { holds: heldWindows.length, hidden: hidden.size } : null;
       }, 10000).catch(async (e) => {
-        const chrome = (await cef(`chromeWindows()`)).map((w) => ({ window: w.window, visible: w.visible, hasRoot: w.hasRoot }));
-        throw new Error(`${e.message}: holds ${JSON.stringify(await evalApp(`return globalThis.expo.modules.SolaraTabPool.devClosingWindows()`))}, chrome windows ${JSON.stringify(chrome)}`);
+        const chrome = (await driver.engine("chromeWindows")).map((w) => ({ window: w.window, visible: w.visible, hasRoot: w.hasRoot }));
+        throw new Error(`${e.message}: holds ${JSON.stringify(await pool().then(result => result.closing))}, chrome windows ${JSON.stringify(chrome)}`);
       });
       return { plain: { ...plain, ...plainStore }, unload, keepOne, keepAll, cancelled, hostClose, hostCloseFrees, poolHoldThroughLeave, poolHeldIdentityChange, failedMove, failedMoveStay, twoProfiles, held, mainTabs: main.length };
     } finally {
-      await cef(`devKeepTabsOnClose(0)`).catch(() => null);
-      await cef(`devFailKeptMoves(0)`).catch(() => null);
-      for (const w of made) if (w !== mainWindow) await evalApp(`ac.store.getState().closeWindow(${jsLiteral(w)}); return true`).catch(() => null);
-      await exts(`uninstall(${jsLiteral(installed.id)}, "")`).catch(() => null);
+      await driver.engine("devKeepTabsOnClose", 0).catch(() => null);
+      await driver.engine("devFailKeptMoves", 0).catch(() => null);
+      for (const w of made) if (w !== mainWindow) await driver.closeWindow(w).catch(() => null);
+      await driver.engine("exts.uninstall", installed.id, "").catch(() => null);
     }
   });
 
   await check("stay-restores-window", async () => {
-    const previous = await evalApp(`return ac.store.getState().settings.warnBeforeClosingWindow`);
-    const pooled = await evalApp(`return !!globalThis.expo.modules.SolaraTabPool?.available()`);
+    const previous = await driver.read(workspace => { return workspace.settings.warnBeforeClosingWindow });
+    const pooled = await pool().then(result => result.available);
     const legs = [];
     try {
       for (const kind of ["normal", "private", "small"]) {
         const lazy = kind === "normal" && !pooled;
         const marks = kind === "small" ? [`stay-${kind}-a`] : lazy ? ["a", "b", "c", "d"].map((m) => `stay-${kind}-${m}`) : [`stay-${kind}-a`, `stay-${kind}-b`];
         const url = (mark) => `${base}/e?${mark}`;
-        const oldWindow = await evalApp(`return ac.store.getState().createWindow(${jsLiteral({ incognito: kind === "private", small: kind === "small", url: url(marks[0]) })})`);
-        for (const mark of marks.slice(1)) await evalApp(`ac.store.getState().newTab(${jsLiteral(oldWindow)}, { url: ${jsLiteral(url(mark))}, background: true }); return true`);
+        const oldWindow = await driver.command("createWindow", { incognito: kind === "private", small: kind === "small", url: url(marks[0]) });
+        for (const mark of marks.slice(1)) await driver.command("newTab", oldWindow, { url: url(mark), background: true });
         const before = await until(`${kind} tabs loaded`, async () => {
-          const result = await evalApp(`const s = ac.store.getState(); const w = s.windows[${jsLiteral(oldWindow)}]; return w && { profileId: w.profileId, ids: w.tabIds, urls: w.tabIds.map((id) => s.tabs[id]?.url) }`);
+          const result = await driver.read(workspace => { const s = workspace; const w = s.windows[oldWindow]; return w && { profileId: w.profileId, ids: w.tabIds, urls: w.tabIds.map((id) => s.tabs[id]?.url) } });
           return result?.urls.length === marks.length && marks.every((mark) => result.urls.some((u) => u?.includes(mark))) ? result : null;
         }, 15000);
-        const split = kind === "normal" ? await evalApp(`return ac.store.getState().createSplit(${jsLiteral(before.ids.slice(0, 2))}, "vertical")`) : null;
+        const split = kind === "normal" ? await driver.split(before.ids.slice(0, 2), "vertical") : null;
         const target = await until(`${kind} first page ready`, async () => {
           const found = await pageTarget(`e?${marks[0]}`).catch(() => null);
           const ready = found && (await cdp(found, "Runtime.evaluate", { expression: `location.href.includes(${jsLiteral(`e?${marks[0]}`)}) ? document.readyState : "initial"`, returnByValue: true }).catch(() => null));
           return ready?.result?.value === "complete" ? found : null;
         }, 15000);
         const token = `stay-${kind}-${Date.now()}`;
-        const windowPooled = pooled && await evalApp(`const shell = globalThis.expo.modules.SolaraWindowShell; return !!shell?.active(${jsLiteral(oldWindow)}) && !!shell?.paneRoots(${jsLiteral(oldWindow)})`);
+        const windowPooled = pooled && (kind === "small" || await drive("paneRoots", { windowId: oldWindow }).then(result => result.ready));
         await cdp(target, "Runtime.evaluate", { expression: `globalThis.stayToken = ${jsLiteral(token)}; addEventListener("beforeunload", (e) => { e.preventDefault(); e.returnValue = ""; }); true`, userGesture: true });
         const ws = new WebSocket(target.webSocketDebuggerUrl);
         await new Promise((resolve, reject) => ((ws.onopen = resolve), (ws.onerror = () => reject(new Error("DevTools connection failed")))));
@@ -4849,14 +4888,14 @@ try {
         try {
           await sleep(300);
           const tabId = before.ids[0];
-          const windowNumber = await cef(`devWindowNumber(${jsLiteral(await browserOf(tabId))})`);
-          await evalApp(`ac.store.getState().updateSettings({ warnBeforeClosingWindow: false }); return true`);
+          const windowNumber = await driver.engine("devWindowNumber", await browserOf(tabId));
+          await driver.command("updateSettings", { warnBeforeClosingWindow: false });
           const browsers = await Promise.all(before.ids.map((id) => browserOf(id)));
-          if (!windowPooled) await cef(`devKeepBrowsersOnClose(${jsLiteral(browsers)}, ${jsLiteral(browsers)})`);
-          await cef(`devWindow(${jsLiteral(windowNumber)}, "close-button")`);
+          if (!windowPooled) await driver.engine("devKeepBrowsersOnClose", browsers, browsers);
+          await driver.engine("devWindow", windowNumber, "close-button");
           await until(`${kind} beforeunload prompt`, async () => prompts > 0, 15000);
           const restored = await until(`${kind} window restored`, async () => {
-            const windows = await evalApp(`const s = ac.store.getState(); return Object.values(s.windows).map((w) => ({ id: w.id, profileId: w.profileId, incognito: w.incognito, kind: w.kind, ids: w.tabIds, urls: w.tabIds.map((id) => s.tabs[id]?.url), closed: s.closedWindows.some((c) => c.tabs.some((t) => ${jsLiteral(before.ids)}.includes(t.tabId))) }))`);
+            const windows = await driver.read(workspace => { const s = workspace; return Object.values(s.windows).map((w) => ({ id: w.id, profileId: w.profileId, incognito: w.incognito, kind: w.kind, ids: w.tabIds, urls: w.tabIds.map((id) => s.tabs[id]?.url), closed: s.closedWindows.some((c) => c.tabs.some((t) => before.ids.includes(t.tabId))) })) });
             return windows.find((w) => w.id !== oldWindow && marks.every((mark) => w.urls.some((u) => u?.includes(mark)))) ?? null;
           }, 15000);
           if (restored.incognito !== (kind === "private") || (restored.kind === "small") !== (kind === "small")) throw new Error(`${kind} restored with wrong window kind: ${JSON.stringify(restored)}`);
@@ -4865,17 +4904,17 @@ try {
           if (windowPooled && JSON.stringify(restored.ids) !== JSON.stringify(before.ids)) throw new Error(`${kind} restored with different tab ids: ${JSON.stringify(restored.ids)}`);
           if (windowPooled) {
             const holds = await until(`${kind} pool hold released`, async () => {
-              const now = await evalApp(`return globalThis.expo.modules.SolaraTabPool.devClosingWindows()`);
+              const now = await pool().then(result => result.closing);
               return Object.values(now).includes(windowNumber) ? null : now;
             }, 10000);
             if (Object.values(holds).includes(windowNumber)) throw new Error(`${kind} pool still holds the NSWindow`);
           }
           if (split) {
-            const splits = await evalApp(`const s = ac.store.getState(); return Object.values(s.splits).filter((x) => x.windowId === ${jsLiteral(restored.id)}).map((x) => ({ orientation: x.orientation, urls: x.tabIds.map((id) => s.tabs[id]?.url) }))`);
+            const splits = await driver.read(workspace => { const s = workspace; return Object.values(s.splits).filter((x) => x.windowId === restored.id).map((x) => ({ orientation: x.orientation, urls: x.tabIds.map((id) => s.tabs[id]?.url) })) });
             if (!splits.some((x) => x.orientation === "vertical" && marks.slice(0, 2).every((mark) => x.urls.some((u) => u?.includes(mark))))) throw new Error(`${kind} split not restored: ${JSON.stringify(splits)}`);
           }
-          const visible = await until(`${kind} NSWindow visible`, async () => (await cef(`chromeWindows()`)).find((w) => w.window === windowNumber && w.visible && w.hasRoot) ?? null, 10000).catch(async (e) => {
-            throw new Error(`${e.message}; window ${windowNumber}, restored ${JSON.stringify(restored)}, chrome ${JSON.stringify((await cef(`chromeWindows()`)).map((w) => [w.window, w.visible, w.hasRoot, w.stray, w.frame]))}`);
+          const visible = await until(`${kind} NSWindow visible`, async () => (await driver.engine("chromeWindows")).find((w) => w.window === windowNumber && w.visible && w.hasRoot) ?? null, 10000).catch(async (e) => {
+            throw new Error(`${e.message}; window ${windowNumber}, restored ${JSON.stringify(restored)}, chrome ${JSON.stringify((await driver.engine("chromeWindows")).map((w) => [w.window, w.visible, w.hasRoot, w.stray, w.frame]))}`);
           });
           const kept = await cdp(target, "Runtime.evaluate", { expression: "globalThis.stayToken", returnByValue: true });
           if (kept.result?.value !== token) throw new Error(`${kind} page reloaded after Stay`);
@@ -4883,43 +4922,43 @@ try {
             const last = await until("the unvisited tab's page", () => pageTarget(`e?${marks[3]}`).catch(() => null), 5000);
             await cdp(last, "Runtime.evaluate", { expression: `globalThis.stayToken = ${jsLiteral(token)}; true` });
             await sleep(25000);
-            await evalApp(`const s = ac.store.getState(); const id = s.windows[${jsLiteral(restored.id)}].tabIds.find((t) => s.tabs[t]?.url?.includes(${jsLiteral(marks[3])})); s.activate(id); return true`);
+            await driver.read(s => s.windows[restored.id].tabIds.find(t => s.tabs[t]?.url?.includes(marks[3]))).then(driver.activate);
             await sleep(2000);
             const pages = (await targets()).filter((t) => t.type === "page" && t.url.includes(`e?${marks[3]}`));
             const tokens = await Promise.all(pages.map(async (t) => (await cdp(t, "Runtime.evaluate", { expression: "globalThis.stayToken ?? null", returnByValue: true }).catch(() => null))?.result?.value ?? null));
             if (pages.length !== 1 || tokens[0] !== token) throw new Error(`the tab visited 25 s after the restore did not keep its page: ${pages.length} pages, tokens ${JSON.stringify(tokens)}`);
-            const strays = (await cef(`chromeWindows()`)).filter((w) => !w.visible && !w.hasRoot && !w.stray);
+            const strays = (await driver.engine("chromeWindows")).filter((w) => !w.visible && !w.hasRoot && !w.stray);
             if (strays.length) throw new Error(`a hidden window is left after visiting the last tab: ${JSON.stringify(strays.map((w) => w.window))}`);
           }
           if (!prompts) throw new Error(`${kind} did not prompt beforeunload`);
           leave = true;
-          await cef(`devWindow(${jsLiteral(windowNumber)}, "close-button")`);
-          await until(`${kind} window closed after Leave`, async () => !((await evalApp(`return !!ac.store.getState().windows[${jsLiteral(restored.id)}]`))), 15000);
+          await driver.engine("devWindow", windowNumber, "close-button");
+          await until(`${kind} window closed after Leave`, async () => !((await driver.read(workspace => { return !!workspace.windows[restored.id] }))), 15000);
           legs.push({ kind, restored: restored.id, window: visible.window, prompts });
         } finally {
           leave = true;
-          if (!windowPooled) await cef(`devKeepBrowsersOnClose([], [])`).catch(() => null);
+          if (!windowPooled) await driver.engine("devKeepBrowsersOnClose", [], []).catch(() => null);
           setTimeout(() => { try { ws.close(); } catch {} }, 3000);
-          await evalApp(`const s = ac.store.getState(); const w = Object.values(s.windows).find((w) => w.tabIds.some((id) => s.tabs[id]?.url?.includes(${jsLiteral(marks[0])}))); if (w) s.closeWindow(w.id); return true`).catch(() => null);
+          await driver.read(s => Object.values(s.windows).find(w => w.tabIds.some(id => s.tabs[id]?.url?.includes(marks[0])))).then(w => w && driver.closeWindow(w.id)).catch(() => null);
         }
       }
       return legs;
     } finally {
-      await evalApp(`ac.store.getState().updateSettings({ warnBeforeClosingWindow: ${jsLiteral(previous)} }); return true`).catch(() => null);
+      await driver.command("updateSettings", { warnBeforeClosingWindow: previous }).catch(() => null);
     }
   });
 
   await check("no-hidden-window-after-stay", async () => {
-    const hidden = (await cef(`chromeWindows()`)).filter((w) => !w.visible && !w.hasRoot && !w.stray).map((w) => w.window);
+    const hidden = (await driver.engine("chromeWindows")).filter((w) => !w.visible && !w.hasRoot && !w.stray).map((w) => w.window);
     if (hidden.length) throw new Error(`${hidden.length} window(s) still alive but hidden after chrome-windows-remove's Stay cases: ${JSON.stringify(hidden)}`);
     return { hidden: 0 };
   });
 
   await check("private-windows-create", async () => {
-    const installed = await exts(`install(${jsLiteral(extPath)}, "")`);
+    const installed = await driver.engine("exts.install", extPath, "");
     if (installed?.error) throw new Error(installed.error);
-    await exts(`configure(${jsLiteral(installed.id)}, "", { incognito: true })`);
-    const privateTabs = () => evalApp(`const s = ac.store.getState(); return Object.values(s.tabs).map((t) => ({ id: t.id, url: t.url, title: t.title, windowId: t.windowId, incognito: !!s.windows[t.windowId]?.incognito, adoptId: t.adoptId }))`);
+    await driver.engine("exts.configure", installed.id, "", { incognito: true });
+    const privateTabs = () => driver.read(workspace => { const s = workspace; return Object.values(s.tabs).map((t) => ({ id: t.id, url: t.url, title: t.title, windowId: t.windowId, incognito: !!s.windows[t.windowId]?.incognito, adoptId: t.adoptId })) });
     const opened = [];
     try {
       const worker = await extensionWorker(installed.id, "windows.create");
@@ -4934,7 +4973,7 @@ try {
         opened.push(tab.windowId);
         return { tab, created: made.result?.value };
       };
-      await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/cookie?personal`)}, { userInitiated: true }); return true`);
+      await driver.command("navigate", first.id, `${base}/cookie?personal`, { userInitiated: true });
       await until("Personal's cookie", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Cookie" && !t.loading));
       const lone = await create("private-ext1");
       if (!lone.tab.incognito) throw new Error(`the private tab landed in a normal window: ${JSON.stringify(lone)}`);
@@ -4944,34 +4983,34 @@ try {
       if (!second.tab.incognito || second.tab.windowId !== lone.tab.windowId) throw new Error(`the second private tab: ${JSON.stringify(second)} (first in ${lone.tab.windowId})`);
       return { first: { window: lone.tab.windowId, adoptId: lone.tab.adoptId ?? null, cookie: cookie || "(none)" }, second: { sameWindow: true } };
     } finally {
-      for (const w of new Set(opened)) await evalApp(`ac.store.getState().closeWindow(${jsLiteral(w)}); return true`).catch(() => null);
-      await exts(`uninstall(${jsLiteral(installed.id)}, "")`).catch(() => null);
+      for (const w of new Set(opened)) await driver.closeWindow(w).catch(() => null);
+      await driver.engine("exts.uninstall", installed.id, "").catch(() => null);
       await backToA().catch(() => null);
     }
   });
 
   const withPopupExtension = async (options, fn) => {
     writePopupExtension(options);
-    const installed = await exts(`install(${jsLiteral(extPopupPath)}, "")`);
+    const installed = await driver.engine("exts.install", extPopupPath, "");
     if (installed?.error) throw new Error(installed.error);
     try {
-      await evalApp(`return ac.extensions.refreshExtensions("").then(() => true)`);
+      await drive("extensionRefresh");
       return await fn(installed.id);
     } finally {
-      await evalApp(`ac.extensions.closeExtensionPopup(); return true`).catch(() => null);
-      await exts(`uninstall(${jsLiteral(installed.id)}, "")`).catch(() => null);
+      await drive("extensionClose", { windowId: mainWindow }).catch(() => null);
+      await driver.engine("exts.uninstall", installed.id, "").catch(() => null);
     }
   };
-  const mainStrip = async () => (await cef(`tabStrips()`)).strips.find((st) => st.appWindow === mainWindow && st.profile === "");
+  const mainStrip = async () => (await driver.engine("tabStrips")).strips.find((st) => st.appWindow === mainWindow && st.profile === "");
 
   await check("extension-popup-window", async () => {
     return withPopupExtension({}, async (id) => {
       const tab = await freshTab(`${base}/b?under-popup`);
       try {
-        const windowsBefore = (await cef(`chromeWindows()`)).length;
-        const stripTabs = async () => (await cef(`tabStrips()`)).strips.flatMap((st) => st.tabs.map((x) => ({ strip: st.strip, profile: st.profile, ...x })));
+        const windowsBefore = (await driver.engine("chromeWindows")).length;
+        const stripTabs = async () => (await driver.engine("tabStrips")).strips.flatMap((st) => st.tabs.map((x) => ({ strip: st.strip, profile: st.profile, ...x })));
         const browsersBefore = new Set((await stripTabs()).map((x) => x.browser));
-        await evalApp(`return globalThis.expo.modules.SolaraToolbar.extensionCommand(JSON.stringify({ command: "openExtension", windowId: ${jsLiteral(mainWindow)}, id: ${jsLiteral(id)}, anchor: { x: 100, y: 40, width: 20, height: 20 } })).then(() => true)`);
+        await extensionCommand({ command: "openExtension", windowId: mainWindow, id: id, anchor: { x: 100, y: 40, width: 20, height: 20 } }).then(() => true);
         await until("the native popup frame", async () => (await nativeExtensionPopup())?.frame ?? null, 8000);
         const popup = await until("the popup page", async () => (await targets()).find((t) => t.type === "page" && t.url.includes(`${id}/popup.html`)), 10000);
         const seen = JSON.parse((await cdp(popup, "Runtime.evaluate", {
@@ -4986,7 +5025,7 @@ try {
         if (seen.popups !== 1) throw new Error(`chrome.extension.getViews({ type: "popup" }): ${seen.popups}`);
         const added = (await stripTabs()).filter((x) => !browsersBefore.has(x.browser));
         if (added.length) throw new Error(`the popup is a tab in a strip: ${JSON.stringify(added)}`);
-        const windowsWith = (await cef(`chromeWindows()`)).length;
+        const windowsWith = (await driver.engine("chromeWindows")).length;
         if (windowsWith !== windowsBefore) throw new Error(`windows ${windowsBefore} → ${windowsWith} with the popup open`);
         for (const type of ["rawKeyDown", "keyUp"])
           await cdp(popup, "Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 53 }).catch(() => null);
@@ -5002,12 +5041,12 @@ try {
   await check("extension-popup-native-frame", async () => {
     return withPopupExtension({}, async (id) => {
       const tab = await freshTab(`${base}/b?native-popup`);
-      const beforeLayout = await evalApp(`return ac.store.getState().settings.tabLayout`);
+      const beforeLayout = await driver.read(workspace => { return workspace.settings.tabLayout });
       const windowNumber = await until("the popup's native window", async () => {
         const browser = await browserOf(tab);
-        return browser && cef(`devWindowNumber(${jsLiteral(browser)})`);
+        return browser && driver.engine("devWindowNumber", browser);
       }, 8000);
-      const act = (action) => cef(`devWindow(${jsLiteral(windowNumber)}, ${jsLiteral(action)})`);
+      const act = (action) => driver.engine("devWindow", windowNumber, action);
       const snapshot = () => nativeExtensionPopup(mainWindow);
       const popupTargets = async () => (await targets()).filter((t) => t.type === "page" && t.url.includes(`${id}/popup.html`));
       const near = (a, b) => Math.abs(a - b) <= 0.5;
@@ -5018,7 +5057,7 @@ try {
       };
       let lastHit = null;
       const button = () => until("the extension's native toolbar button, uncovered", async () => {
-        const toolbar = JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraToolbar.devToolbar(${jsLiteral(mainWindow)}, ${jsLiteral(tab)})`));
+        const toolbar = JSON.parse(await readToolbar(mainWindow, tab));
         const found = toolbar.extensions.find((e) => e.id === `ext:${id}` && e.frame[2] > 0);
         if (!found) return null;
         lastHit = String(await act(`hit:${Math.round(found.frame[0] + found.frame[2] / 2)},${Math.round(found.frame[1] + found.frame[3] / 2)}`));
@@ -5048,7 +5087,7 @@ try {
         }, 10000);
         return result;
       };
-      const urlEditor = async () => JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraToolbar.devToolbar(${jsLiteral(mainWindow)}, ${jsLiteral(tab)})`)).urlEditor === true;
+      const urlEditor = async () => JSON.parse(await readToolbar(mainWindow, tab)).urlEditor === true;
       const pageFocus = () => until("focus restored to the page", async () => {
         const s = await snapshot();
         return s?.focusedTabId === tab && !s.omniboxFocused ? true : null;
@@ -5056,11 +5095,11 @@ try {
       const dismissed = [];
       let closingWindow = null;
       try {
-        await evalApp(`ac.store.getState().updateSettings({ tabLayout: "top" }); return ac.extensions.setPinned("", ${jsLiteral(id)}, true)`);
+        await driver.command("updateSettings", { tabLayout: "top" }).then(() => setPinned("", id, true));
         await act("fakeActiveClicks");
-        await evalApp(`return ac.webviews.get(${jsLiteral(tab)}).focus()`);
+        await driver.page(tab, "focus");
         let opened = await open();
-        const captured = await evalApp(`return ac.shell.devSnapshotWindow(${jsLiteral(mainWindow)}, ${jsLiteral(join(data, "extension-popup-native-frame.png"))})`);
+        const captured = await drive("windowSnapshot", { windowId: mainWindow, path: join(data, "extension-popup-native-frame.png") }).then(r => r.value);
         if (!captured) throw new Error("native extension popup capture failed");
         writeFileSync(join(data, "extension-popup-native-frame.json"), JSON.stringify(opened.shown, null, 2));
         const resize = async (width, height) => {
@@ -5082,7 +5121,7 @@ try {
         const maximum = await resize(5000, 5000);
         const minimum = await resize(0, 0);
         if (grown[2] <= shrunk[2] || grown[3] <= shrunk[3]) throw new Error(`native popup did not shrink: ${grown} → ${shrunk}`);
-        await click([10, 10]);
+        await click([115, 12]);
         await closed("outside click", opened);
         await pageFocus();
         dismissed.push("outside click");
@@ -5109,17 +5148,17 @@ try {
         await pageFocus();
         dismissed.push("toggle");
         opened = await open();
-        await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+        await driver.activate(first.id);
         await closed("tab switch", opened);
         dismissed.push("tab switch");
-        await evalApp(`ac.actions.switchToTab(${jsLiteral(tab)}); return true`);
-        await evalApp(`return ac.webviews.get(${jsLiteral(tab)}).focus()`);
+        await driver.activate(tab);
+        await driver.page(tab, "focus");
         opened = await open();
-        await evalApp(`ac.store.getState().navigate(${jsLiteral(tab)}, ${jsLiteral(`${base}/b?native-popup-navigated`)}, { userInitiated: true }); return true`);
+        await driver.command("navigate", tab, `${base}/b?native-popup-navigated`, { userInitiated: true });
         await closed("navigation", opened);
         dismissed.push("navigation");
         await until("the navigated page", async () => (await state()).tabs.find((t) => t.id === tab && !t.loading), 10000);
-        await evalApp(`return ac.webviews.get(${jsLiteral(tab)}).focus()`);
+        await driver.page(tab, "focus");
         opened = await open();
         try {
           if (await act("fakeAppActive:0") !== "0") throw new Error("app resign hook unavailable");
@@ -5145,20 +5184,25 @@ try {
         } finally {
           await act("fakeAppActive:1");
         }
-        await evalApp(`ac.runCommand({ command: "focusCommandBar", arg: null, windowId: ${jsLiteral(mainWindow)} }); return true`);
-        await until("omnibox focused before opening", async () => (await snapshot())?.omniboxFocused, 5000);
+        await driver.focus(mainWindow);
+        await drive("menuCommand", { command: "focusCommandBar", windowId: mainWindow });
+        await until("omnibox focused before opening", async () => (await snapshot())?.omniboxFocused && await urlEditor(), 5000);
+        await sleep(350);
         opened = await open();
         for (const type of ["rawKeyDown", "keyUp"])
           await cdp(opened.target, "Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 53 }).catch(() => null);
         await closed("Esc from omnibox", opened);
-        await until("focus restored to the omnibox", async () => (await snapshot())?.omniboxFocused, 5000);
+        await until("focus restored to the omnibox", async () => (await snapshot())?.omniboxFocused, 5000).catch(async error => {
+          throw new Error(`${error.message}, opened ${JSON.stringify(opened.shown)}, closed ${JSON.stringify(await snapshot())}, editor ${await urlEditor()}, responder ${await act("responder")}`);
+        });
         await until("the held field blur dropped once focus is back in the field", async () => (await snapshot())?.heldFieldBlurs === 0, 3000);
         if (!(await urlEditor())) throw new Error("the URL edit ended while the popup had focus");
         const escape = await act("keys:0:\u001b:53");
         await pageFocus().catch((error) => { throw new Error(`Esc in the restored field did not end its edit (${escape}): ${error.message}`); });
         await until("the restored field's edit ended by Esc", async () => !(await urlEditor()), 3000);
         dismissed.push("Esc back to the field, then Esc ends the edit");
-        await evalApp(`ac.runCommand({ command: "focusCommandBar", arg: null, windowId: ${jsLiteral(mainWindow)} }); return true`);
+        await driver.focus(mainWindow);
+        await drive("menuCommand", { command: "focusCommandBar", windowId: mainWindow });
         await until("omnibox focused before the page click", async () => (await snapshot())?.omniboxFocused, 5000);
         opened = await open();
         await until("the field's blur held while the popup is up", async () => (await snapshot())?.heldFieldBlurs === 1, 3000);
@@ -5168,28 +5212,28 @@ try {
         await until("the held field blur flushed by the page click", async () => (await snapshot())?.heldFieldBlurs === 0, 3000);
         await until("the URL edit ended by the flushed blur", async () => !(await urlEditor()), 3000);
         dismissed.push("page click flushes the field blur");
-        closingWindow = await evalApp(`return ac.actions.openWindow({ url: ${jsLiteral(`${base}/b?native-popup-window-close`)} })`);
-        const closingTab = await until("the popup's closing window", async () => evalApp(`const s = ac.store.getState(); return Object.values(s.tabs).find((t) => t.windowId === ${jsLiteral(closingWindow)} && t.url?.includes("native-popup-window-close"))?.id ?? null`), 10000);
+        closingWindow = await driver.openWindow({ url: `${base}/b?native-popup-window-close` });
+        const closingTab = await until("the popup's closing window", async () => driver.read(workspace => { const s = workspace; return Object.values(s.tabs).find((t) => t.windowId === closingWindow && t.url?.includes("native-popup-window-close"))?.id ?? null }), 10000);
         const closingBrowser = await until("the closing window's committed page", async () => {
-          const loaded = await evalApp(`const s = ac.store.getState(); return s.tabs[${jsLiteral(closingTab)}]?.title === "Page B" && !s.live[${jsLiteral(closingTab)}]?.isLoading;`);
+          const loaded = await driver.read(workspace => { const s = workspace; return s.tabs[closingTab]?.title === "Page B" && !s.live[closingTab]?.isLoading; });
           return loaded ? browserOf(closingTab) : null;
         }, 10000);
-        const closingNumber = await until("the closing tab's native window", () => cef(`devWindowNumber(${jsLiteral(closingBrowser)})`), 8000);
+        const closingNumber = await until("the closing tab's native window", () => driver.engine("devWindowNumber", closingBrowser), 8000);
         const closingButton = await until("the closing window's extension button", async () => {
-          const toolbar = JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraToolbar.devToolbar(${jsLiteral(closingWindow)}, ${jsLiteral(closingTab)})`));
+          const toolbar = JSON.parse(await readToolbar(closingWindow, closingTab));
           return toolbar.extensions.find((e) => e.id === `ext:${id}` && e.frame[2] > 0) ?? null;
         }, 8000);
         const [cx, cy, cw, ch] = closingButton.frame;
-        await cef(`devWindow(${jsLiteral(closingNumber)}, "fakeActiveClicks")`);
+        await driver.engine("devWindow", closingNumber, "fakeActiveClicks");
         for (const type of ["down", "up"]) {
-          await cef(`devWindow(${jsLiteral(closingNumber)}, ${jsLiteral(`mouse:${type}:${Math.round(cx + cw / 2)},${Math.round(cy + ch / 2)},1`)})`);
+          await driver.engine("devWindow", closingNumber, `mouse:${type}:${Math.round(cx + cw / 2)},${Math.round(cy + ch / 2)},1`);
           await sleep(40);
         }
         const beforeClose = await until("popup in the closing window", async () => {
           const s = await nativeExtensionPopup(closingWindow);
           return s?.frame && s.browserId ? s : null;
         }, 8000);
-        await evalApp(`ac.store.getState().closeWindow(${jsLiteral(closingWindow)}); return true`);
+        await driver.closeWindow(closingWindow);
         await until("window close releases the native popup and renderer", async () => {
           const s = await nativeExtensionPopup(closingWindow);
           return s && !s.frame && s.liveViews === 0 && !(await popupTargets()).length;
@@ -5197,8 +5241,8 @@ try {
         dismissed.push("window close");
         return { frame: opened.shown.frame, anchor: opened.shown.anchor, sizes: { grown, shrunk, maximum, minimum }, dismissed, focus: ["page", "omnibox"] };
       } finally {
-        if (closingWindow) await evalApp(`ac.store.getState().closeWindow(${jsLiteral(closingWindow)}); return true`).catch(() => null);
-        await evalApp(`ac.extensions.closeExtensionPopup(); ac.store.getState().updateSettings({ tabLayout: ${jsLiteral(beforeLayout)} }); return true`).catch(() => null);
+        if (closingWindow) await driver.closeWindow(closingWindow).catch(() => null);
+        await drive("extensionClose", { windowId: mainWindow }).then(() => driver.command("updateSettings", { tabLayout: beforeLayout })).catch(() => null);
         await closeTab(tab).catch(() => null);
       }
     });
@@ -5208,30 +5252,30 @@ try {
     if (process.env.SOLARA_NATIVE_SHELL !== "1") return { skipped: "the sidebar rail needs SOLARA_NATIVE_SHELL=1" };
     return withPopupExtension({}, async (id) => {
       const tab = await freshTab(`${base}/b?rail-field`);
-      const windowNumber = await cef(`devWindowNumber(${jsLiteral(await browserOf(tab))})`);
-      const act = (action) => cef(`devWindow(${jsLiteral(windowNumber)}, ${jsLiteral(action)})`);
+      const windowNumber = await driver.engine("devWindowNumber", await browserOf(tab));
+      const act = (action) => driver.engine("devWindow", windowNumber, action);
       const snapshot = () => nativeExtensionPopup(mainWindow);
-      const toolbar = async () => JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraToolbar.devToolbar(${jsLiteral(mainWindow)}, ${jsLiteral(tab)})`));
-      const before = await evalApp(`const s = ac.store.getState().settings; return { tabLayout: s.tabLayout, iconsOnly: s.sidebarIconsOnly }`);
+      const toolbar = async () => JSON.parse(await readToolbar(mainWindow, tab));
+      const before = await driver.read(workspace => { const s = workspace.settings; return { tabLayout: s.tabLayout, iconsOnly: s.sidebarIconsOnly } });
       const setRail = async (on) => {
-        const now = await evalApp(`return ac.store.getState().settings.sidebarIconsOnly`);
-        if (now !== on) await evalApp(`ac.runCommand({ command: "toggleSidebarIconsOnly", arg: null, windowId: ${jsLiteral(mainWindow)} }); return true`);
-        await until(`sidebar rail ${on ? "on" : "off"}`, async () => (await evalApp(`return ac.store.getState().settings.sidebarIconsOnly`)) === on, 5000);
+        const now = await driver.read(workspace => { return workspace.settings.sidebarIconsOnly });
+        if (now !== on) await commandMenu({ command: "toggleSidebarIconsOnly", arg: null, windowId: mainWindow });
+        await until(`sidebar rail ${on ? "on" : "off"}`, async () => (await driver.read(workspace => { return workspace.settings.sidebarIconsOnly })) === on, 5000);
       };
       let popup = null;
       try {
-        await evalApp(`ac.store.getState().updateSettings({ tabLayout: "sidebar" }); return ac.extensions.setPinned("", ${jsLiteral(id)}, true)`);
+        await driver.command("updateSettings", { tabLayout: "sidebar" }).then(() => setPinned("", id, true));
         await setRail(true);
         await act("fakeActiveClicks");
-        const placed = await until("the toolbar moved into the rail, outside its React Native host", async () => {
+        const placed = await until("the toolbar moved into the rail", async () => {
           const button = (await toolbar()).extensions.find((e) => e.id === `ext:${id}` && e.frame[2] > 0);
           if (!button) return null;
           const hit = String(await act(`hit:${Math.round(button.frame[0] + button.frame[2] / 2)},${Math.round(button.frame[1] + button.frame[3] / 2)}`));
           return hit.includes("ToolbarView") && !hit.includes("NativeToolbarHostView") ? { button, hit } : null;
         }, 8000);
-        await evalApp(`ac.runCommand({ command: "focusCommandBar", arg: null, windowId: ${jsLiteral(mainWindow)} }); return true`);
+        await commandMenu({ command: "focusCommandBar", arg: null, windowId: mainWindow });
         await until("the toolbar URL field editing", async () => (await snapshot())?.omniboxFocused && (await toolbar()).urlEditor, 5000);
-        await evalApp(`return globalThis.expo.modules.SolaraToolbar.extensionCommand(JSON.stringify({ command: "openExtension", windowId: ${jsLiteral(mainWindow)}, id: ${jsLiteral(id)}, anchor: { x: ${jsLiteral(placed.button.frame[0])}, y: ${jsLiteral(placed.button.frame[1])}, width: ${jsLiteral(placed.button.frame[2])}, height: ${jsLiteral(placed.button.frame[3])} } })).then(() => true)`);
+        await extensionCommand({ command: "openExtension", windowId: mainWindow, id: id, anchor: { x: placed.button.frame[0], y: placed.button.frame[1], width: placed.button.frame[2], height: placed.button.frame[3] } }).then(() => true);
         popup = await until("the popup renderer", async () => (await targets()).find((t) => t.type === "page" && t.url.includes(`${id}/popup.html`)) ?? null, 8000);
         await until("the field's blur held while the popup is up", async () => (await snapshot())?.heldFieldBlurs === 1, 3000);
         if (!(await toolbar()).urlEditor) throw new Error("the URL edit ended while the popup had focus in the rail");
@@ -5246,34 +5290,34 @@ try {
           .catch((error) => { throw new Error(`${error.message} (${escape})`); });
         return { hit: placed.hit.split(" < ").slice(0, 4).join(" < ") };
       } finally {
-        await evalApp(`ac.extensions.closeExtensionPopup(); return true`).catch(() => null);
+        await drive("extensionClose", { windowId: mainWindow }).catch(() => null);
         await setRail(before.iconsOnly).catch(() => null);
-        await evalApp(`ac.store.getState().updateSettings({ tabLayout: ${jsLiteral(before.tabLayout)} }); return true`).catch(() => null);
+        await driver.command("updateSettings", { tabLayout: before.tabLayout }).catch(() => null);
         await closeTab(tab).catch(() => null);
       }
     });
   });
 
   await check("extension-windows-hidden", async () => {
-    const appWindows = async () => (await cef(`chromeWindows()`)).map((w) => w.window);
+    const appWindows = async () => (await driver.engine("chromeWindows")).map((w) => w.window);
     const before = new Set([...onScreenWindows(), ...(await appWindows())]);
     return withPopupExtension({ welcome: true }, async (id) => {
       const opened = [];
       try {
         const welcome = await until("the extension's install tab in the app", async () => {
-          const tabs = await evalApp(`const s = ac.store.getState(); return Object.values(s.tabs).map((t) => ({ id: t.id, url: t.url, windowId: t.windowId }))`);
+          const tabs = await driver.read(workspace => { const s = workspace; return Object.values(s.tabs).map((t) => ({ id: t.id, url: t.url, windowId: t.windowId })) });
           return tabs.find((t) => t.url?.includes("e?installed")) ?? null;
         }, 15000);
         opened.push(welcome.id);
         if (welcome.windowId !== mainWindow) throw new Error(`the install tab is in ${welcome.windowId}, not the run's window`);
         const worker = await extensionWorker(id, "windows.getAll");
         const listed = JSON.parse((await cdp(worker, "Runtime.evaluate", { expression: "chrome.windows.getAll().then((ws) => JSON.stringify(ws.map((w) => w.id)))", awaitPromise: true, returnByValue: true })).result.value);
-        const strips = new Set((await cef(`tabStrips()`)).strips.map((st) => st.strip));
+        const strips = new Set((await driver.engine("tabStrips")).strips.map((st) => st.strip));
         const hidden = listed.filter((w) => !strips.has(w));
         if (hidden.length) throw new Error(`chrome.windows.getAll lists windows the app doesn't show: ${JSON.stringify(hidden)} (app's: ${JSON.stringify([...strips])})`);
         await cdp(worker, "Runtime.evaluate", { expression: "chrome.runtime.openOptionsPage().then(() => true)", awaitPromise: true });
         const options = await until("the options page in the app", async () => {
-          const tabs = await evalApp(`const s = ac.store.getState(); return Object.values(s.tabs).map((t) => ({ id: t.id, url: t.url, windowId: t.windowId }))`);
+          const tabs = await driver.read(workspace => { const s = workspace; return Object.values(s.tabs).map((t) => ({ id: t.id, url: t.url, windowId: t.windowId })) });
           return tabs.find((t) => t.url?.includes(`${id}/options.html`)) ?? null;
         }, 15000);
         opened.push(options.id);
@@ -5297,11 +5341,11 @@ try {
         const standIn = (await cdp(target, "Runtime.evaluate", { expression: "window.__acStandIn === true", returnByValue: true })).result.value;
         if (!standIn) throw new Error("the script wasn't sent to the stand-in");
         const blocked = await until("the count", async () => {
-          const n = await evalApp(`return ac.pageState.getState().pages[${jsLiteral(tab)}]?.blocked ?? 0`);
+          const n = await nativePage(tab).then(page => page?.blocked ?? 0);
           return n >= 2 ? n : null;
-        }, 8000).catch(async () => evalApp(`return ac.pageState.getState().pages[${jsLiteral(tab)}]?.blocked ?? 0`));
+        }, 8000).catch(async () => nativePage(tab).then(page => page?.blocked ?? 0));
         await sleep(500);
-        const settled = await evalApp(`return ac.pageState.getState().pages[${jsLiteral(tab)}]?.blocked ?? 0`);
+        const settled = await nativePage(tab).then(page => page?.blocked ?? 0);
         if (settled !== 2) throw new Error(`blocked ${settled} (then ${blocked}), not 2 (the image and the redirected script)`);
         return { blocked: settled, standIn };
       } finally {
@@ -5311,8 +5355,8 @@ try {
   });
 
   await check("extension-download-hidden", async () => {
-    const listed = () => evalApp(`return ac.store.getState().downloads.map((d) => d.url ?? "")`);
-    const open = () => evalApp(`return !!ac.store.getState().windowUi[${jsLiteral(mainWindow)}]?.downloadsOpen`);
+    const listed = () => driver.read(workspace => { return workspace.downloads.map((d) => d.url ?? "") });
+    const open = () => driver.read(workspace => { return !!workspace.windowUi[mainWindow]?.downloadsOpen });
     const wasOpen = await open();
     const tab = await freshTab(`${base}/b?crx`);
     try {
@@ -5334,36 +5378,35 @@ try {
   });
 
   await check("extension-installed-bubble", async () => {
-    const crxPath = join(scratch, "fixture.crx");
+    const crxPath = join(data, "fixture.crx");
     writeFileSync(crxPath, fixtureCrx());
-    const profile = await evalApp(`return ac.store.getState().createProfile({ name: "Installs" })`);
+    const profile = await driver.command("createProfile", { name: "Installs" });
     const opened = [];
     const bubbleIn = async (windowId) => {
-      for (const w of await cef(`chromeWindows()`)) {
-        const children = JSON.parse(await cef(`devWindow(${jsLiteral(w.window)}, "children")`));
+      for (const w of await driver.engine("chromeWindows")) {
+        const children = JSON.parse(await driver.engine("devWindow", w.window, "children"));
         if (children.some((c) => /has been added/.test(c.title))) return w.window;
       }
       return null;
     };
     const profileWindow = async (path) => {
-      const before = new Set((await cef(`chromeWindows()`)).map((w) => w.window));
-      const id = await evalApp(`return ac.actions.openWindow({ profileId: ${jsLiteral(profile)}, url: ${jsLiteral(`${base}${path}`)} })`);
+      const before = new Set((await driver.engine("chromeWindows")).map((w) => w.window));
+      const id = await driver.openWindow({ profileId: profile, url: `${base}${path}` });
       opened.push(id);
       await until(`${path} shown`, () => pageTarget(path));
-      const native = await until("its window", async () => (await cef(`chromeWindows()`)).find((w) => !before.has(w.window))?.window ?? null);
+      const native = await until("its window", async () => (await driver.engine("chromeWindows")).find((w) => !before.has(w.window))?.window ?? null);
       return { id, native };
     };
     const install = async (closeFirst) => {
       await extensionSheet("cancel");
-      await evalApp(`globalThis.__acCrx = null;
-        globalThis.expo.modules.SolaraExtensions.installCrx(${jsLiteral(crxPath)}, ${jsLiteral(profile)}).then((r) => (globalThis.__acCrx = r)); return true`);
+      await drive("beginCrx", { path: crxPath, profile });
       const prompt = await until("the install prompt", async () => {
         const p = await extensionSheet();
         return p?.name === "SolaraCore crx fixture" ? p : null;
       }, 15000);
       if (closeFirst) await closeFirst();
       assert.equal((await extensionSheet("accept", prompt.requestId)).answered, true);
-      const result = await until("the install", () => evalApp(`return globalThis.__acCrx`), 15000);
+      const result = await until("the install", () => drive("crxResult").then(result => result.value), 15000);
       if (!result.id) throw new Error(`install: ${JSON.stringify(result)}`);
       return result.id;
     };
@@ -5373,15 +5416,15 @@ try {
       id = await install();
       const shown = await until("the bubble", () => bubbleIn(), 8000);
       if (shown !== first.native) throw new Error(`the bubble is in window ${shown}, not the profile's ${first.native}`);
-      await evalApp(`ac.store.getState().closeWindow(${jsLiteral(first.id)}); return true`);
+      await driver.closeWindow(first.id);
       await sleep(1500);
-      await exts(`uninstall(${jsLiteral(id)}, ${jsLiteral(profile)})`);
-      const before = new Set([...onScreenWindows(), ...(await cef(`chromeWindows()`)).map((w) => w.window)]);
+      await driver.engine("exts.uninstall", id, profile);
+      const before = new Set([...onScreenWindows(), ...(await driver.engine("chromeWindows")).map((w) => w.window)]);
       const second = await profileWindow("/c?installs-2");
       id = await install(async () => {
-        await evalApp(`ac.store.getState().closeWindow(${jsLiteral(second.id)}); return true`);
-        await until("the profile's window closed", async () => !(await cef(`chromeWindows()`)).some((w) => w.window === second.native && w.visible), 8000)
-          .catch(async (e) => { throw new Error(`${e.message}; windows ${JSON.stringify(await cef(`chromeWindows()`))}; app ${JSON.stringify(await evalApp(`return ac.store.getState().windowOrder`))}`); });
+        await driver.closeWindow(second.id);
+        await until("the profile's window closed", async () => !(await driver.engine("chromeWindows")).some((w) => w.window === second.native && w.visible), 8000)
+          .catch(async (e) => { throw new Error(`${e.message}; windows ${JSON.stringify(await driver.engine("chromeWindows"))}; app ${JSON.stringify(await driver.read(workspace => { return workspace.windowOrder }))}`); });
       });
       await sleep(2000);
       const early = await bubbleIn();
@@ -5394,8 +5437,8 @@ try {
       return { immediate: shown, waited: later };
     } finally {
       await extensionSheet("cancel").catch(() => null);
-      for (const w of opened) await evalApp(`ac.store.getState().closeWindow(${jsLiteral(w)}); return true`).catch(() => null);
-      if (id) await exts(`uninstall(${jsLiteral(id)}, ${jsLiteral(profile)})`).catch(() => null);
+      for (const w of opened) await driver.closeWindow(w).catch(() => null);
+      if (id) await driver.engine("exts.uninstall", id, profile).catch(() => null);
     }
   });
 
@@ -5432,24 +5475,24 @@ try {
 
   await check("content-blocker", async () => {
     const state = await until("the blocker's state", async () => {
-      const s = await cef(`getContentBlocker()`);
+      const s = await driver.engine("getContentBlocker");
       return s?.stats?.ready ? s : null;
     }, 30000);
     const enabledLists = state.lists.filter((l) => l.enabled).length;
     if (state.lists.length < 20 || enabledLists < 5 || !(state.stats.networkFilters > 20000))
       throw new Error(`uBlock Origin has no bundled lists on a fresh profile: ${state.lists.length} lists, ${enabledLists} on, ${state.stats.networkFilters} network filters`);
-    await cef(`setContentBlockerAllowed("allowed.test", true)`);
-    const allowed = await cef(`isContentBlockerAllowed("allowed.test")`);
-    await cef(`setContentBlockerAllowed("allowed.test", false)`);
+    await driver.engine("setContentBlockerAllowed", "allowed.test", true);
+    const allowed = await driver.engine("isContentBlockerAllowed", "allowed.test");
+    await driver.engine("setContentBlockerAllowed", "allowed.test", false);
     return { enabled: state.enabled, lists: state.lists.length, on: enabledLists, networkFilters: state.stats.networkFilters, version: state.version, allowed };
   });
 
   await check("content-blocker-fails-closed", async () => {
-    const enabled = async () => (await cef(`getContentBlocker()`)).lists.filter((l) => l.enabled).map((l) => l.id).sort();
+    const enabled = async () => (await driver.engine("getContentBlocker")).lists.filter((l) => l.enabled).map((l) => l.id).sort();
     const before = await enabled();
-    const off = (await cef(`getContentBlocker()`)).lists.find((l) => !l.enabled);
-    await cef(`devContentBlockerFailNextMessage()`);
-    const error = await evalApp(`return globalThis.expo.modules.SolaraCEF.setFilterListEnabled(${jsLiteral(off.id)}, true).then(() => null, (e) => e.message)`);
+    const off = (await driver.engine("getContentBlocker")).lists.find((l) => !l.enabled);
+    await driver.engine("devContentBlockerFailNextMessage");
+    const error = await driver.engine("setFilterListEnabled", off.id, true).then(() => null, (e) => e.message);
     const after = await enabled();
     if (!error) throw new Error("the failed change reported no error");
     if (JSON.stringify(after) !== JSON.stringify(before)) throw new Error(`the lists changed: ${before} → ${after}`);
@@ -5459,27 +5502,27 @@ try {
   const adsServedFor = (tag) => adServed.filter((s) => !s.startsWith("adpage.test") && s.endsWith(`?${tag}`));
 
   const contentBlockerRounds = async (profileId) => {
-    await until("the blocker's state", async () => ((await cef(`getContentBlocker()`))?.stats?.ready ? true : null), 30000);
+    await until("the blocker's state", async () => ((await driver.engine("getContentBlocker"))?.stats?.ready ? true : null), 30000);
     const origin = `http://adpage.test:${server.address().port}`;
     const page = `${origin}/adpage`;
     const tag0 = profileId ? profileId : "personal";
     const firstTag = `first-${tag0}-${Date.now()}`;
     const firstPage = `${origin}/adfirst?${firstTag}`;
-    const ownWindow = profileId ? await evalApp(`return ac.actions.openWindow({ profileId: ${jsLiteral(profileId)}, url: ${jsLiteral(firstPage)} })`) : null;
+    const ownWindow = profileId ? await driver.openWindow({ profileId: profileId, url: firstPage }) : null;
     const tab = ownWindow
-      ? await until("the profile's tab", () => evalApp(`return ac.store.getState().windows[${jsLiteral(ownWindow)}]?.tabIds[0] ?? null`))
-      : await evalApp(`return ac.store.getState().newTab(${jsLiteral(mainWindow)}, { url: ${jsLiteral(firstPage)} })`);
+      ? await until("the profile's tab", () => driver.read(workspace => { return workspace.windows[ownWindow]?.tabIds[0] ?? null }))
+      : await driver.command("newTab", mainWindow, { url: firstPage });
     try {
-      await until("the first page", () => evalApp(`const s = ac.store.getState(); const t = s.tabs[${jsLiteral(tab)}];
-        return t?.title === "Ad first" && !s.live[${jsLiteral(tab)}]?.isLoading ? true : null`), 20000);
+      await until("the first page", () => driver.read(workspace => { const s = workspace; const t = s.tabs[tab];
+        return t?.title === "Ad first" && !s.live[tab]?.isLoading ? true : null }), 20000);
       await sleep(500);
       const first = adsServedFor(firstTag);
       if (first.length) throw new Error(`the first page's ads went out: ${JSON.stringify(first)}`);
       const round = async (tag) => {
         tag = `${tag0}-${tag}`;
-        await evalApp(`ac.store.getState().navigate(${jsLiteral(tab)}, ${jsLiteral(`${page}?${tag}`)}, { userInitiated: true }); return true`);
-        await until(`the page (${tag})`, () => evalApp(`const s = ac.store.getState(); const t = s.tabs[${jsLiteral(tab)}];
-          return t?.url?.endsWith(${jsLiteral(`?${tag}`)}) && !s.live[${jsLiteral(tab)}]?.isLoading ? true : null`));
+        await driver.command("navigate", tab, `${page}?${tag}`, { userInitiated: true });
+        await until(`the page (${tag})`, () => driver.read(workspace => { const s = workspace; const t = s.tabs[tab];
+          return t?.url?.endsWith(`?${tag}`) && !s.live[tab]?.isLoading ? true : null }));
         const t = await until("its target", () => pageTarget(`/adpage?${tag}`));
         const reached = async (url) => {
           const before = adServed.length;
@@ -5497,17 +5540,17 @@ try {
       };
       const stopped = (r) => !r.adnxs.reached && !r.gpt.reached && r.adnxs.fetch === "failed" && !r.adsbygoogle.reached && r.adsbygoogle.script === "stand-in";
       const blocked = await round("blocked");
-      await cef(`setContentBlockerAllowed("adpage.test", true)`);
+      await driver.engine("setContentBlockerAllowed", "adpage.test", true);
       const allowed = await round("allowed");
-      await cef(`setContentBlockerAllowed("adpage.test", false)`);
+      await driver.engine("setContentBlockerAllowed", "adpage.test", false);
       const again = await round("again");
       if (!stopped(blocked)) throw new Error(`not blocked: ${JSON.stringify(blocked)}`);
       if (!allowed.adnxs.reached || !allowed.gpt.reached || !allowed.adsbygoogle.reached) throw new Error(`allowing the site let nothing through: ${JSON.stringify(allowed)}`);
       if (!stopped(again)) throw new Error(`blocked again? ${JSON.stringify(again)}`);
       return { firstPage: "blocked", blocked, allowed, again };
     } finally {
-      if (ownWindow) await evalApp(`ac.store.getState().closeWindow(${jsLiteral(ownWindow)}); return true`);
-      else await evalApp(`ac.store.getState().closeTab(${jsLiteral(tab)}); return true`);
+      if (ownWindow) await driver.closeWindow(ownWindow);
+      else await driver.closeTab(tab);
     }
   };
 
@@ -5516,21 +5559,21 @@ try {
   });
 
   await check("content-blocker-profile", async () => {
-    const id = await evalApp(`return ac.store.getState().createProfile({ name: "Blocker" })`);
+    const id = await driver.command("createProfile", { name: "Blocker" });
     if (!id) throw new Error("no profile made");
     return { profile: id, ...(await contentBlockerRounds(id)) };
   });
 
   await check("content-blocker-held", async () => {
     const delay = 1500;
-    await cef(`devContentBlockerDelayNextLoad(${jsLiteral(delay)})`);
-    const id = await evalApp(`return ac.store.getState().createProfile({ name: "Held" })`);
+    await driver.engine("devContentBlockerDelayNextLoad", delay);
+    const id = await driver.command("createProfile", { name: "Held" });
     const tag = `held-${Date.now()}`;
     const started = Date.now();
-    const w = await evalApp(`return ac.actions.openWindow({ profileId: ${jsLiteral(id)}, url: ${jsLiteral(`http://adpage.test:${server.address().port}/adfirst?${tag}`)} })`);
+    const w = await driver.openWindow({ profileId: id, url: `http://adpage.test:${server.address().port}/adfirst?${tag}` });
     try {
-      await until("the held page", () => evalApp(`const s = ac.store.getState(); const t = s.windows[${jsLiteral(w)}]?.tabIds[0];
-        return t && s.tabs[t]?.title === "Ad first" && !s.live[t]?.isLoading ? true : null`), 20000);
+      await until("the held page", () => driver.read(workspace => { const s = workspace; const t = s.windows[w]?.tabIds[0];
+        return t && s.tabs[t]?.title === "Ad first" && !s.live[t]?.isLoading ? true : null }), 20000);
       const loadedAfterMs = Date.now() - started;
       await sleep(500);
       const served = adsServedFor(tag);
@@ -5538,7 +5581,7 @@ try {
       if (loadedAfterMs < delay) throw new Error(`the page loaded ${loadedAfterMs} ms in, before the blocker (not held)`);
       return { profile: id, loadedAfterMs };
     } finally {
-      await evalApp(`ac.store.getState().closeWindow(${jsLiteral(w)}); return true`);
+      await driver.closeWindow(w);
     }
   });
 
@@ -5547,16 +5590,16 @@ try {
     const out = [];
     for (const step of ["first", "after-release"]) {
       const tag = `private-${step}-${Date.now()}`;
-      const w = await evalApp(`return ac.actions.openWindow({ incognito: true, url: ${jsLiteral(`${origin}/adfirst?${tag}`)} })`);
+      const w = await driver.openWindow({ incognito: true, url: `${origin}/adfirst?${tag}` });
       try {
-        await until(`the ${step} private page`, () => evalApp(`const s = ac.store.getState(); const id = s.windows[${jsLiteral(w)}]?.tabIds[0];
-          return id && s.tabs[id]?.title === "Ad first" && !s.live[id]?.isLoading ? true : null`), 20000);
+        await until(`the ${step} private page`, () => driver.read(workspace => { const s = workspace; const id = s.windows[w]?.tabIds[0];
+          return id && s.tabs[id]?.title === "Ad first" && !s.live[id]?.isLoading ? true : null }), 20000);
         await sleep(500);
         const served = adsServedFor(tag);
         if (served.length) throw new Error(`the ${step} private window's ads went out: ${JSON.stringify(served)}`);
         out.push(step);
       } finally {
-        await evalApp(`ac.store.getState().closeWindow(${jsLiteral(w)}); return true`);
+        await driver.closeWindow(w);
       }
       await sleep(2000);
     }
@@ -5567,12 +5610,12 @@ try {
 
   await check("internal-pages-not-history", async () => {
     const userOpened = (u) => /^chrome-extension:\/\/[a-p]{32}\/options\.html/.test(u) || extensionPagesOpenedAsTabs.has(u.split(/[?#]/)[0]);
-    const profiles = ["", ...(await evalApp(`return ac.store.getState().profileOrder.filter((p) => p !== "default")`))];
+    const profiles = ["", ...(await driver.read(workspace => { return workspace.profileOrder.filter((p) => p !== "default") }))];
     await sleep(1500);
     const found = {};
     let pages = 0;
     for (const profile of profiles) {
-      const r = JSON.parse(await cef(`engineCall("ac_history_query", ${jsLiteral(profile)}, ${jsLiteral(JSON.stringify({ maxUrls: 1000, maxVisits: 1 }))})`));
+      const r = JSON.parse(await driver.engine("engineCall", "ac_history_query", profile, JSON.stringify({ maxUrls: 1000, maxVisits: 1 })));
       const urls = (r.entries ?? []).map((e) => e.u ?? "");
       pages += urls.filter((u) => u.startsWith("http")).length;
       const internal = urls.filter((u) => u.startsWith("chrome-extension://") && !userOpened(u));
@@ -5584,53 +5627,53 @@ try {
   });
 
   await check("crash-reload", async () => {
-    const tab = await evalApp(`return ac.store.getState().newTab(${jsLiteral(mainWindow)}, { url: ${jsLiteral(`${base}/crash-reload`)} })`);
+    const tab = await driver.command("newTab", mainWindow, { url: `${base}/crash-reload` });
     try {
       await until("the page", async () => (await state()).tabs.find((t) => t.id === tab && t.title === "/crash-reload" && !t.loading));
       await cdp(await pageTarget("/crash-reload"), "Page.crash").catch(() => null);
-      const crashed = await until("the sad tab", () => evalApp(`return ac.pageState.getState().pages[${jsLiteral(tab)}]?.crashed ?? null`), 10000);
-      await evalApp(`return ac.webviews.get(${jsLiteral(tab)}).reload()`);
+      const crashed = await until("the sad tab", () => nativePage(tab).then(page => page?.crashed ?? null), 10000);
+      await driver.page(tab, "reload");
       const title = await until("the page again", async () => {
         const t = await pageTarget("/crash-reload");
         const r = t && (await cdp(t, "Runtime.evaluate", { expression: "document.title", returnByValue: true }).catch(() => null));
         return r?.result?.value === "/crash-reload" ? r.result.value : null;
       });
       const after = await until("no sad tab", async () => {
-        const p = await evalApp(`return { crashed: ac.pageState.getState().pages[${jsLiteral(tab)}]?.crashed ?? null, url: ac.store.getState().tabs[${jsLiteral(tab)}]?.url }`);
+        const p = await driver.read(async s => ({ crashed: (await nativePage(tab)).crashed ?? null, url: s.tabs[tab]?.url }));
         return !p.crashed && p.url?.endsWith("/crash-reload") ? p : null;
-      }, 5000).catch(async () => { throw new Error(`still crashed: ${JSON.stringify(await evalApp(`return ac.pageState.getState().pages[${jsLiteral(tab)}]?.crashed`))}`); });
+      }, 5000).catch(async () => { throw new Error(`still crashed: ${JSON.stringify(await nativePage(tab).then(page => page?.crashed))}`); });
       return { crashed: crashed.reason, title, url: after.url };
     } finally {
-      await evalApp(`ac.store.getState().closeTab(${jsLiteral(tab)}); return true`);
+      await driver.closeTab(tab);
     }
   });
 
   await check("crash-debug-url", async () => {
-    const tab = await evalApp(`return ac.store.getState().newTab(${jsLiteral(mainWindow)}, { url: ${jsLiteral(`${base}/crash-url`)} })`);
+    const tab = await driver.command("newTab", mainWindow, { url: `${base}/crash-url` });
     try {
       await until("the page", async () => (await state()).tabs.find((t) => t.id === tab && t.title === "/crash-url" && !t.loading));
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(tab)}); ac.store.getState().navigate(${jsLiteral(tab)}, "chrome://crash", { userInitiated: true }); return true`);
-      await until("the sad tab", () => evalApp(`return ac.pageState.getState().pages[${jsLiteral(tab)}]?.crashed ?? null`), 10000);
+      await driver.activate(tab).then(() => driver.command("navigate", tab, "chrome://crash", { userInitiated: true }));
+      await until("the sad tab", () => nativePage(tab).then(page => page?.crashed ?? null), 10000);
       await sleep(1000);
-      const url = await evalApp(`return ac.store.getState().tabs[${jsLiteral(tab)}]?.url`);
+      const url = await driver.read(workspace => { return workspace.tabs[tab]?.url });
       if (!url?.startsWith(`${base}/crash-url`)) throw new Error(`the tab's URL became ${url}`);
-      await evalApp(`return ac.webviews.get(${jsLiteral(tab)}).reload()`);
+      await driver.page(tab, "reload");
       await until("the page again, not crashed", async () => {
-        const p = await evalApp(`return { crashed: ac.pageState.getState().pages[${jsLiteral(tab)}]?.crashed ?? null, url: ac.store.getState().tabs[${jsLiteral(tab)}]?.url }`);
+        const p = await driver.read(async s => ({ crashed: (await nativePage(tab)).crashed ?? null, url: s.tabs[tab]?.url }));
         const t = await pageTarget("/crash-url");
         const r = t && (await cdp(t, "Runtime.evaluate", { expression: "document.title", returnByValue: true }).catch(() => null));
         return !p.crashed && p.url?.startsWith(`${base}/crash-url`) && r?.result?.value === "/crash-url" ? p : null;
       });
       return { url };
     } finally {
-      await evalApp(`ac.store.getState().closeTab(${jsLiteral(tab)}); return true`);
+      await driver.closeTab(tab);
     }
   });
 
   await check("popup-window", async () => {
-    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+    await driver.activate(first.id);
     const opener = await pageFor(first.id, `${base}/a`);
-    const popups = async () => (await cef(`engineInfo()`)).popupWindows;
+    const popups = async () => (await driver.engine("engineInfo")).popupWindows;
     const before = await popups();
     await cdp(opener, "Runtime.evaluate", { expression: `window.__msg = null; addEventListener("message", (e) => (window.__msg = e.data)); window.open(${jsLiteral(`${base}/popup-page`)}, "pop", "width=480,height=360"); true`, userGesture: true });
     const t = await until("the popup's page", () => pageTarget("/popup-page"));
@@ -5648,13 +5691,13 @@ try {
   });
 
   await check("popup-window-permission", async () => {
-    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+    await driver.activate(first.id);
     const opener = await pageFor(first.id, `${base}/a`);
     await cdp(opener, "Runtime.evaluate", { expression: `window.open(${jsLiteral(`${base}/popup-page?permission`)}, "perm", "width=480,height=360"); true`, userGesture: true });
     const t = await until("the popup's page", () => pageTarget("/popup-page?permission"));
-    const popup = await until("the pop-up window", async () => (await cef(`engineInfo()`)).popupOrigins.find((o) => o.origin.startsWith(base)) ?? null, 10000);
+    const popup = await until("the pop-up window", async () => (await driver.engine("engineInfo")).popupOrigins.find((o) => o.origin.startsWith(base)) ?? null, 10000);
     const answer = async () => (await cdp(t, "Runtime.evaluate", { expression: "String(window.__perm)", returnByValue: true })).result.value;
-    const shown = async () => (await cef(`engineInfo()`)).popupOrigins.find((o) => o.permission)?.permission ?? null;
+    const shown = async () => (await driver.engine("engineInfo")).popupOrigins.find((o) => o.permission)?.permission ?? null;
     const ask = async () => {
       await cdp(t, "Runtime.evaluate", {
         expression: "window.__perm = 'pending'; navigator.geolocation.getCurrentPosition(() => (window.__perm = 'granted'), (e) => (window.__perm = 'error:' + e.code)); true",
@@ -5668,30 +5711,30 @@ try {
       if (!now.sheet || now.page !== "pending") throw new Error(`${what} answered the sheet: ${JSON.stringify(now)} (${detail})`);
     };
     const armed = () => until("Allow enabled after the input delay", async () => ((await shown())?.allowEnabled ? true : null), 3000);
-    const enabled = await cef(`devWindow(${jsLiteral(popup.window)}, "alertSheets:1")`);
+    const enabled = await driver.engine("devWindow", popup.window, "alertSheets:1");
     if (enabled !== "1") throw new Error(`real sheets unavailable: ${enabled}`);
     try {
       const prompt = await ask();
-      const returnKey = () => cef(`devWindow(${jsLiteral(prompt.sheetWindow)}, "keys:0:\\r:36")`);
+      const returnKey = () => driver.engine("devWindow", prompt.sheetWindow, "keys:0:\r:36");
       if (prompt.allowEnabled) throw new Error("Allow took input as soon as the sheet appeared");
       await stillAsking("Return right after the sheet appeared", await returnKey());
       await armed();
       await stillAsking("Return once Allow was enabled", await returnKey());
       const expected = `${new URL(base).protocol}//${new URL(base).host}`;
       if (!prompt.question.includes(expected)) throw new Error(`the question doesn't name ${expected}: ${prompt.question}`);
-      const space = await cef(`devWindow(${jsLiteral(prompt.sheetWindow)}, "keys:0: :49")`);
+      const space = await driver.engine("devWindow", prompt.sheetWindow, "keys:0: :49");
       let afterSpace = await until("Space's answer", async () => ((await answer()) !== "pending" ? answer() : null), 5000).catch(() => "pending");
       if (afterSpace === "granted") throw new Error(`Space granted the permission (${space})`);
       let spaceNote = "Space answered the sheet";
       if (afterSpace === "pending") {
-        const focused = await cef(`devWindow(${jsLiteral(prompt.sheetWindow)}, "responder")`);
+        const focused = await driver.engine("devWindow", prompt.sheetWindow, "responder");
         if (/button/i.test(focused)) throw new Error(`Space on the focused ${focused} left the sheet unanswered (${space})`);
         spaceNote = `no button had focus (${focused}): a hidden instance's sheet never becomes key, so its initial first responder, Don't Allow, isn't applied and Space has nothing to press`;
-        await cef(`devWindow(${jsLiteral(prompt.sheetWindow)}, "keys:0:\\u001b:53")`);
+        await driver.engine("devWindow", prompt.sheetWindow, "keys:0:\u001b:53");
         afterSpace = await until("Escape's answer", async () => ((await answer()) !== "pending" ? answer() : null), 5000);
         if (afterSpace === "granted") throw new Error("Escape granted the permission");
       }
-      await cef(`setSiteSetting("", ${jsLiteral(base)}, "location", "default")`);
+      await driver.engine("setSiteSetting", "", base, "location", "default");
       await until("the sheet gone", async () => ((await shown()) ? null : true), 5000);
 
       const geo = async () => (await cdp(t, "Runtime.evaluate", { expression: "outerWidth + 'x' + outerHeight + ' at ' + screenX + ',' + screenY", returnByValue: true })).result.value;
@@ -5702,27 +5745,29 @@ try {
       const rearms = {};
       for (const name of ["NSWindowDidMoveNotification", "NSWindowDidResizeNotification", "NSWindowDidChangeOcclusionStateNotification"]) {
         await armed();
-        await cef(`devWindow(${jsLiteral(popup.window)}, ${jsLiteral(`postNotification:window:${name}`)})`);
+        await driver.engine("devWindow", popup.window, `postNotification:window:${name}`);
         const now = await shown();
         if (now.allowEnabled) throw new Error(`Allow stayed enabled after ${name}`);
         const [x, y] = now.allowAt;
-        await stillAsking(`A click on Allow right after ${name}`, await cef(`devWindow(${jsLiteral(second.sheetWindow)}, ${jsLiteral(`click:${x},${y}`)})`));
+        await stillAsking(`A click on Allow right after ${name}`, await driver.engine("devWindow", second.sheetWindow, `click:${x},${y}`));
         rearms[name] = [x, y];
       }
       await armed();
       const [cx, cy] = (await shown()).allowAt;
-      await cef(`devWindow(${jsLiteral(second.sheetWindow)}, ${jsLiteral(`click:${cx},${cy}`)})`);
+      await driver.engine("devWindow", second.sheetWindow, `click:${cx},${cy}`);
       await until("a deliberate click on Allow answers the sheet", async () => ((await shown()) ? null : true), 5000);
       await sleep(500);
       const control = await answer();
-      if (control === "error:1") throw new Error("a click on Allow once it was enabled was taken as a denial");
-      const granted = (await cef(`getSiteSettings("", ${jsLiteral(base)})`)).location;
-      if (granted?.value !== "allow") throw new Error(`a click on Allow once it was enabled didn't grant the site location: ${JSON.stringify(granted)}`);
-      return { question: prompt.question, afterSpace, spaceNote, pageMoves, rearms, control, granted: granted.value };
+      const locationServices = execFileSync("/usr/bin/osascript", ["-e", 'use framework "CoreLocation"',
+        "-e", "return current application's CLLocationManager's locationServicesEnabled() as boolean"], { encoding: "utf8" }).trim();
+      if (control === "error:1" && locationServices !== "false") throw new Error("Allow returned a denial with Location Services enabled");
+      const granted = (await driver.engine("getSiteSettings", "", base)).location;
+      if (granted?.value !== "allow") throw new Error(`a click on Allow once it was enabled didn't grant the site location: ${JSON.stringify({ control, granted })}`);
+      return { question: prompt.question, afterSpace, spaceNote, pageMoves, rearms, control, locationServices, granted: granted.value };
     } finally {
-      await cef(`devWindow(${jsLiteral(popup.window)}, "alertSheets:0")`).catch(() => {});
+      await driver.engine("devWindow", popup.window, "alertSheets:0").catch(() => {});
       await closeFromPage(t).catch(() => {});
-      await cef(`setSiteSetting("", ${jsLiteral(base)}, "location", "default")`).catch(() => {});
+      await driver.engine("setSiteSetting", "", base, "location", "default").catch(() => {});
     }
   });
 
@@ -5731,14 +5776,14 @@ try {
     const url = `http://${host}:${server.address().port}/strip-page`;
     await shownAndMounted(first.id);
     const opener = await pageFor(first.id, `${base}/a`);
-    const popups = async () => (await cef("engineInfo()")).popupWindows;
+    const popups = async () => (await driver.engine("engineInfo")).popupWindows;
     const before = await popups();
     await cdp(opener, "Runtime.evaluate", { expression: `window.open(${jsLiteral(url)}, "strip", "width=480,height=360"); true`, userGesture: true });
     const target = await until("the http pop-up's page", () => pageTarget(url));
     try {
       let last = null;
       const strip = await until("the strip marks the http pop-up not secure", async () => {
-        last = (await cef("engineInfo()")).popupOrigins.find((o) => o.origin.includes(host)) ?? null;
+        last = (await driver.engine("engineInfo")).popupOrigins.find((o) => o.origin.includes(host)) ?? null;
         return last?.symbol === "lock.open.trianglebadge.exclamationmark.fill" ? last : null;
       }, 10000).catch(() => { throw new Error(`strip ${JSON.stringify(last)}`); });
       assert.equal(strip.description, "Connection is not secure");
@@ -5750,9 +5795,9 @@ try {
   });
 
   await check("download", async () => {
-    await evalApp(`ac.actions.openUrls([${jsLiteral(`${base}/file.bin`)}], ${jsLiteral(mainWindow)}); return true`);
+    await driver.openUrls([`${base}/file.bin`], mainWindow);
     const d = await until("the finished download", async () => {
-      const list = await evalApp(`return ac.store.getState().downloads.map((d) => ({ id: d.id, state: d.state, filename: d.filename, path: d.path, received: d.received }))`);
+      const list = await driver.read(workspace => { return workspace.downloads.map((d) => ({ id: d.id, state: d.state, filename: d.filename, path: d.path, received: d.received })) });
       return list.find((x) => x.filename?.includes("solaracore-test") && x.state === "finished") ?? null;
     }, 20000);
     const quarantine = (() => { try { return execFileSync("xattr", ["-p", "com.apple.quarantine", d.path]).toString().trim(); } catch { return null; } })();
@@ -5771,14 +5816,14 @@ try {
 
   await check("site-settings", async () => {
     const origin = "https://settings.test";
-    await cef(`setSiteSetting("", ${jsLiteral(origin)}, "popups", "allow")`);
+    await driver.engine("setSiteSetting", "", origin, "popups", "allow");
     const settings = await until("the setting", async () => {
-      const s = await cef(`getSiteSettings("", ${jsLiteral(origin)})`);
+      const s = await driver.engine("getSiteSettings", "", origin);
       return s?.popups?.value === "allow" ? s : null;
     });
-    const origins = await cef(`getSiteSettingsOrigins("")`);
-    await cef(`resetSiteSettings("", ${jsLiteral(origin)})`);
-    const cleared = await cef(`clearSiteData("", ${jsLiteral(origin)})`);
+    const origins = await driver.engine("getSiteSettingsOrigins", "");
+    await driver.engine("resetSiteSettings", "", origin);
+    const cleared = await driver.engine("clearSiteData", "", origin);
     return { popups: settings.popups, origins: origins.length, cleared };
   });
 
@@ -5814,7 +5859,7 @@ try {
         await closeTab(tab.id);
       }
     };
-    await cef(`setSiteSetting("", ${jsLiteral(secure)}, "notifications", "allow")`);
+    await driver.engine("setSiteSetting", "", secure, "notifications", "allow");
     const persistTab = await openTab(`${secure}/site-data`, "Site data", true);
     try {
       const t = await until("the secure page", () => pageTarget(`${secure}/site-data`));
@@ -5832,15 +5877,15 @@ try {
     for (const k of ["embeddedOnSite", "siteEmbeddedElsewhere"])
       if (before[k]?.cookie !== "chips=1" || before[k]?.ls !== "yes") throw new Error(`the fixture's partitioned data: ${JSON.stringify(before)}`);
     if (before.persisted !== true) throw new Error(`persistent storage wasn't granted: ${JSON.stringify(before)}`);
-    const cleared = await cef(`clearSiteData("", ${jsLiteral(one)})`);
+    const cleared = await driver.engine("clearSiteData", "", one);
     const after = {
       one: await read(`${one}/site-data`), two: await read(`${two}/site-data`),
       embeddedOnSite: await readFrame(secure, `${thirdParty}/frame-probe`),
       siteEmbeddedElsewhere: await readFrame(elsewhere, `${secure}/frame-probe`),
       persisted: await persisted(),
-      notifications: (await cef(`getSiteSettings("", ${jsLiteral(secure)})`))?.notifications?.value,
+      notifications: (await driver.engine("getSiteSettings", "", secure))?.notifications?.value,
     };
-    await cef(`resetSiteSettings("", ${jsLiteral(secure)})`);
+    await driver.engine("resetSiteSettings", "", secure);
     const wrong = [];
     if (after.one !== " | null" || after.two !== " | null") wrong.push("the site's own cookies or storage");
     if (after.embeddedOnSite?.cookie !== "" || after.embeddedOnSite?.ls !== null) wrong.push("a third party's data stored under the site");
@@ -5854,38 +5899,38 @@ try {
 
   await check("passwords-more", async () => {
     const origin = "https://more.test";
-    await cef(`savePassword("", ${jsLiteral(origin)}, "olduser", "pw1")`);
-    const updated = await cef(`updatePassword("", ${jsLiteral(origin)}, "olduser", "newuser", "pw2")`);
+    await driver.engine("savePassword", "", origin, "olduser", "pw1");
+    const updated = await driver.engine("updatePassword", "", origin, "olduser", "newuser", "pw2");
     if (updated?.error) throw new Error(`update: ${updated.error}`);
     const revealed = await until("the edited login", async () => {
-      const r = await cef(`getPassword("", ${jsLiteral(origin)}, "newuser")`);
+      const r = await driver.engine("getPassword", "", origin, "newuser");
       return r?.password === "pw2" ? r : null;
     });
-    const unlocked = await cef(`unlockPasswords("")`);
-    const never = await cef(`getNeverSavePasswordOrigins("")`);
-    const allowed = await cef(`allowSavingPasswords("", "https://never.test")`);
+    const unlocked = await driver.engine("unlockPasswords", "");
+    const never = await driver.engine("getNeverSavePasswordOrigins", "");
+    const allowed = await driver.engine("allowSavingPasswords", "", "https://never.test");
     const file = join(scratch, "passwords.csv");
     writeFileSync(join(data, "file-chooser.txt"), file + "\n");
-    const exported = await cef(`exportPasswords("")`);
+    const exported = await driver.engine("exportPasswords", "");
     const written = await until("the export file", async () => existsSync(file) && readFileSync(file, "utf8").includes("newuser"), 10000);
-    await cef(`deletePassword("", ${jsLiteral(origin)}, "newuser")`);
+    await driver.engine("deletePassword", "", origin, "newuser");
     return { updated: revealed.password, unlocked, never: never?.origins?.length ?? never, allowed, exported: exported?.status ?? exported, written };
   });
 
   await check("autofill-cards", async () => {
-    const saved = await cef(`saveCard("", { name: "Acceptance Test", expMonth: 12, expYear: 2031 }, "4111111111111111")`);
+    const saved = await driver.engine("saveCard", "", { name: "Acceptance Test", expMonth: 12, expYear: 2031 }, "4111111111111111");
     if (saved?.error) throw new Error(`save: ${saved.error}`);
     const card = await until("the card listed", async () => {
-      const r = await cef(`listCards("")`);
+      const r = await driver.engine("listCards", "");
       return r?.cards?.find((c) => c.id === saved.id) ?? null;
     });
-    const number = await cef(`revealCardNumber("", ${jsLiteral(saved.id)})`);
+    const number = await driver.engine("revealCardNumber", "", saved.id);
     if (number?.number !== "4111111111111111") throw new Error(`reveal: ${JSON.stringify(number)}`);
-    await cef(`deleteAutofillEntry("", ${jsLiteral(saved.id)})`);
-    await until("the card gone", async () => !(await cef(`listCards("")`))?.cards?.some((c) => c.id === saved.id));
-    await cef(`setAutofillSettings("", null, false)`);
-    const off = await cef(`getAutofillSettings("")`);
-    await cef(`setAutofillSettings("", null, true)`);
+    await driver.engine("deleteAutofillEntry", "", saved.id);
+    await until("the card gone", async () => !(await driver.engine("listCards", ""))?.cards?.some((c) => c.id === saved.id));
+    await driver.engine("setAutofillSettings", "", null, false);
+    const off = await driver.engine("getAutofillSettings", "");
+    await driver.engine("setAutofillSettings", "", null, true);
     if (off.cards !== false) throw new Error(`cards setting: ${JSON.stringify(off)}`);
     return { card: { last4: card.lastFour ?? card.last4 ?? null, name: card.name }, revealed: true, cardsOff: true };
   });
@@ -5894,14 +5939,13 @@ try {
     const prompts = async () => (await eventsOf(first.id)).filter((x) => x.name === "autofillPrompt");
     const email = "solara-canary-autofill@example.com";
     const markers = [email, "1 Meadow Lane", "Springfield", "The mascot", "4111111111111111", "5555555555554444"];
-    const media = "globalThis.expo.modules.SolaraMedia";
-    const tab = jsLiteral(first.id);
-    const appPrompt = () => evalApp(`const M = ${media};
-      return M.devPromptState(${tab}).then((s) => JSON.parse(s).autofill ?? null).then((p) => p && Promise.all([
-        M.devPromptMatches(${tab}, "autofill", "Springfield"), M.devPromptMatches(${tab}, "autofill", ${jsLiteral(email)}),
-        M.devPromptMatches(${tab}, "autofill", "1111"), M.devPromptMatches(${tab}, "autofill", "4444"),
-      ]).then(([addressMatches, updateMatches, cardMatches, secondCardMatches]) => ({ kind: p.kind, controlsPresent: true,
-        addressMatches, updateMatches, cardMatches, secondCardMatches })))`);
+    const tab = first.id;
+    const appPrompt = () => promptState(tab, "autofill").then(async p => {
+      if (!p) return null;
+      const [addressMatches, updateMatches, cardMatches, secondCardMatches] = await Promise.all(
+        ["Springfield", email, "1111", "4444"].map(text => drive("promptMatches", { tabId: tab, text }).then(value => value.matches)));
+      return { kind: p.kind, controlsPresent: true, addressMatches, updateMatches, cardMatches, secondCardMatches };
+    });
     const closeCount = async () => (await prompts()).filter((x) => x.payload.closed).length;
     let after = 0;
     const offerAfter = (kind, what) => credentialWait(what, async () => {
@@ -5917,23 +5961,23 @@ try {
       return prompt;
     }, 10000);
     const answer = async (action) => {
-      const before = (await evalApp(`return ${media}.devCredentialOutcomes()`)).count;
-      await credentialWait("the autofill card takes the answer", () => evalApp(`return ${media}.devPromptAnswer(${tab}, "autofill", "", ${jsLiteral(action)}, "").then((fired) => fired || null)`), 5000);
+      const before = (await drive("credentialOutcomes")).count;
+      await credentialWait("the autofill card takes the answer", () => promptAnswer(tab, "autofill", "", action).then(fired => fired || null), 5000);
       return credentialWait("the autofill answer's outcome", async () => {
-        const seen = await evalApp(`return ${media}.devCredentialOutcomes()`);
+        const seen = await drive("credentialOutcomes");
         return seen.count > before ? seen.last : null;
       }, 10000);
     };
-    const replay = (action) => evalApp(`return ${media}.devCredentialReplay(${jsLiteral(action)})`);
-    const fixtureAddresses = (profile = "") => evalApp(`return globalThis.expo.modules.SolaraCEF.listAddresses(${jsLiteral(profile)}).then((result) => {
+    const replay = (action) => drive("credentialReplay", { operation: action }).then(value => value.ok);
+    const fixtureAddresses = (profile = "") => engine("listAddresses", profile).then((result) => {
       const addresses = result?.addresses ?? [];
       return { saved: addresses.some((x) => x.city === "Springfield"),
-        updated: addresses.some((x) => x.email === ${jsLiteral(email)}), count: Math.min(2, addresses.length) };
-    });`);
-    const hasCard = (last4) => evalApp(`return globalThis.expo.modules.SolaraCEF.listCards("")
-      .then((result) => (result?.cards ?? []).some((card) => card.last4 === ${jsLiteral(last4)}));`);
+        updated: addresses.some((x) => x.email === email), count: Math.min(2, addresses.length) };
+    });
+    const hasCard = (last4) => driver.engine("listCards", "")
+      .then((result) => (result?.cards ?? []).some((card) => card.last4 === last4));
     const sendForm = async (path, title, values) => {
-      await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(secureBase + path)}, { userInitiated: true }); return true`);
+      await driver.command("navigate", first.id, secureBase + path, { userInitiated: true });
       await credentialWait(title, async () => (await state()).tabs.find((x) => x.id === first.id && x.title === title && x.url?.endsWith(path) && !x.loading), 15000);
       const t = await pageFor(first.id, path);
       for (const [id, text] of values) {
@@ -5952,7 +5996,7 @@ try {
     let profileB = null;
     let other = null;
     try {
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await driver.activate(first.id);
       await credentialWait("A shown", async () => (await state()).active === first.id);
 
       await sendForm("/address", "Address", address);
@@ -5971,7 +6015,7 @@ try {
       const beforeSwitch = await closeCount();
       other = await openTab(`${base}/b`, "Page B");
       await credentialWait("the offer closed by the tab switch", async () => (await closeCount()) > beforeSwitch, 8000);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await driver.activate(first.id);
       await credentialWait("A shown again", async () => (await state()).active === first.id);
       await sleep(1500);
       if (await appPrompt()) throw new Error("the offer came back after the tab switch");
@@ -5982,11 +6026,11 @@ try {
       if (update2.kind !== "updateAddress") throw new Error("unexpected second update offer");
       const s = await state();
       const beforeProfile = await closeCount();
-      profileB = await evalApp(`return ac.store.getState().createProfile({ name: "Prompts" })`);
-      await evalApp(`ac.actions.switchProfile(${jsLiteral(s.windowId)}, ${jsLiteral(profileB)}); return true`);
+      profileB = await driver.command("createProfile", { name: "Prompts" });
+      await driver.command("switchProfile", s.windowId, profileB);
       await credentialWait("profile B shown", async () => (await state()).profileId === profileB);
       await sleep(1000);
-      await evalApp(`ac.actions.switchProfile(${jsLiteral(s.windowId)}, ${jsLiteral(s.profileId)}); return true`);
+      await driver.command("switchProfile", s.windowId, s.profileId);
       await credentialWait("profile A back", async () => (await state()).profileId === s.profileId && (await state()).active === first.id);
       await sleep(500);
       const kept = await appPrompt();
@@ -6030,51 +6074,51 @@ try {
         staleAnswerKeptCompetingCard: true,
       };
     } finally {
-      await evalApp(`const C = globalThis.expo.modules.SolaraCEF;
-        return Promise.all([C.listAddresses(""), C.listCards("")]).then(([a, c]) =>
-          [...(a?.addresses ?? []), ...(c?.cards ?? [])].reduce((pending, item) =>
-            pending.then(() => C.deleteAutofillEntry("", item.id)), Promise.resolve())).then(() => true);`).catch(() => null);
+      await Promise.all([engine("listAddresses", ""), engine("listCards", "")]).then(async ([a, c]) => {
+        for (const item of [...(a?.addresses ?? []), ...(c?.cards ?? [])]) await engine("deleteAutofillEntry", "", item.id);
+        return true;
+      }).catch(() => null);
       if (other) await closeTab(other.id).catch(() => null);
-      if (profileB) await evalApp(`ac.store.getState().deleteProfile(${jsLiteral(profileB)}); return true`).catch(() => null);
+      if (profileB) await driver.command("deleteProfile", profileB).catch(() => null);
       await backToA();
     }
   });
 
   await check("settings-services", async () => {
-    await evalApp(`return globalThis.expo.modules.SolaraCEF.clearBrowsingData("", ["cache", "history"], null)`, 90000);
-    await cef(`setSiteSetting("", "https://reset.test", "sound", "block")`);
-    await cef(`resetSiteSettings("", "https://reset.test")`);
+    await driver.engine("clearBrowsingData", "", ["cache", "history"], null);
+    await driver.engine("setSiteSetting", "", "https://reset.test", "sound", "block");
+    await driver.engine("resetSiteSettings", "", "https://reset.test");
     const reset = await until("the site reset", async () => {
-      const r = await cef(`getSiteSettings("", "https://reset.test")`);
+      const r = await driver.engine("getSiteSettings", "", "https://reset.test");
       return r?.sound?.isDefault ? r.sound : null;
     });
-    const before = await cef(`getContentBlocker()`);
-    await cef(`setContentBlockerEnabled(false)`);
-    const off = await until("the blocker off", async () => ((await cef(`getContentBlocker()`)).enabled === false ? true : null), 15000);
-    await cef(`setContentBlockerEnabled(true)`);
-    await until("the blocker on", async () => ((await cef(`getContentBlocker()`)).enabled === true ? true : null), 15000);
+    const before = await driver.engine("getContentBlocker");
+    await driver.engine("setContentBlockerEnabled", false);
+    const off = await until("the blocker off", async () => ((await driver.engine("getContentBlocker")).enabled === false ? true : null), 15000);
+    await driver.engine("setContentBlockerEnabled", true);
+    await until("the blocker on", async () => ((await driver.engine("getContentBlocker")).enabled === true ? true : null), 15000);
     const list = before.lists.find((l) => !l.enabled) ?? before.lists[0];
-    await cef(`setFilterListEnabled(${jsLiteral(list.id)}, ${jsLiteral(!list.enabled)})`);
+    await driver.engine("setFilterListEnabled", list.id, !list.enabled);
     const toggled = await until("the list toggled", async () =>
-      (await cef(`getContentBlocker()`)).lists.find((l) => l.id === list.id)?.enabled === !list.enabled ? true : null, 20000);
-    await cef(`setFilterListEnabled(${jsLiteral(list.id)}, ${jsLiteral(list.enabled)})`);
-    await cef(`removeExternalAppAllowance("", "https://none.test", "solaracore-no-such-app")`);
-    const siteData = await evalApp(`return ac.webviews.get(${jsLiteral(first.id)})?.clearSiteData() ?? null`);
+      (await driver.engine("getContentBlocker")).lists.find((l) => l.id === list.id)?.enabled === !list.enabled ? true : null, 20000);
+    await driver.engine("setFilterListEnabled", list.id, list.enabled);
+    await driver.engine("removeExternalAppAllowance", "", "https://none.test", "solaracore-no-such-app");
+    const siteData = await driver.page(first.id, "clearSiteData");
     if (!siteData || siteData.error) throw new Error(`clearSiteData: ${JSON.stringify(siteData)}`);
     return { reset: reset.value, blockerOff: off, list: list.id, toggled, siteData };
   });
 
   await check("download-controls", async () => {
-    await evalApp(`ac.actions.openUrls([${jsLiteral(`${base}/slow.bin`)}], ${jsLiteral(mainWindow)}); return true`);
-    const find = () => evalApp(`return ac.store.getState().downloads.map((d) => ({ id: d.id, state: d.state, paused: d.paused, filename: d.filename, received: d.received }))`)
+    await driver.openUrls([`${base}/slow.bin`], mainWindow);
+    const find = () => driver.read(workspace => { return workspace.downloads.map((d) => ({ id: d.id, state: d.state, paused: d.paused, filename: d.filename, received: d.received })) })
       .then((l) => l.find((x) => x.filename?.includes("solaracore-slow")) ?? null);
     try {
       const d = await until("the slow download running", async () => { const x = await find(); return x?.state === "downloading" && !x.paused && x.received > 0 ? x : null; }, 15000);
-      await cef(`pauseDownload(${jsLiteral(d.id)})`);
+      await driver.engine("pauseDownload", d.id);
       await until("paused", async () => ((await find())?.paused ? true : null), 8000);
-      await cef(`resumeDownload(${jsLiteral(d.id)})`);
+      await driver.engine("resumeDownload", d.id);
       await until("running again", async () => { const x = await find(); return x?.state === "downloading" && !x.paused ? true : null; }, 8000);
-      await cef(`cancelDownload(${jsLiteral(d.id)})`);
+      await driver.engine("cancelDownload", d.id);
       const last = await until("cancelled", async () => { const x = await find(); return x?.state === "cancelled" ? x : null; }, 8000);
       return { id: d.id, state: last.state };
     } finally {
@@ -6084,55 +6128,55 @@ try {
 
   await check("tasks-components", async () => {
     const tasks = await until("tasks", async () => {
-      const t = await cef(`listTasks()`);
+      const t = await driver.engine("listTasks");
       return t.length ? t : null;
     });
-    const components = await cef(`components()`);
-    const allowances = await cef(`getExternalAppAllowances("")`);
+    const components = await driver.engine("components");
+    const allowances = await driver.engine("getExternalAppAllowances", "");
     return { tasks: tasks.length, browserTasks: tasks.filter((t) => t.browserIds.length).length, components: components.length, allowances: allowances.length };
   });
 
   await check("download-navigation", async () => {
-    await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/file.bin?nav`)}, { userInitiated: true }); return true`);
+    await driver.command("navigate", first.id, `${base}/file.bin?nav`, { userInitiated: true });
     const e = await until("onDownloadNavigation", async () => (await eventsOf(first.id)).find((x) => x.name === "downloadNavigation"), 15000);
     return e.payload;
   });
 
   await check("tracing", async () => {
-    const started = await cef(`beginTracing()`);
-    const during = await cef(`isTracing()`);
-    const path = await cef(`endTracing(false)`);
-    const after = await cef(`isTracing()`);
+    const started = await driver.engine("beginTracing");
+    const during = await driver.engine("isTracing");
+    const path = await driver.engine("endTracing", false);
+    const after = await driver.engine("isTracing");
     if (!started || !during || after) throw new Error(`tracing ${started} ${during} ${after}`);
     return { started, during, after, path };
   });
 
   await check("delete-profile-data", async () => {
     const folder = join(data, "Chromium", "Profile scratch-delete");
-    await cef(`listPasswords("scratch-delete")`);
+    await driver.engine("listPasswords", "scratch-delete");
     await until("the profile loaded", async () => existsSync(folder), 10000);
-    await webKit(`devTouchStore("scratch-delete")`);
-    if (!(await webKit(`devStoreExists("scratch-delete")`))) throw new Error("the profile's WebKit store wasn't made");
+    await driver.engine("webKit.devTouchStore", "scratch-delete");
+    if (!(await driver.engine("webKit.devStoreExists", "scratch-delete"))) throw new Error("the profile's WebKit store wasn't made");
     const prefs = join(folder, "Preferences");
     const secret = (file) => JSON.parse(readFileSync(file, "utf8")).webauthn?.touchid?.metadata_secret;
     const metadata = await until("loaded profile Touch ID selector persisted", () => existsSync(prefs) && secret(prefs));
     const refused = ["Chromium Touch ID passkeys"];
-    const result = await cef(`deleteProfileData("scratch-delete")`);
+    const result = await driver.engine("deleteProfileData", "scratch-delete");
     assert.deepEqual(result.remaining, refused);
-    assert.deepEqual((await cef(`deleteProfileData("scratch-delete")`)).remaining, refused);
+    assert.deepEqual((await driver.engine("deleteProfileData", "scratch-delete")).remaining, refused);
     assert.ok(secret(prefs) === metadata, "refusal preserved the named profile's Touch ID selector");
     const unloaded = join(data, "Chromium", "Profile scratch-delete-unloaded");
     mkdirSync(unloaded);
     writeFileSync(join(unloaded, "Preferences"), "{}");
-    assert.deepEqual((await cef(`deleteProfileData("scratch-delete-unloaded")`)).remaining, []);
+    assert.deepEqual((await driver.engine("deleteProfileData", "scratch-delete-unloaded")).remaining, []);
     assert.equal(existsSync(unloaded), false, "the unloaded profile without a Touch ID selector was removed");
-    if (!(await webKit(`deleteProfileData("scratch-delete")`))) throw new Error("the profile's WebKit store wasn't removed");
-    if (await webKit(`devStoreExists("scratch-delete")`)) throw new Error("the profile's WebKit store is still on disk");
-    await webKit(`devTouchStore("scratch-held")`);
-    await webKit(`devHoldStore("scratch-held")`);
-    if (await webKit(`deleteProfileData("scratch-held")`)) throw new Error("a held WebKit store reported removed");
-    if (!(await webKit(`devStoreExists("scratch-held")`))) throw new Error("a held WebKit store went missing");
-    const shown = (await cef(`chromeWindows()`)).filter((w) => w.visible || w.alpha >= 0).map((w) => w.profile);
+    if (!(await driver.engine("webKit.deleteProfileData", "scratch-delete"))) throw new Error("the profile's WebKit store wasn't removed");
+    if (await driver.engine("webKit.devStoreExists", "scratch-delete")) throw new Error("the profile's WebKit store is still on disk");
+    await driver.engine("webKit.devTouchStore", "scratch-held");
+    await driver.engine("webKit.devHoldStore", "scratch-held");
+    if (await driver.engine("webKit.deleteProfileData", "scratch-held")) throw new Error("a held WebKit store reported removed");
+    if (!(await driver.engine("webKit.devStoreExists", "scratch-held"))) throw new Error("a held WebKit store went missing");
+    const shown = (await driver.engine("chromeWindows")).filter((w) => w.visible || w.alpha >= 0).map((w) => w.profile);
     if (shown.includes("scratch-delete")) throw new Error(`a window still shows the deleted profile: ${JSON.stringify(shown)}`);
     return { ...result, selectorPreserved: true, unloadedRemoved: true, windowProfiles: shown };
   });
@@ -6140,22 +6184,22 @@ try {
   // MARK: Page events
 
   await check("page-events", async () => {
-    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
-    await until("A's WebView", async () => evalApp(`return !!ac.webviews.get(${jsLiteral(first.id)})`), 8000);
-    await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).zoomStep(1)`);
+    await driver.activate(first.id);
+    await until("A's WebView", async () => driver.mounted(first.id), 8000);
+    await driver.page(first.id, "zoomStep", 1);
     const zoom = await until("onZoom", async () => (await eventsOf(first.id)).filter((x) => x.name === "zoom").pop(), 8000);
-    await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).zoomStep(0)`);
-    const security = await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).getSecurityInfo()`);
+    await driver.page(first.id, "zoomStep", 0);
+    const security = await driver.page(first.id, "getSecurityInfo");
     const s = await state();
-    await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).focus()`);
+    await driver.page(first.id, "focus");
     await sleep(300);
-    const sent = await evalApp(`return ac.shell.devKeyEquivalent(${jsLiteral(s.windowId)}, { key: "\u001b", keyCode: 53, modifiers: [], focus: "page" })`);
+    const sent = await drive("keyPress", { windowId: s.windowId, press: { asKey: true, key: "\u001b", keyCode: 53, modifiers: [], focus: "page" } });
     const escape = await until("onCommand escape", async () => (await eventsOf(first.id)).find((x) => x.name === "command" && x.payload?.command === "escape"), 5000)
       .catch(async (e) => {
-        const profile = await evalApp(`const s = ac.store.getState(); return s.windows[${jsLiteral(s.windowId)}]?.profileId ?? null`);
+        const profile = await driver.read(workspace => { const s = workspace; return s.windows[s.windowId]?.profileId ?? null });
         const pt = await pageFor(first.id, `${base}/a`);
         const vis = (await cdp(pt, "Runtime.evaluate", { expression: "document.visibilityState + '/' + document.hasFocus()", returnByValue: true })).result.value;
-        const tx = await evalApp(`return globalThis.expo.modules.SolaraCEF.tabStrips()`);
+        const tx = await driver.engine("tabStrips");
         const chromeActive = tx.strips.map((st) => st.tabs.find((x) => x.active)?.key ?? null);
         throw new Error(`${e.message}; key: ${JSON.stringify(sent)}; window profile: ${profile}; active: ${(await state()).active}; Chrome's active: ${JSON.stringify(chromeActive)}; page ${vis}`);
       });
@@ -6171,7 +6215,7 @@ try {
       const ot = await until("the background page", () => pageTarget(`${base}/d?page-events`), 10000);
       await cdp(ot, "Runtime.evaluate", { expression: "window.focus()", userGesture: true });
       activate = await until("onActivateRequest", async () => (await eventsOf(other.id)).find((x) => x.name === "activateRequest"), 3000).catch(() => null);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await driver.activate(first.id);
     } finally {
       await closeTab(other.id).catch(() => null);
     }
@@ -6180,20 +6224,20 @@ try {
   });
 
   await check("page-background", async () => {
-    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+    await driver.activate(first.id);
     await until("A shown", async () => (await state()).active === first.id);
     const pixel = async (t) => {
       const shot = await cdp(t, "Page.captureScreenshot", { format: "png", clip: { x: 600, y: 400, width: 1, height: 1, scale: 1 } });
       return firstPixel(shot.data);
     };
     const visit = async (path, title) => {
-      await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}${path}`)}, { userInitiated: true }); return true`);
+      await driver.command("navigate", first.id, `${base}${path}`, { userInitiated: true });
       await until(`the ${title} page`, async () => (await state()).tabs.find((t) => t.id === first.id && t.title === title && !t.loading), 10000);
       await sleep(500);
       return pixel(await pageFor(first.id, `${base}${path}`));
     };
     const plain = await pixel(await pageFor(first.id, `${base}/a`));
-    await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).reload()`);
+    await driver.page(first.id, "reload");
     await sleep(1000);
     await until("A reloaded", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Page A" && !t.loading), 10000);
     await sleep(500);
@@ -6218,22 +6262,21 @@ try {
   });
 
   await check("appearance-reaches-pages", async () => {
-    const shell = "globalThis.expo.modules.SolaraShell";
-    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+    await driver.activate(first.id);
     await until("A shown", async () => (await state()).active === first.id);
     const prefersDark = async () => (await cdp(await pageFor(first.id, `${base}/a`), "Runtime.evaluate", { expression: "matchMedia('(prefers-color-scheme: dark)').matches", returnByValue: true })).result?.value;
     const seen = [];
     try {
       for (const mode of ["light", "dark", "light"]) {
         const wantDark = mode === "dark";
-        await evalApp(`return ${shell}.setAppearance(${jsLiteral(mode)})`);
-        await until(`the app in ${mode}`, async () => (await evalApp(`return ${shell}.isDarkAppearance()`)) === wantDark, 5000);
+        await drive("fixtureAppearance", { mode });
+        await until(`the app in ${mode}`, async () => (await drive("fixtureAppearance").then(result => result.dark)) === wantDark, 5000);
         const followed = await until(`the page's prefers-color-scheme to follow ${mode}`, async () => (await prefersDark()) === wantDark, 5000).then(() => true, () => false);
         seen.push({ mode, pagePrefersDark: await prefersDark() });
         if (!followed) throw new Error(`the app is ${mode} but the page still answers prefers-color-scheme: dark = ${!wantDark}: ${JSON.stringify(seen)}`);
       }
     } finally {
-      await evalApp(`return ${shell}.setAppearance("auto")`).catch(() => null);
+      await drive("fixtureAppearance", { mode: "auto" }).catch(() => null);
     }
     return seen;
   });
@@ -6241,7 +6284,7 @@ try {
   await check("external-app-answer", async () => {
     const running = () => { try { return execFileSync("pgrep", ["-x", "Shortcuts"]).toString().trim().length > 0; } catch { return false; } };
     const wasRunning = running();
-    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+    await driver.activate(first.id);
     await until("A shown", async () => (await state()).active === first.id);
     const ask = async (n) => {
       const t = await pageFor(first.id, `${base}/a`);
@@ -6258,31 +6301,31 @@ try {
     if (!firstAsk.app?.includes("Shortcuts")) throw new Error(`no app found: ${JSON.stringify({ ...firstAsk, icon: !!firstAsk.icon })}`);
     if (!firstAsk.remember) throw new Error("no \"always allow\" offered for a trustworthy origin");
     await decline(firstAsk);
-    const allowances = await cef(`getExternalAppAllowances("")`);
+    const allowances = await driver.engine("getExternalAppAllowances", "");
     if (JSON.stringify(allowances).includes("shortcuts")) throw new Error(`Chrome recorded an allowance: ${JSON.stringify(allowances)}`);
     const again = await ask(2);
     if (again.id === firstAsk.id) throw new Error("the second link reused the first request");
     await decline(again);
     const stale = await ask("stale");
-    await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/b`)}, { userInitiated: true }); return true`);
+    await driver.command("navigate", first.id, `${base}/b`, { userInitiated: true });
     await until("the unrelated same-origin document", async () =>
       (await state()).tabs.find((x) => x.id === first.id && x.url === `${base}/b` && !x.loading));
     await until("the stale external-app prompt cleared", async () => !(await promptState(first.id, "externalApp")), 5000);
     assert.equal(await promptAnswer(first.id, "externalApp", stale.id, "open", "remember"), false);
-    await cef(`devResolveExternalApp(${jsLiteral(stale.id)}, true, true)`);
-    assert.equal((await cef("devExternalLaunches()")).some((row) => row.url?.includes("solaracore-acceptance-stale")), false);
-    assert.equal((await cef('getExternalAppAllowances("")')).some((row) => row.scheme === "shortcuts"), false);
+    await driver.engine("devResolveExternalApp", stale.id, true, true);
+    assert.equal((await driver.engine("devExternalLaunches")).some((row) => row.url?.includes("solaracore-acceptance-stale")), false);
+    assert.equal((await driver.engine("getExternalAppAllowances", "")).some((row) => row.scheme === "shortcuts"), false);
     await backToA();
     const third = await ask(3);
     await promptAnswer(first.id, "externalApp", third.id, "open", "remember");
     const launch = await until("the recorded launch", async () =>
-      (await cef(`devExternalLaunches()`)).find((l) => l.url?.includes("solaracore-acceptance-3")) ?? null, 8000);
+      (await driver.engine("devExternalLaunches")).find((l) => l.url?.includes("solaracore-acceptance-3")) ?? null, 8000);
     const remembered = await until("Chrome's allowance", async () => {
-      const list = await cef(`getExternalAppAllowances("")`);
+      const list = await driver.engine("getExternalAppAllowances", "");
       return list.find((a) => a.scheme === "shortcuts") ?? null;
     }, 8000);
-    await cef(`removeExternalAppAllowance("", ${jsLiteral(remembered.origin)}, "shortcuts")`);
-    const after = await cef(`getExternalAppAllowances("")`);
+    await driver.engine("removeExternalAppAllowance", "", remembered.origin, "shortcuts");
+    const after = await driver.engine("getExternalAppAllowances", "");
     if (after.some((a) => a.scheme === "shortcuts")) throw new Error(`the allowance stayed: ${JSON.stringify(after)}`);
     if (!wasRunning && running()) throw new Error("Shortcuts was launched");
     return { app: firstAsk.app, origin: firstAsk.origin, remember: firstAsk.remember, icon: !!firstAsk.icon,
@@ -6291,10 +6334,10 @@ try {
   });
 
   await check("notifications", async () => {
-    await cef(`setSiteSetting("", ${jsLiteral(base)}, "notifications", "allow")`);
-    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+    await driver.engine("setSiteSetting", "", base, "notifications", "allow");
+    await driver.activate(first.id);
     const t = await pageFor(first.id, `${base}/a`);
-    const snapshot = () => cef("notificationDebugSnapshot()");
+    const snapshot = () => driver.engine("notificationDebugSnapshot");
     const routeFor = async (title) => until(`native document route ${title}`, async () => {
       const value = await snapshot();
       const native = value.hub.delivered.find((row) => row.title === title);
@@ -6308,7 +6351,7 @@ try {
       userGesture: true,
     });
     const route = await routeFor("Acceptance");
-    const response = await evalApp(`return globalThis.expo.modules.SolaraApp.notificationDebugRespond(${jsLiteral(route.nativeID)}, "com.apple.UNNotificationDefaultActionIdentifier")`);
+    const response = await fixtureNotification("respond", { id: route.nativeID, identifier: "com.apple.UNNotificationDefaultActionIdentifier" });
     assert.equal(response.accepted, true);
     const clicked = await until("the native document listener click", async () => (await cdp(t, "Runtime.evaluate", { expression: "window.__clicked", returnByValue: true })).result.value === true, 8000);
     await cdp(t, "Runtime.evaluate", { expression: "window.__documentNotification.close(); window.__closed = 0; window.__n2 = new Notification('Second'); window.__n2.onclose = () => window.__closed++; true", userGesture: true });
@@ -6327,9 +6370,9 @@ try {
       assert.equal(await shownCount(), before, `no native post ${what}`);
       return pagePermission;
     };
-    await cef(`setSiteSetting("", ${jsLiteral(base)}, "notifications", "block")`);
+    await driver.engine("setSiteSetting", "", base, "notifications", "block");
     const permission = await nothingShown("window.__n3 = new Notification('Blocked'); true", "after the site was blocked");
-    await cef(`setSiteSetting("", ${jsLiteral(base)}, "notifications", "default")`);
+    await driver.engine("setSiteSetting", "", base, "notifications", "default");
     const askPermission = await nothingShown("window.__n4 = new Notification('Unasked'); true", "while the site's setting is Ask");
     await cdp(t, "Runtime.evaluate", { expression: "window.__asked = 'pending'; Notification.requestPermission().then((r) => (window.__asked = r)); true", userGesture: true });
     const request = await until("the notification prompt", async () => promptState(first.id, "permission"), 10000);
@@ -6339,14 +6382,14 @@ try {
       return v !== "pending" ? v : null;
     }, 10000);
     const deniedPermission = await nothingShown("window.__n5 = new Notification('Denied'); true", "after the prompt was denied");
-    await cef(`setSiteSetting("", ${jsLiteral(base)}, "notifications", "default")`);
+    await driver.engine("setSiteSetting", "", base, "notifications", "default");
     return { clicked, closed, nativeConstructor: true, blockedPagePermission: permission, askPagePermission: askPermission, deniedAnswer: asked, deniedPagePermission: deniedPermission };
   });
 
   await check("now-playing", async () => {
-    await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/media`)}, { userInitiated: true }); return true`);
+    await driver.command("navigate", first.id, `${base}/media`, { userInitiated: true });
     await until("the media page", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Media" && !t.loading), 10000);
-    await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).setMuted(true)`);
+    await driver.page(first.id, "setMuted", true);
     const t = await pageTarget(`${base}/media`);
     await cdp(t, "Runtime.evaluate", {
       expression: "navigator.mediaSession.metadata = new MediaMetadata({ title: 'NN Tone', artist: 'Acceptance' }); window.__play = 'pending'; document.getElementById('tone').play().then(() => (window.__play = 'ok'), (e) => (window.__play = e.name)); true",
@@ -6357,7 +6400,7 @@ try {
       (await eventsOf(first.id)).findLast((x) => x.name === "nowPlaying" && x.payload?.state?.title === "NN Tone" && x.payload?.state?.playbackState === "playing"), 10000);
     await until("Swift owns the playing session", async () =>
       (await nativeMedia("media.nowPlaying")).find((row) => row.tabId === first.id && row.title === "NN Tone" && row.playbackState === "playing"), 5000);
-    await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).mediaCommand("pause")`);
+    await driver.page(first.id, "mediaCommand", "pause");
     await until("paused by the app", async () => {
       const r = await cdp(t, "Runtime.evaluate", { expression: "document.getElementById('tone').paused", returnByValue: true });
       return r.result.value === true ? true : null;
@@ -6366,20 +6409,20 @@ try {
     if (!media) throw new Error("no onMedia while playing");
     return { title: playing.payload.state.title, artist: playing.payload.state.artist, mediaEvents: media };
     } finally {
-      await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/a`)}, { userInitiated: true }); return true`);
+      await driver.command("navigate", first.id, `${base}/a`, { userInitiated: true });
       await until("A again", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Page A" && !t.loading));
-      await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).setMuted(false)`).catch(() => null);
+      await driver.page(first.id, "setMuted", false).catch(() => null);
     }
   });
 
   // MARK: Media, Picture in Picture, page focus
 
   await check("media-state", async () => {
-    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
-    await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/media`)}, { userInitiated: true }); return true`);
+    await driver.activate(first.id);
+    await driver.command("navigate", first.id, `${base}/media`, { userInitiated: true });
     await until("the media page", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Media" && !t.loading), 10000);
     try {
-      await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).setMuted(true)`);
+      await driver.page(first.id, "setMuted", true);
       const mutedEvent = await until("onMedia muted", async () => lastEvent(first.id, "media", (p) => p.muted === true), 5000);
       const t = await pageFor(first.id, `${base}/media`);
       await cdp(t, "Runtime.evaluate", { expression: "document.getElementById('tone').play(); true", userGesture: true });
@@ -6396,7 +6439,7 @@ try {
       }, 8000);
       const stoppedAfterMs = Date.now() - pausedAt;
       await until("live.playingAudio off", async () => (await live(first.id))?.playingAudio === false, 5000);
-      await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).setMuted(false)`);
+      await driver.page(first.id, "setMuted", false);
       const unmuted = await until("onMedia unmuted", async () => {
         const e = await lastEvent(first.id, "media");
         return e && e.payload.muted === false ? e : null;
@@ -6404,14 +6447,14 @@ try {
       return { muted: mutedEvent.payload, playing: on.payload, stopped: off.payload, stoppedAfterMs, unmuted: unmuted.payload };
     } finally {
       await backToA();
-      await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).setMuted(false)`).catch(() => null);
+      await driver.page(first.id, "setMuted", false).catch(() => null);
     }
   });
 
   await check("picture-in-picture", async () => {
     const tab = await openTab(`${base}/video`, "Video");
     try {
-      await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).setMuted(true)`);
+      await driver.page(tab.id, "setMuted", true);
       const t = await startVideo(tab.id, false);
       const click = await pipByHand(tab.id);
       const on = await until("onPictureInPicture video", async () => lastEvent(tab.id, "pictureInPicture", (p) => p.kind === "video" && p.active), 5000);
@@ -6424,8 +6467,8 @@ try {
       await sleep(800);
       const videoShown = (await pipWindows())?.find((w) => w.window === video.window) ?? video;
       if (videoShown.alpha !== 0 || !videoShown.ignoresMouseEvents) throw new Error(`a hidden run's PiP window shows: ${JSON.stringify(videoShown)}`);
-      const menu = await cef(`devPictureInPictureAction("menu")`);
-      await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).exitPictureInPicture()`);
+      const menu = await driver.engine("devPictureInPictureAction", "menu");
+      await driver.page(tab.id, "exitPictureInPicture");
       const off = await until("onPictureInPicture video off", async () => {
         const e = await lastEvent(tab.id, "pictureInPicture");
         return e && e.payload.kind === "video" && !e.payload.active ? e : null;
@@ -6441,7 +6484,7 @@ try {
       await sleep(800);
       const docShown = (await pipWindows())?.find((w) => w.window === docWindow.window) ?? docWindow;
       if (docShown.alpha !== 0 || !docShown.ignoresMouseEvents) throw new Error(`a hidden run's document PiP window shows: ${JSON.stringify(docShown)}`);
-      await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).exitPictureInPicture()`);
+      await driver.page(tab.id, "exitPictureInPicture");
       const docOff = await until("onPictureInPicture document off", async () => {
         const e = await lastEvent(tab.id, "pictureInPicture");
         return e && e.payload.kind === "document" && !e.payload.active ? e : null;
@@ -6468,7 +6511,7 @@ try {
       if (doc.result?.value !== "ok") throw new Error(`documentPictureInPicture.requestWindow: ${JSON.stringify(doc.result)}`);
       const docWindow = await until("the document PiP window", async () => (await pipWindows())?.find((w) => w.document && w.visible) ?? null, 5000);
       await sleep(500);
-      const snapshot = await cef(`devPictureInPictureAction("documentSnapshot:document-bar")`);
+      const snapshot = await driver.engine("devPictureInPictureAction", "documentSnapshot:document-bar");
       other = await openTab(`${base}/a?document-back-to-tab`, "Page A");
       const quiet = logLines().length - 1;
       await cdp(t, "Runtime.evaluate", { expression: "window.focus(); true", userGesture: true });
@@ -6476,7 +6519,7 @@ try {
       const pageFocusActivated = backToTab(quiet).length > 0;
       const focusShowedTab = (await state()).active === tab.id;
       if (!(await pipWindows())?.some((w) => w.document && w.visible)) {
-        await evalApp(`ac.actions.switchToTab(${jsLiteral(tab.id)}); return true`);
+        await driver.activate(tab.id);
         await until("the call's tab shown again", async () => ((await state()).active === tab.id ? true : null), 5000);
         const again = await cdp(t, "Runtime.evaluate", {
           expression: "documentPictureInPicture.requestWindow({ width: 320, height: 180 }).then(() => 'ok', (e) => e.name)",
@@ -6484,12 +6527,12 @@ try {
         });
         if (again.result?.value !== "ok") throw new Error(`documentPictureInPicture.requestWindow again: ${JSON.stringify(again.result)}`);
         await until("the document PiP window again", async () => (await pipWindows())?.find((w) => w.document && w.visible) ?? null, 5000);
-        await evalApp(`ac.actions.switchToTab(${jsLiteral(other.id)}); return true`);
+        await driver.activate(other.id);
         await until("the other tab shown", async () => ((await state()).active === other.id ? true : null), 5000);
         await sleep(500);
       }
       const before = logLines().length - 1;
-      const clicked = await cef(`devPictureInPictureAction("documentBackToTab")`);
+      const clicked = await driver.engine("devPictureInPictureAction", "documentBackToTab");
       if (!String(clicked).startsWith("started")) throw new Error(`documentBackToTab: ${clicked}`);
       const line = await until("the Back to Tab activation", async () => backToTab(before)[0] ?? null, 5000)
         .catch(() => null);
@@ -6499,7 +6542,7 @@ try {
       if (!line || !shown || !closed || pageFocusActivated) throw new Error(JSON.stringify(out));
       return out;
     } finally {
-      await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).exitPictureInPicture()`).catch(() => null);
+      await driver.page(tab.id, "exitPictureInPicture").catch(() => null);
       if (other) await closeTab(other.id).catch(() => null);
       await closeTab(tab.id).catch(() => null);
     }
@@ -6507,35 +6550,51 @@ try {
 
   await check("webkit-picture-in-picture", async () => {
     const tab = await openTab(`${base}/video?webkit-pip`, "Video");
-    const id = jsLiteral(tab.id);
-    const page = async (code) => (await evalApp(`return ac.webviews.get(${id})?.evaluate(${jsLiteral(code)}) ?? null`)) ?? null;
+    const id = tab.id;
+    const page = async (code) => {
+      try { return (await driver.page(id, "evaluate", code)) ?? null; }
+      catch (error) {
+        const details = await driver.read(s => ({ url: s.tabs[id]?.url, live: s.live[id] }));
+        const security = await driver.page(id, "getSecurityInfo").catch(() => null);
+        throw new Error(`WebKit video ${JSON.stringify({ details, security })}: ${error.message}`);
+      }
+    };
     const video = () => page(`const v = document.getElementById("v"); post("result", JSON.stringify(v ? { mode: v.webkitPresentationMode ?? null, supports: !!(v.webkitSupportsPresentationMode && v.webkitSupportsPresentationMode("picture-in-picture")), api: document.pictureInPictureEnabled === true, playing: !v.paused, width: v.videoWidth } : null))`);
     const modeIs = (mode, what, ms = 8000) => until(what, async () => { const v = await video(); return v?.mode === mode ? v : null; }, ms).catch(() => null);
     const activations = () => (existsSync(join(data, "activation.log")) ? readFileSync(join(data, "activation.log"), "utf8") : "").split("\n");
     const backToTab = (from) => activations().slice(from).filter((l) => l.includes("Back to Tab (WebKit Picture in Picture)"));
-    const show = (which) => evalApp(`ac.actions.switchToTab(${jsLiteral(which)}); return true`);
+    const show = (which) => driver.activate(which);
     const enter = async () => {
-      await evalApp(`return ac.webviews.get(${id}).requestPictureInPicture({ clickAt: 0, control: 0 })`);
+      await driver.page(id, "requestPictureInPicture", 0, 0);
       const v = await modeIs("picture-in-picture", "picture-in-picture mode");
       if (v) await sleep(1500);
       return v;
     };
     try {
       const locked = screenLocked();
-      const play = () => page(`const v = document.getElementById("v"); v.muted = true; v.loop = true; if (!v.src) v.src = "/clip.webm"; v.play().then(() => post("result", JSON.stringify("ok")), (e) => post("result", JSON.stringify(e.name)))`);
+      const play = () => page(`const v = document.getElementById("v"); v.muted = true; v.loop = true; if (!v.src) v.src = "/clip.mp4"; v.play().then(() => post("result", JSON.stringify("ok")), (e) => post("result", JSON.stringify(e.name)))`);
       const playing = (what) => until(what, async () => { const v = await video(); return v?.playing && v.width > 0 ? v : null; }, 8000)
         .catch(async (e) => { throw new Error(`${e.message}: ${JSON.stringify(await video())}`); });
       const settled = () => page(`post("result", JSON.stringify(document.pictureInPictureElement === null))`);
       const fresh = async () => {
-        await evalApp(`return ac.webviews.get(${id}).reload()`);
-        await until("the reloaded video", async () => ((await video())?.mode === "inline" ? true : null), 10000);
+        const stamp = () => page('post("result", JSON.stringify(performance.timeOrigin))');
+        const previous = await stamp();
+        await driver.page(id, "reload");
+        await until("the reloaded video", async () => {
+          const loaded = await driver.read(s => s.tabs[id]?.url === `${base}/video?webkit-pip&ready` && !s.live[id]?.isLoading);
+          if (!loaded) return false;
+          const current = await stamp();
+          return current > previous && (await video())?.mode === "inline";
+        }, 10000);
         await play();
         return playing("the reloaded video playing");
       };
-      await evalApp(`const s = ac.store.getState(); s.activate(${id}); ac.runCommand({ command: "togglePageEngine", arg: null, windowId: s.tabs[${id}].windowId }); return true`);
-      await until("the WebKit engine", async () => ((await evalApp(`return ac.store.getState().tabs[${id}]?.engine ?? null`)) === "webkit" ? true : null), 15000);
+      await driver.activate(id).then(async () => commandMenu({ command: "togglePageEngine", windowId: await driver.windowFor(id) }));
+      await until("the WebKit engine", async () => ((await driver.read(workspace => { return workspace.tabs[id]?.engine ?? null })) === "webkit" ? true : null), 15000);
+      await sleep(3000);
+      await driver.command("navigate", id, `${base}/video?webkit-pip&ready`, { userInitiated: true });
       await until("the video in WebKit", async () => (await video()) ?? null, 10000);
-      await evalApp(`return ac.webviews.get(${id}).setMuted(true)`);
+      await driver.page(id, "setMuted", true);
       const started = await play();
       const before = await playing("the video playing").catch((e) => { throw new Error(`${e.message}; play ${JSON.stringify(started)}`); });
       const out = { locked, before, settledExits: [] };
@@ -6548,7 +6607,7 @@ try {
 
       out.entered = (await enter())?.mode ?? null;
       const quiet = activations().length - 1;
-      await evalApp(`return ac.webviews.get(${id}).exitPictureInPicture()`);
+      await driver.page(id, "exitPictureInPicture");
       out.left = await exited("inline again");
       out.exitActivated = backToTab(quiet).length > 0;
 
@@ -6583,29 +6642,29 @@ try {
       await show(first.id);
       await until("another tab shown", async () => ((await state()).active === first.id ? true : null), 5000);
       const fromReturn = activations().length - 1;
-      out.returnSeam = await evalApp(`return globalThis.expo.modules.SolaraTabPool.livePages().then((live) => globalThis.expo.modules.SolaraWebKit.devReturnFromPictureInPicture(live.find((p) => p.tabId === ${id})?.ready?.browserId ?? -1))`).catch((e) => String(e.message ?? e));
+      out.returnSeam = await pool().then(({ live }) => engine("webKit.devReturnFromPictureInPicture", live.find(p => p.tabId === id)?.ready?.browserId ?? -1)).catch((e) => String(e.message ?? e));
       out.returnActivated = (await until("the Back to Tab activation", async () => backToTab(fromReturn)[0] ?? null, 5000).catch(() => null)) !== null;
       out.returnShown = (await until("the video's tab shown", async () => ((await state()).active === tab.id ? true : null), 5000).catch(() => false)) === true;
       out.returnClosed = await exited("PiP closed once the tab is back");
 
-      const other = await evalApp(`return ac.store.getState().createWindow({ url: ${jsLiteral(`${base}/a?webkit-pip-move`)}, background: true })`);
+      const other = await driver.command("createWindow", { url: `${base}/a?webkit-pip-move`, background: true });
       try {
-        const otherTab = await until("the other window's tab", async () => evalApp(`return ac.store.getState().windows[${jsLiteral(other)}]?.tabIds[0] ?? null`), 10000);
-        await evalApp(`ac.store.getState().moveTabsToWindow([${id}], ${jsLiteral(other)}); return true`);
-        await until("the video in the other window", async () => ((await evalApp(`return ac.store.getState().tabs[${id}]?.windowId`)) === other ? true : null), 5000);
+        const otherTab = await until("the other window's tab", async () => driver.read(workspace => { return workspace.windows[other]?.tabIds[0] ?? null }), 10000);
+        await driver.command("moveTabsToWindow", [id], other);
+        await until("the video in the other window", async () => ((await driver.read(workspace => { return workspace.tabs[id]?.windowId })) === other ? true : null), 5000);
         await fresh();
         out.movedEntry = (await enter())?.mode ?? null;
-        await evalApp(`ac.store.getState().activate(${jsLiteral(otherTab)}); return true`);
+        await driver.activate(otherTab);
         await sleep(800);
         out.movedAway = (await video())?.mode ?? null;
-        await evalApp(`ac.store.getState().moveTabsToWindow([${id}], ${jsLiteral(mainWindow)}); return true`);
+        await driver.command("moveTabsToWindow", [id], mainWindow);
         out.movedBack = (await until("the video back in the first window", async () => {
-          const s = await evalApp(`const s = ac.store.getState(); return { windowId: s.tabs[${id}]?.windowId, active: Object.values(s.windows[${jsLiteral(mainWindow)}]?.activeTabIds ?? {}).includes(${id}) }`);
+          const s = await driver.read(workspace => { const s = workspace; return { windowId: s.tabs[id]?.windowId, active: Object.values(s.windows[mainWindow]?.activeTabIds ?? {}).includes(id) } });
           return s.windowId === mainWindow && s.active ? true : null;
         }, 5000).catch(() => false)) === true;
         out.movedClosed = await exited("PiP closed once the tab is moved into a seen window");
       } finally {
-        await evalApp(`ac.store.getState().closeWindow(${jsLiteral(other)}); return true`).catch(() => null);
+        await driver.closeWindow(other).catch(() => null);
       }
       if (locked) report.say("webkit-picture-in-picture: the screen is locked, so WebKit never finishes a PiP exit (PIP.framework restores, WebKit's did-exit never comes); each exit is checked as begun and the page is reloaded before the next entry");
 
@@ -6618,7 +6677,7 @@ try {
         throw new Error(JSON.stringify(out));
       return out;
     } finally {
-      await evalApp(`return ac.webviews.get(${id})?.exitPictureInPicture()`).catch(() => null);
+      await driver.page(id, "exitPictureInPicture").catch(() => null);
       await closeTab(tab.id).catch(() => null);
     }
   });
@@ -6632,9 +6691,9 @@ try {
         await until("live.playingAudio", async () => (await live(tab.id))?.playingAudio === true, 8000);
         await until("onNowPlaying with video", async () => lastEvent(tab.id, "nowPlaying", (p) => p.state?.hasVideo && p.state?.playbackState === "playing"), 5000);
         await sleep(300);
-        await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+        await driver.activate(first.id);
         const out = await until(`auto PiP (${kind})`, async () => lastEvent(tab.id, "pictureInPicture", (p) => p.kind === kind && p.active), 8000);
-        await evalApp(`ac.actions.switchToTab(${jsLiteral(tab.id)}); return true`);
+        await driver.activate(tab.id);
         const back = await until(`auto PiP ended (${kind})`, async () => {
           const e = await lastEvent(tab.id, "pictureInPicture");
           return e && e.payload.kind === kind && !e.payload.active ? e : null;
@@ -6644,7 +6703,7 @@ try {
         await closeTab(tab.id);
       }
     }
-    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+    await driver.activate(first.id);
     return results;
   });
 
@@ -6657,17 +6716,17 @@ try {
       const holderPage = await startVideo(holder.id, true);
       await until("the holder playing audio", async () => (await live(holder.id))?.playingAudio === true, 8000);
       await sleep(300);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await driver.activate(first.id);
       await until("the holder's auto PiP", async () => lastEvent(holder.id, "pictureInPicture", (p) => p.kind === "video" && p.active), 8000);
-      other = await evalApp(`return ac.store.getState().createProfile({ name: "Takeover" })`);
-      await evalApp(`ac.actions.switchProfile(${jsLiteral(mainWindow)}, ${jsLiteral(other)}); return true`);
+      other = await driver.command("createProfile", { name: "Takeover" });
+      await driver.command("switchProfile", mainWindow, other);
       await until("the second profile shown", async () => (await state()).profileId === other);
       rest = await openTab(`${base}/b?takeover-rest`, "Page B");
       taker = await openTab(`${secureBase}/video?auto&file&taker`, "Video");
       const takerPage = await startVideo(taker.id, true);
       await until("the taker playing audio", async () => (await live(taker.id))?.playingAudio === true, 8000);
       await sleep(300);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(rest.id)}); return true`);
+      await driver.activate(rest.id);
       const took = await until("the taker's auto PiP", async () => lastEvent(taker.id, "pictureInPicture", (p) => p.kind === "video" && p.active), 8000);
       const left = await until("the holder's PiP closed", async () => lastEvent(holder.id, "pictureInPicture", (p) => p.kind === "video" && !p.active), 5000);
       await sleep(500);
@@ -6675,19 +6734,19 @@ try {
       if (out.holderPaused !== true || out.takerPaused !== false) throw new Error(JSON.stringify(out));
       return out;
     } finally {
-      if (taker) await evalApp(`return ac.webviews.get(${jsLiteral(taker.id)}).exitPictureInPicture()`).catch(() => null);
-      await evalApp(`return ac.webviews.get(${jsLiteral(holder.id)}).exitPictureInPicture()`).catch(() => null);
+      if (taker) await driver.page(taker.id, "exitPictureInPicture").catch(() => null);
+      await driver.page(holder.id, "exitPictureInPicture").catch(() => null);
       for (const tab of [taker, rest]) if (tab) await closeTab(tab.id).catch(() => null);
-      if (other) await evalApp(`ac.actions.switchProfile(${jsLiteral(mainWindow)}, ${jsLiteral(home)}); return true`).catch(() => null);
+      if (other) await driver.command("switchProfile", mainWindow, home).catch(() => null);
       await until("the first profile back", async () => (await state()).profileId === home).catch(() => null);
       await closeTab(holder.id).catch(() => null);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
+      await driver.activate(first.id).catch(() => null);
     }
   });
 
   await check("pip-api", async () => {
     const paused = async (t) => (await cdp(t, "Runtime.evaluate", { expression: "document.getElementById('v').paused", returnByValue: true })).result?.value;
-    const holder = () => cef(`devPictureInPictureHolder()`);
+    const holder = () => driver.engine("devPictureInPictureHolder");
     let two = null;
     const one = await openTab(`${secureBase}/video?file&api-one`, "Video");
     try {
@@ -6696,43 +6755,43 @@ try {
       two = await openTab(`${secureBase}/video?file&api-two`, "Video");
       const twoPage = await startVideo(two.id, true);
       await until("the second video playing audio", async () => (await live(two.id))?.playingAudio === true, 8000);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await driver.activate(first.id);
       await until("Page A shown", async () => (await state()).active === first.id);
       await sleep(300);
       const out = { before: await holder() };
       for (const tab of [one, two]) {
-        if (await lastEvent(tab.id, "pictureInPicture", (p) => p.active)) await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).exitPictureInPicture()`);
+        if (await lastEvent(tab.id, "pictureInPicture", (p) => p.active)) await driver.page(tab.id, "exitPictureInPicture");
       }
       await until("no PiP open", async () => ((await holder()) === "" ? true : null), 5000);
       for (const t of [onePage, twoPage])
         await cdp(t, "Runtime.evaluate", { expression: "document.getElementById('v').play().then(() => true, () => false)", awaitPromise: true, userGesture: true, returnByValue: true });
-      out.enteredOne = await cef(`devPictureInPictureEnter(${jsLiteral(one.id)})`);
+      out.enteredOne = await driver.engine("devPictureInPictureEnter", one.id);
       out.holderOne = await until("the first tab holding the PiP", async () => ((await holder()) === one.id ? one.id : null), 5000).catch(() => holder());
       out.stayedOnA = (await state()).active === first.id;
       out.onePlaying = (await paused(onePage)) === false;
-      out.enteredTwo = await cef(`devPictureInPictureEnter(${jsLiteral(two.id)})`);
+      out.enteredTwo = await driver.engine("devPictureInPictureEnter", two.id);
       out.holderTwo = await until("the second tab holding the PiP", async () => ((await holder()) === two.id ? two.id : null), 5000).catch(() => holder());
       await sleep(500);
       out.onePausedAfterTakeover = (await paused(onePage)) === true;
       out.twoPlaying = (await paused(twoPage)) === false;
-      await cef(`devPictureInPictureMinimize()`);
+      await driver.engine("devPictureInPictureMinimize");
       out.holderAfterMinimize = await until("the PiP minimized", async () => ((await holder()) === "" ? "" : null), 5000).catch(() => holder());
       out.twoPlayingAfterMinimize = (await paused(twoPage)) === false;
       if (out.enteredOne !== true || out.holderOne !== one.id || !out.stayedOnA || !out.onePlaying || out.enteredTwo !== true || out.holderTwo !== two.id ||
           !out.onePausedAfterTakeover || !out.twoPlaying || out.holderAfterMinimize !== "" || !out.twoPlayingAfterMinimize) throw new Error(JSON.stringify(out));
       return out;
     } finally {
-      for (const tab of [one, two]) if (tab) await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).exitPictureInPicture()`).catch(() => null);
+      for (const tab of [one, two]) if (tab) await driver.page(tab.id, "exitPictureInPicture").catch(() => null);
       for (const tab of [one, two]) if (tab) await closeTab(tab.id).catch(() => null);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
+      await driver.activate(first.id).catch(() => null);
     }
   });
 
   await check("pip-call", async () => {
     const docPip = (id, active) => lastEvent(id, "pictureInPicture", (p) => p.kind === "document" && p.active === active);
-    const holder = () => cef(`devPictureInPictureHolder()`);
+    const holder = () => driver.engine("devPictureInPictureHolder");
     const toA = async () => {
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await driver.activate(first.id);
       await until("Page A shown", async () => (await state()).active === first.id);
     };
     const opened = [];
@@ -6756,7 +6815,7 @@ try {
       await toA();
       out.leave = await until("the call's document PiP", async () => docPip(both.tab.id, true), 8000).then(() => true, () => false);
       out.inPip = await both.call();
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(both.tab.id)}); return true`);
+      await driver.activate(both.tab.id);
       out.back = await until("the call's PiP closed", async () => docPip(both.tab.id, false), 8000).then(() => true, () => false);
       await sleep(500);
       out.home = await both.call();
@@ -6765,16 +6824,16 @@ try {
       opened.push(video);
       const videoPage = await startVideo(video.id, true);
       await until("the video playing audio", async () => (await live(video.id))?.playingAudio === true, 8000);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(both.tab.id)}); return true`);
+      await driver.activate(both.tab.id);
       await until("the call shown", async () => (await state()).active === both.tab.id);
-      out.videoEntered = await cef(`devPictureInPictureEnter(${jsLiteral(video.id)})`);
+      out.videoEntered = await driver.engine("devPictureInPictureEnter", video.id);
       await sleep(500);
       await toA();
       out.callTookOver = await until("the call taking the PiP over", async () => ((await holder()) === both.tab.id ? true : null), 8000).then(() => true, () => false);
       out.videoPausedByTakeover = (await cdp(videoPage, "Runtime.evaluate", { expression: "document.getElementById('v').paused", returnByValue: true })).result.value === true;
 
       await cdp(videoPage, "Runtime.evaluate", { expression: "document.getElementById('v').play().then(() => true, () => false)", awaitPromise: true, userGesture: true, returnByValue: true });
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(video.id)}); return true`);
+      await driver.activate(video.id);
       await until("the video shown", async () => (await state()).active === video.id);
       await sleep(500);
       await toA();
@@ -6782,42 +6841,42 @@ try {
       out.callKeptPip = (await holder()) === both.tab.id;
       out.callStillLive = (await both.call()).tracks;
 
-      await evalApp(`return ac.webviews.get(${jsLiteral(both.tab.id)}).exitPictureInPicture()`).catch(() => null);
+      await driver.page(both.tab.id, "exitPictureInPicture").catch(() => null);
       await until("no PiP", async () => ((await holder()) === "" ? true : null), 5000).catch(() => null);
       const mic = await join("mic", { audio: true });
       await sleep(500);
       await toA();
       out.micOnly = await until("the mic-only call's PiP", async () => docPip(mic.tab.id, true), 8000).then(() => true, () => false);
-      await evalApp(`return ac.webviews.get(${jsLiteral(mic.tab.id)}).exitPictureInPicture()`).catch(() => null);
+      await driver.page(mic.tab.id, "exitPictureInPicture").catch(() => null);
 
-      await cef(`setAutoPictureInPicture(false)`);
+      await driver.engine("setAutoPictureInPicture", false);
       try {
-        await evalApp(`ac.actions.switchToTab(${jsLiteral(both.tab.id)}); return true`);
+        await driver.activate(both.tab.id);
         await until("the call shown", async () => (await state()).active === both.tab.id);
         const before = (await eventsOf(both.tab.id)).filter((x) => x.name === "pictureInPicture" && x.payload?.active).length;
         await toA();
         await sleep(2500);
         out.settingOffOpened = (await eventsOf(both.tab.id)).filter((x) => x.name === "pictureInPicture" && x.payload?.active).length > before;
       } finally {
-        await cef(`setAutoPictureInPicture(true)`);
+        await driver.engine("setAutoPictureInPicture", true);
       }
 
       const home = (await state()).profileId;
-      const other = await evalApp(`return ac.store.getState().createProfile({ name: "Call elsewhere" })`);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(both.tab.id)}); return true`);
+      const other = await driver.command("createProfile", { name: "Call elsewhere" });
+      await driver.activate(both.tab.id);
       await until("the call shown", async () => (await state()).active === both.tab.id);
       await sleep(500);
       const before = (await eventsOf(both.tab.id)).filter((x) => x.name === "pictureInPicture" && x.payload?.active).length;
-      await evalApp(`ac.actions.switchProfile(${jsLiteral(mainWindow)}, ${jsLiteral(other)}); return true`);
+      await driver.command("switchProfile", mainWindow, other);
       await until("the other profile shown", async () => (await state()).profileId === other);
       await sleep(3000);
       out.profileSwitchOpened = (await eventsOf(both.tab.id)).filter((x) => x.name === "pictureInPicture" && x.payload?.active).length > before;
-      await evalApp(`ac.actions.switchProfile(${jsLiteral(mainWindow)}, ${jsLiteral(home)}); return true`);
+      await driver.command("switchProfile", mainWindow, home);
       await until("the first profile back", async () => (await state()).profileId === home).catch(() => null);
 
-      const privateWindow = await evalApp(`return ac.actions.openWindow({ incognito: true, url: ${jsLiteral(`${secureBase}/call?private`)} })`);
+      const privateWindow = await driver.openWindow({ incognito: true, url: `${secureBase}/call?private` });
       try {
-        const privateTabs = () => evalApp(`const s = ac.store.getState(); const w = s.windows[${jsLiteral(privateWindow)}]; return (w?.tabIds ?? []).map((id) => ({ id, url: s.tabs[id]?.url, title: s.tabs[id]?.title, loading: s.live[id]?.isLoading }))`);
+        const privateTabs = () => driver.read(workspace => { const s = workspace; const w = s.windows[privateWindow]; return (w?.tabIds ?? []).map((id) => ({ id, url: s.tabs[id]?.url, title: s.tabs[id]?.title, loading: s.live[id]?.isLoading })) });
         const callTab = await until("the private call loaded", async () => (await privateTabs()).find((x) => x.url?.includes("/call?private") && x.title === "Call" && !x.loading), 15000);
         const page = await pageFor(callTab.id, "/call?private");
         const js = async (e) => (await cdp(page, "Runtime.evaluate", { expression: e, awaitPromise: true, userGesture: true, returnByValue: true })).result.value;
@@ -6827,16 +6886,16 @@ try {
           if (request) await promptAnswer(callTab.id, "permission", request.id, "accept");
           return JSON.parse(await js("callState()")).joined ? true : null;
         }, 10000);
-        const elsewhere = await evalApp(`return ac.store.getState().newTab(${jsLiteral(privateWindow)}, { url: ${jsLiteral(`${secureBase}/b?private-away`)} })`);
+        const elsewhere = await driver.command("newTab", privateWindow, { url: `${secureBase}/b?private-away` });
         await until("the private window's other tab loaded", async () => (await privateTabs()).find((x) => x.id === elsewhere && !x.loading), 15000);
-        await evalApp(`ac.actions.switchToTab(${jsLiteral(callTab.id)}); return true`);
+        await driver.activate(callTab.id);
         await sleep(500);
-        await evalApp(`ac.actions.switchToTab(${jsLiteral(elsewhere)}); return true`);
+        await driver.activate(elsewhere);
         out.privateLeave = await until("the private call's document PiP", async () => docPip(callTab.id, true), 8000).then(() => true, () => false);
         out.privateInPip = await js("callState()").then((x) => JSON.parse(x).inPip, () => null);
-        await evalApp(`return ac.webviews.get(${jsLiteral(callTab.id)}).exitPictureInPicture()`).catch(() => null);
+        await driver.page(callTab.id, "exitPictureInPicture").catch(() => null);
       } finally {
-        await evalApp(`ac.store.getState().closeWindow(${jsLiteral(privateWindow)}); return true`).catch(() => null);
+        await driver.closeWindow(privateWindow).catch(() => null);
       }
 
       const failed = !out.leave || !out.inPip.inPip || !out.inPip.tracks.every((x) => x.endsWith(":live")) || !out.back || !out.home.home ||
@@ -6845,9 +6904,9 @@ try {
       if (failed) throw new Error(JSON.stringify(out));
       return out;
     } finally {
-      for (const tab of opened) await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).exitPictureInPicture()`).catch(() => null);
+      for (const tab of opened) await driver.page(tab.id, "exitPictureInPicture").catch(() => null);
       for (const tab of opened) await closeTab(tab.id).catch(() => null);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
+      await driver.activate(first.id).catch(() => null);
     }
   });
 
@@ -6902,18 +6961,18 @@ try {
       const seen = { flags: { level: pip.level, fullScreenAuxiliary: pip.fullScreenAuxiliary, allSpaces: pip.allSpaces, activationIndependent: pip.activationIndependent }, before: onScreen().includes(pip.window) };
       const filling = () => jxa(`const main = ObjC.deepUnwrap(ObjC.castRefToObject($.CGDisplayBounds($.CGMainDisplayID()))); JSON.stringify(ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, 0)))
         .filter((w) => w.kCGWindowOwnerPID === ${pid} && w.kCGWindowLayer === 0 && w.kCGWindowBounds.Width >= main.size.width && w.kCGWindowBounds.Height >= main.size.height).length > 0)`);
-      const opened = await evalApp(`return ac.actions.openWindow({ url: ${jsLiteral(`${base}/a?own-fullscreen`)} })`);
+      const opened = await driver.openWindow({ url: `${base}/a?own-fullscreen` });
       const id = typeof opened === "string" ? opened : opened?.windowId ?? opened?.id;
       try {
-        await until("the second Solara window", async () => ((await evalApp(`return Object.keys(ac.store.getState().windows)`)).includes(id) ? true : null), 10000);
+        await until("the second Solara window", async () => ((await driver.read(workspace => { return Object.keys(workspace.windows) })).includes(id) ? true : null), 10000);
         await sleep(1500);
         jxa(`ObjC.import("AppKit"); $.NSRunningApplication.runningApplicationWithProcessIdentifier(${pid}).activateWithOptions(0); JSON.stringify(true)`);
-        await evalApp(`globalThis.expo.modules.SolaraShell.restoreFullScreen([${jsLiteral(id)}], ${jsLiteral(id)}); return true`);
+        await drive("fixtureFullscreen", { windowId: id });
         seen.filled = await until("Solara's window in a real full-screen Space", async () => (filling() ? true : null), 20000).catch(() => false);
         await sleep(2500);
         seen.inOwnFullScreen = onScreen().includes(pip.window);
       } finally {
-        await evalApp(`ac.store.getState().closeWindow(${jsLiteral(id)}); return true`).catch(() => null);
+        await driver.closeWindow(id).catch(() => null);
       }
       seen.left = await until("the full-screen window gone", async () => (!filling() ? true : null), 20000).catch(() => false);
       await sleep(2500);
@@ -6928,18 +6987,18 @@ try {
     const tab = await openTab(`${base}/video?fullscreen-space`, "Video");
     const out = {};
     try {
-      await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).setMuted(true)`);
+      await driver.page(tab.id, "setMuted", true);
       const t = await startVideo(tab.id, false);
       const entered = await cdp(t, "Runtime.evaluate", { expression: "document.getElementById('v').requestPictureInPicture().then(() => 'ok', (e) => e.name)", awaitPromise: true, userGesture: true, returnByValue: true });
       if (entered.result?.value !== "ok") throw new Error(`requestPictureInPicture: ${JSON.stringify(entered.result)}`);
       const video = await until("the styled PiP window", async () => (await pipWindows())?.find((w) => w.video && w.styled && w.visible) ?? null, 10000)
-        .catch(async (e) => { throw new Error(`${e.message}: ${JSON.stringify(await cef(`devPictureInPicture()`).catch((x) => String(x)))}`); });
+        .catch(async (e) => { throw new Error(`${e.message}: ${JSON.stringify(await driver.engine("devPictureInPicture").catch((x) => String(x)))}`); });
       if (visible) out.videoOwn = await throughOwnFullScreen(video);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await driver.activate(first.id);
       await until("Page A shown", async () => (await state()).active === first.id);
       out.video = await throughOtherFullScreen(video);
       if (!out.video) return skip("the fixture app never entered a full-screen Space in this session");
-      await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).exitPictureInPicture()`);
+      await driver.page(tab.id, "exitPictureInPicture");
       await until("video PiP closed", async () => lastEvent(tab.id, "pictureInPicture", (p) => p.kind === "video" && !p.active), 5000);
       await shownAndMounted(tab.id);
       const request = await cdp(t, "Runtime.evaluate", {
@@ -6947,7 +7006,7 @@ try {
         awaitPromise: true, userGesture: true, returnByValue: true,
       });
       if (request.result?.value !== "ok") throw new Error(`documentPictureInPicture.requestWindow: ${JSON.stringify(request.result)}`);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await driver.activate(first.id);
       await until("Page A shown", async () => (await state()).active === first.id);
       const doc = await until("the document PiP window", async () => (await pipWindows())?.find((w) => w.document && w.visible && w.fullScreenAuxiliary !== undefined) ?? null, 5000);
       await sleep(500);
@@ -6957,7 +7016,7 @@ try {
       if ((visible && (!ownOk(out.videoOwn) || !ownOk(out.documentOwn))) || !ok(out.video) || !ok(out.document)) throw new Error(JSON.stringify(out));
       return out;
     } finally {
-      await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).exitPictureInPicture()`).catch(() => null);
+      await driver.page(tab.id, "exitPictureInPicture").catch(() => null);
       await closeTab(tab.id).catch(() => null);
     }
   });
@@ -6968,22 +7027,22 @@ try {
     rmSync(selftest, { force: true });
     rmSync(button, { force: true });
     try {
-      await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).setMuted(true)`);
+      await driver.page(tab.id, "setMuted", true);
       const t = await startVideo(tab.id, false);
       const open = async () => {
         await pipByHand(tab.id);
         await until("the styled PiP window", async () => (await pipWindows())?.find((w) => w.video && w.styled && w.visible) ?? null, 5000);
       };
       await open();
-      if ((await cef(`devPictureInPictureAction("selftest")`)) !== "started") throw new Error("no self-test");
+      if ((await driver.engine("devPictureInPictureAction", "selftest")) !== "started") throw new Error("no self-test");
       const result = await until("the PiP self-test", async () => (existsSync(selftest) ? JSON.parse(readFileSync(selftest, "utf8")) : null), 20000);
       const failed = result.steps.filter((x) => !x.pass);
       if (failed.length) throw new Error(`self-test steps failed: ${JSON.stringify(failed)}`);
       const activate = await lastEvent(tab.id, "activateRequest", (p) => p.reason === "pictureInPicture");
       if (!activate) throw new Error("Back to Tab sent no onActivateRequest");
       await until("PiP closed by Back to Tab", async () => lastEvent(tab.id, "pictureInPicture", (p) => !p.active), 5000);
-      const n = await cef(`devWindowNumber(${jsLiteral(await browserOf(first.id))})`);
-      const appActive = (on) => cef(`devWindow(${jsLiteral(n)}, ${jsLiteral(`fakeAppActive:${on ? 1 : 0}`)})`);
+      const n = await driver.engine("devWindowNumber", await browserOf(first.id));
+      const appActive = (on) => driver.engine("devWindow", n, `fakeAppActive:${on ? 1 : 0}`);
       const logLines = () => (existsSync(join(data, "activation.log")) ? readFileSync(join(data, "activation.log"), "utf8").split("\n") : []);
       const clickButton = async (name) => {
         await sleep(500);
@@ -6992,7 +7051,7 @@ try {
         if ((await appActive(false)) !== "0") throw new Error("no app-active seam");
         const from = logLines().length;
         try {
-          if ((await cef(`devPictureInPictureAction(${jsLiteral(name)})`)) !== "started") throw new Error("no button self-test");
+          if ((await driver.engine("devPictureInPictureAction", name)) !== "started") throw new Error("no button self-test");
           const clicked = await until(`the ${name} click`, async () => (existsSync(button) ? JSON.parse(readFileSync(button, "utf8")) : null), 10000);
           await sleep(300);
           const raised = logLines().slice(from).filter((l) => /^\S+ \S+ \S+ (makeKey|orderFront)/.test(l) && !l.includes("NativeWidgetMacFramelessNSWindow"));
@@ -7031,7 +7090,7 @@ try {
       };
     } finally {
       await closeTab(tab.id);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await driver.activate(first.id);
     }
   });
 
@@ -7043,13 +7102,13 @@ try {
       const at = async () => (await cdp(t, "Runtime.evaluate", { expression: "document.getElementById('v').currentTime", returnByValue: true })).result.value;
       await cdp(t, "Runtime.evaluate", { expression: "new Promise((done) => { const v = document.getElementById('v'); v.pause(); v.addEventListener('seeked', () => done(v.currentTime), { once: true }); v.currentTime = 12; })", awaitPromise: true, returnByValue: true });
       await sleep(500);
-      const entered = await cef(`devPictureInPictureEnter(${jsLiteral(tab.id)})`);
+      const entered = await driver.engine("devPictureInPictureEnter", tab.id);
       if (entered !== true) throw new Error(`a paused video didn't enter PiP: ${entered}`);
       await until("the styled PiP window", async () => (await pipWindows())?.find((w) => w.video && w.styled && w.visible) ?? null, 5000);
       await sleep(500);
       const press = async (name) => {
         rmSync(button, { force: true });
-        if ((await cef(`devPictureInPictureAction(${jsLiteral(name)})`)) !== "started") throw new Error("no button self-test");
+        if ((await driver.engine("devPictureInPictureAction", name)) !== "started") throw new Error("no button self-test");
         const clicked = await until(`the ${name} press`, async () => (existsSync(button) ? JSON.parse(readFileSync(button, "utf8")) : null), 10000);
         await sleep(300);
         return { ...clicked, time: await at() };
@@ -7064,28 +7123,28 @@ try {
         throw new Error(JSON.stringify(out));
       return out;
     } finally {
-      await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).exitPictureInPicture()`).catch(() => null);
+      await driver.page(tab.id, "exitPictureInPicture").catch(() => null);
       await closeTab(tab.id).catch(() => null);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`).catch(() => null);
+      await driver.activate(first.id).catch(() => null);
     }
   });
 
   await check("page-focus", async () => {
     const other = await openTab(`${base}/b?focus`, "Page B", true);
     try {
-      const split = await evalApp(`return ac.store.getState().createSplit([${jsLiteral(first.id)}, ${jsLiteral(other.id)}])`);
+      const split = await driver.split([first.id, other.id]);
       if (!split) throw new Error("no split");
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
-      await until("A active, both shown", async () => (await state()).active === first.id && (await evalApp(`return !!ac.webviews.get(${jsLiteral(other.id)})`)), 8000);
+      await driver.activate(first.id);
+      await until("A active, both shown", async () => (await state()).active === first.id && (await driver.mounted(other.id)), 8000);
       await sleep(500);
       const before = (await eventsOf(other.id)).filter((x) => x.name === "focus").length;
-      await evalApp(`return ac.webviews.get(${jsLiteral(other.id)}).focus()`);
+      await driver.page(other.id, "focus");
       await sleep(600);
       const fromApp = (await eventsOf(other.id)).filter((x) => x.name === "focus").length - before;
-      await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).focus()`);
+      await driver.page(first.id, "focus");
       await sleep(600);
       if ((await state()).active !== first.id) throw new Error("the app's focus() switched tabs");
-      const took = await cef(`devFocusPage(${jsLiteral(await browserOf(other.id))})`);
+      const took = await driver.engine("devFocusPage", await browserOf(other.id));
       const focus = await until("onPageFocus", async () => {
         const all = (await eventsOf(other.id)).filter((x) => x.name === "focus");
         return all.length > before + fromApp ? all.at(-1) : null;
@@ -7097,7 +7156,7 @@ try {
       return { took, focus: focus.name, active: "clicked pane" };
     } finally {
       await closeTab(other.id);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await driver.activate(first.id);
     }
   });
 
@@ -7105,8 +7164,8 @@ try {
     const tab = await freshTab(`${base}/drag`);
     try {
       const target = await until("the page", () => pageTarget("/drag"));
-      const n = await cef(`devWindowNumber(${jsLiteral(await browserOf(tab))})`);
-      const act = (action) => cef(`devWindow(${jsLiteral(n)}, ${jsLiteral(action)})`);
+      const n = await driver.engine("devWindowNumber", await browserOf(tab));
+      const act = (action) => driver.engine("devWindow", n, action);
       const events = async () => (await cdp(target, "Runtime.evaluate", { expression: "window.__events", returnByValue: true })).result.value ?? [];
       const press = async ([x, y]) => {
         await act(`mouse:down:${x},${y}`);
@@ -7114,6 +7173,8 @@ try {
         await act(`mouse:up:${x},${y}`);
       };
       await act("fakeActiveClicks");
+      await driver.focus(await driver.windowFor(tab));
+      await driver.page(tab, "focus");
       let spot = null;
       for (const [x, y] of [[700, 420], [600, 500], [900, 300]])
         if (!spot && String(await act(`hit:${x},${y}`)).startsWith("RenderWidgetHostViewCocoa")) spot = [x, y];
@@ -7122,11 +7183,7 @@ try {
       const down = await until("the calibration press", async () => (await events()).find((e) => e[0] === "mousedown"), 4000);
       const at = (x, y) => [Math.round(x + spot[0] - down[2]), Math.round(y + spot[1] - down[3])];
       const [x, y] = at(130, 70);
-      await act(`mouse:down:${x},${y}`);
-      for (let i = 1; i <= 12; i++) {
-        await act(`mouse:dragged:${x + i * 20},${y + i * 10}`);
-        await sleep(30);
-      }
+      await drive("startPageDrag", { windowId: await driver.windowFor(tab), x, y });
       await until("dragstart", async () => (await events()).some((e) => e[0] === "dragstart"), 5000);
       await sleep(300);
       await act(`mouse:dragged:${x + 250},${y + 125}`);
@@ -7147,14 +7204,14 @@ try {
     const a = await openTab(`${base}/drag?pane=a`, "Drag");
     const b = await openTab(`${base}/drag?pane=b`, "Drag");
     try {
-      if (!(await evalApp(`return ac.store.getState().createSplit([${jsLiteral(a.id)}, ${jsLiteral(b.id)}])`))) throw new Error("no split");
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(a.id)}); return true`);
-      await until("the split shown with a active", async () => (await state()).active === a.id && (await evalApp(`return !!ac.webviews.get(${jsLiteral(b.id)})`)), 8000);
+      if (!(await driver.split([a.id, b.id]))) throw new Error("no split");
+      await driver.activate(a.id);
+      await until("the split shown with a active", async () => (await state()).active === a.id && (await driver.mounted(b.id)), 8000);
       const pageB = await until("b's page", () => pageTarget("/drag?pane=b"));
       const pageA = await until("a's page", () => pageTarget("/drag?pane=a"));
       const downs = async (t) => ((await cdp(t, "Runtime.evaluate", { expression: "window.__events", returnByValue: true })).result.value ?? []).filter((e) => e[0] === "mousedown").length;
-      const n = await cef(`devWindowNumber(${jsLiteral(await browserOf(a.id))})`);
-      const act = (action) => cef(`devWindow(${jsLiteral(n)}, ${jsLiteral(action)})`);
+      const n = await driver.engine("devWindowNumber", await browserOf(a.id));
+      const act = (action) => driver.engine("devWindow", n, action);
       await act("fakeActiveClicks");
       for (let x = 1300; x >= 200; x -= 100) {
         if (!String(await act(`hit:${x},420`)).startsWith("RenderWidgetHostViewCocoa")) continue;
@@ -7171,15 +7228,15 @@ try {
     } finally {
       await closeTab(b.id);
       await closeTab(a.id);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await driver.activate(first.id);
     }
   });
 
   // MARK: Page full screen
-  const fsFlag = (tabId) => evalApp(`return !!ac.pageState.getState().pages[${jsLiteral(tabId)}]?.fullscreen`);
+  const fsFlag = (tabId) => nativePage(tabId).then(value => !!value.fullscreen);
   const fsWindow = async (tabId, action = "fullScreen") => {
-    const n = await cef(`devWindowNumber(${jsLiteral(await browserOf(tabId))})`);
-    const out = await cef(`devWindow(${jsLiteral(n)}, ${jsLiteral(action)})`);
+    const n = await driver.engine("devWindowNumber", await browserOf(tabId));
+    const out = await driver.engine("devWindow", n, action);
     try {
       return JSON.parse(out);
     } catch {
@@ -7209,11 +7266,11 @@ try {
       await fsEnter(tab.id, t);
       const during = await fsWindow(tab.id);
       const bBefore = await fsEvents(first.id);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await driver.activate(first.id);
       await until("B shown", async () => (await state()).active === first.id);
       await until("A's flag cleared on the switch", async () => !(await fsFlag(tab.id)), 5000)
         .catch(async (e) => { throw new Error(`${e.message}; A's events ${JSON.stringify(await fsEvents(tab.id))}, B's ${JSON.stringify((await fsEvents(first.id)).slice(bBefore.length))}`); });
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(tab.id)}); return true`);
+      await driver.activate(tab.id);
       await until("A shown again", async () => (await state()).active === tab.id);
       await sleep(600);
       const back = { flag: await fsFlag(tab.id), element: await fsElement(t), window: await fsWindow(tab.id) };
@@ -7224,7 +7281,7 @@ try {
       return { during, aEvents: await fsEvents(tab.id), bEvents: bGot.length, back };
     } finally {
       await closeTab(tab.id);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await driver.activate(first.id);
     }
   });
 
@@ -7272,17 +7329,17 @@ try {
       out.midTransition = { during: mid.pageFullScreen, after: await settled("the window out after the transition", (w) => !w.fullScreen && !w.pageFullScreen?.entered) };
       if (!mid.pageFullScreen?.transitioning) throw new Error(`the transition had ended before the page left: ${JSON.stringify(mid)}`);
       await fsEnter(tab.id, t);
-      const n = await cef(`devWindowNumber(${jsLiteral(await browserOf(tab.id))})`);
+      const n = await driver.engine("devWindowNumber", await browserOf(tab.id));
       const closing = await until("the window's transition started", async () => {
-        const w = JSON.parse(await cef(`devWindow(${jsLiteral(n)}, "fullScreen")`)).pageFullScreen;
+        const w = JSON.parse(await driver.engine("devWindow", n, "fullScreen")).pageFullScreen;
         return w?.transitioning ? w : null;
-      }, 2000).catch(async () => JSON.parse(await cef(`devWindow(${jsLiteral(n)}, "fullScreen")`)).pageFullScreen);
+      }, 2000).catch(async () => JSON.parse(await driver.engine("devWindow", n, "fullScreen")).pageFullScreen);
       if (!closing?.transitioning) throw new Error(`the transition had ended before the close: ${JSON.stringify(closing)}`);
       await closeTab(tab.id);
       out.closedMidTransition = await until("the window out after its tab closed mid-transition", async () => {
-        const w = JSON.parse(await cef(`devWindow(${jsLiteral(n)}, "fullScreen")`));
+        const w = JSON.parse(await driver.engine("devWindow", n, "fullScreen"));
         return !w.fullScreen && !w.pageFullScreen?.transitioning && w.pageFullScreen?.page == null ? w : null;
-      }, 6000).catch(async (e) => { throw new Error(`${e.message}; closing the tab mid-transition left ${await cef(`devWindow(${jsLiteral(n)}, "fullScreen")`)}`); });
+      }, 6000).catch(async (e) => { throw new Error(`${e.message}; closing the tab mid-transition left ${await driver.engine("devWindow", n, "fullScreen")}`); });
       const slow = await openTab(`${base}/b?fs-slow`, "Page B");
       try {
         const st = await pageFor(slow.id, "/b?fs-slow");
@@ -7326,9 +7383,9 @@ try {
       out.actedToggles = log;
       return out;
     } finally {
-      await cef(`devWindow(${jsLiteral(await cef(`devWindowNumber(${jsLiteral(await browserOf(first.id))})`))}, "fakeFullScreenMs:0")`).catch(() => null);
+      await driver.engine("devWindow", await driver.engine("devWindowNumber", await browserOf(first.id)), "fakeFullScreenMs:0").catch(() => null);
       await closeTab(tab.id).catch(() => null);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await driver.activate(first.id);
     }
   });
 
@@ -7345,8 +7402,8 @@ try {
       const escapes = async () => (await cdp(t, "Runtime.evaluate", { expression: "window.escapes ?? 0", returnByValue: true })).result.value;
       const press = async () => {
         const s = await state();
-        await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).focus()`);
-        return evalApp(`return ac.shell.devKeyEquivalent(${jsLiteral(s.windowId)}, { key: "\u001b", keyCode: 53, modifiers: [], focus: "page" })`);
+        await driver.page(tab.id, "focus");
+        return drive("keyPress", { windowId: s.windowId, press: { asKey: true, key: "\u001b", keyCode: 53, modifiers: [], focus: "page" } });
       };
       await cdp(t, "Runtime.evaluate", { expression: "window.escapes = 0; addEventListener('keydown', (e) => { if (e.key === 'Escape') window.escapes++; }, true); true", returnByValue: true });
       await fsWindow(tab.id, "fakeFullScreen:1");
@@ -7367,13 +7424,13 @@ try {
     } finally {
       await fsWindow(tab.id, "fakeFullScreen:0").catch(() => null);
       await closeTab(tab.id).catch(() => null);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await driver.activate(first.id);
     }
   });
 
   await check("fullscreen-transition-picture", async () => {
     const tab = await openTab(`${base}/fs-layout`, "FS layout");
-    const act = async (action) => cef(`devWindow(${jsLiteral(await cef(`devWindowNumber(${jsLiteral(await browserOf(tab.id))})`))}, ${jsLiteral(action)})`);
+    const act = async (action) => driver.engine("devWindow", await driver.engine("devWindowNumber", await browserOf(tab.id)), action);
     try {
       const t = await pageFor(tab.id, "/fs-layout");
       const key = async () => {
@@ -7436,9 +7493,9 @@ try {
       const other = await openTab(`${base}/fs-layout?pane`, "FS layout");
       let split;
       try {
-        if (!(await evalApp(`return ac.store.getState().createSplit([${jsLiteral(tab.id)}, ${jsLiteral(other.id)}])`))) throw new Error("no split");
-        await evalApp(`ac.actions.switchToTab(${jsLiteral(tab.id)}); return true`);
-        await until("the split shown", async () => (await state()).active === tab.id && (await evalApp(`return !!ac.webviews.get(${jsLiteral(other.id)})`)), 8000);
+        if (!(await driver.split([tab.id, other.id]))) throw new Error("no split");
+        await driver.activate(tab.id);
+        await until("the split shown", async () => (await state()).active === tab.id && (await driver.mounted(other.id)), 8000);
         await sleep(500);
         await key();
         await settled("the pane's window in full screen", true);
@@ -7456,7 +7513,7 @@ try {
       await act("pageCover:1").catch(() => null);
       await act("fakeFullScreenMs:0").catch(() => null);
       await closeTab(tab.id).catch(() => null);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await driver.activate(first.id);
     }
   });
 
@@ -7470,30 +7527,30 @@ try {
       await fsEnter(tab.id, t);
       const lock = (await cdp(t, "Runtime.evaluate", { expression: "Promise.resolve(document.body.requestPointerLock()).then(() => !!document.pointerLockElement, (e) => e.name)", awaitPromise: true, userGesture: true, returnByValue: true })).result.value;
       const keys = (await cdp(t, "Runtime.evaluate", { expression: "navigator.keyboard.lock().then(() => 'locked', (e) => e.name)", awaitPromise: true, userGesture: true, returnByValue: true })).result.value;
-      const ntp = await evalApp(`return ac.store.getState().newTab(${jsLiteral(s.windowId)})`);
+      const ntp = await driver.command("newTab", s.windowId);
       await until("the New Tab page shown", async () => (await state()).active === ntp);
       await fsLeft(tab.id, t, "the New Tab page ended the page's full screen");
       out.newTab = { pointerLock: lock, keyboardLock: keys, pointerLockAfter: (await cdp(t, "Runtime.evaluate", { expression: "!!document.pointerLockElement", returnByValue: true })).result.value, window: await fsWindow(tab.id) };
       if (out.newTab.pointerLockAfter) throw new Error(`pointer lock kept: ${JSON.stringify(out.newTab)}`);
       await closeTab(ntp);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(tab.id)}); return true`);
+      await driver.activate(tab.id);
       await until("the page shown again", async () => (await state()).active === tab.id);
       await sleep(500);
       if ((await fsFlag(tab.id)) || (await fsElement(t))) throw new Error("the page came back in full screen");
       await fsEnter(tab.id, t);
-      profileB = await evalApp(`return ac.store.getState().createProfile({ name: "Full screen" })`);
-      await evalApp(`ac.actions.switchProfile(${jsLiteral(s.windowId)}, ${jsLiteral(profileB)}); return true`);
+      profileB = await driver.command("createProfile", { name: "Full screen" });
+      await driver.command("switchProfile", s.windowId, profileB);
       await until("the other Space shown", async () => (await state()).profileId === profileB);
       await fsLeft(tab.id, t, "the Space switch ended the page's full screen");
-      await evalApp(`ac.actions.switchProfile(${jsLiteral(s.windowId)}, ${jsLiteral(s.profileId)}); return true`);
+      await driver.command("switchProfile", s.windowId, s.profileId);
       await until("the first Space back", async () => (await state()).profileId === s.profileId && (await state()).active === tab.id);
       await sleep(500);
       out.space = { flag: await fsFlag(tab.id), element: await fsElement(t), window: await fsWindow(tab.id) };
       if (out.space.flag || out.space.element || out.space.window.fullScreen) throw new Error(`back from the Space in full screen: ${JSON.stringify(out.space)}`);
-      const split = await evalApp(`return ac.store.getState().createSplit([${jsLiteral(tab.id)}, ${jsLiteral(first.id)}])`);
+      const split = await driver.split([tab.id, first.id]);
       if (!split) throw new Error("no split");
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(tab.id)}); return true`);
-      await until("the split shown", async () => (await state()).active === tab.id && (await evalApp(`return !!ac.webviews.get(${jsLiteral(first.id)})`)), 8000);
+      await driver.activate(tab.id);
+      await until("the split shown", async () => (await state()).active === tab.id && (await driver.mounted(first.id)), 8000);
       await sleep(400);
       await fsEnter(tab.id, t);
       await sleep(1000);
@@ -7503,10 +7560,10 @@ try {
       await fsLeft(tab.id, t, "the split pane out of full screen");
       return out;
     } finally {
-      await evalApp(`ac.actions.switchProfile(${jsLiteral(s.windowId)}, ${jsLiteral(s.profileId)}); return true`).catch(() => null);
-      if (profileB) await evalApp(`ac.store.getState().deleteProfile(${jsLiteral(profileB)}); return true`).catch(() => null);
+      await driver.command("switchProfile", s.windowId, s.profileId).catch(() => null);
+      if (profileB) await driver.command("deleteProfile", profileB).catch(() => null);
       await closeTab(tab.id);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await driver.activate(first.id);
     }
   });
 
@@ -7514,11 +7571,11 @@ try {
     const video = await openTab(`${base}/video?split`, "Video");
     const tab = await openTab(`${base}/b?fs-split`, "Page B");
     try {
-      await evalApp(`return ac.webviews.get(${jsLiteral(video.id)}).setMuted(true)`);
-      const split = await evalApp(`return ac.store.getState().createSplit([${jsLiteral(tab.id)}, ${jsLiteral(video.id)}])`);
+      await driver.page(video.id, "setMuted", true);
+      const split = await driver.split([tab.id, video.id]);
       if (!split) throw new Error("no split");
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(tab.id)}); return true`);
-      await until("the split shown", async () => (await state()).active === tab.id && (await evalApp(`return !!ac.webviews.get(${jsLiteral(video.id)})`)), 8000);
+      await driver.activate(tab.id);
+      await until("the split shown", async () => (await state()).active === tab.id && (await driver.mounted(video.id)), 8000);
       const v = await startVideo(video.id, true);
       await until("live.playingAudio", async () => (await live(video.id))?.playingAudio === true, 8000);
       await sleep(500);
@@ -7536,13 +7593,13 @@ try {
     } finally {
       await closeTab(tab.id);
       await closeTab(video.id);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await driver.activate(first.id);
     }
   });
 
   await check("fullscreen-pip", async () => {
-    const n = await cef(`devWindowNumber(${jsLiteral(await browserOf(first.id))})`);
-    const win = (action) => cef(`devWindow(${jsLiteral(n)}, ${jsLiteral(action)})`);
+    const n = await driver.engine("devWindowNumber", await browserOf(first.id));
+    const win = (action) => driver.engine("devWindow", n, action);
     const pressF = async (t) => {
       for (const type of ["keyDown", "keyUp"])
         await cdp(t, "Input.dispatchKeyEvent", { type, key: "f", code: "KeyF", text: type === "keyDown" ? "f" : undefined, windowsVirtualKeyCode: 70, nativeVirtualKeyCode: 3 });
@@ -7592,12 +7649,12 @@ try {
             return e && e.t > popped.t && !e.payload.active ? e : null;
           }, 5000);
           out.leftWindow = "popped out and back";
-          await evalApp(`ac.store.getState().updateSettings({ autoPictureInPicture: false }); return true`);
+          await driver.command("updateSettings", { autoPictureInPicture: false });
           try {
             out.manual = {};
-            for (const [what, leave, back] of [
-              ["tab", () => evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`), () => evalApp(`ac.actions.switchToTab(${jsLiteral(tab.id)}); return true`)],
-              ["window", () => win("fakeOcclusion:occluded"), () => win("fakeOcclusion:visible")],
+            for (const { what, leave, back } of [
+              { what: "tab", leave: () => driver.activate(first.id), back: () => driver.activate(tab.id) },
+              { what: "window", leave: () => win("fakeOcclusion:occluded"), back: () => win("fakeOcclusion:visible") },
             ]) {
               await pipByHand(tab.id);
               const opened = await until("PiP opened by hand", async () => lastEvent(tab.id, "pictureInPicture", (p) => p.kind === "video" && p.active), 5000);
@@ -7610,7 +7667,7 @@ try {
               }, 5000)).payload;
             }
           } finally {
-            await evalApp(`ac.store.getState().updateSettings({ autoPictureInPicture: true }); return true`);
+            await driver.command("updateSettings", { autoPictureInPicture: true });
           }
         } finally {
           await closeTab(tab.id);
@@ -7619,7 +7676,7 @@ try {
       return out;
     } finally {
       for (const action of ["fakeFullScreenOcclusionMs:-1", "fakeFullScreenMs:0", "fakeOcclusion:off"]) await win(action).catch(() => null);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await driver.activate(first.id);
     }
   });
 
@@ -7629,9 +7686,9 @@ try {
     const city = "Springfield";
     const login = "solara-canary-fill-user";
     const password = "solara-canary-fill-pass";
-    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+    await driver.activate(first.id);
     const go = async (path, title) => {
-      await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}${path}`)}, { userInitiated: true }); return true`);
+      await driver.command("navigate", first.id, `${base}${path}`, { userInitiated: true });
       await credentialWait(title, async () => (await state()).tabs.find((t) => t.id === first.id && t.title === title && t.url?.endsWith(path) && !t.loading), 10000);
       await sleep(500);
       return credentialWait(`${title} renderer`, () => pageFor(first.id, `${base}${path}`), 10000);
@@ -7684,30 +7741,30 @@ try {
       await sleep(400);
       count = await shownCount();
       const browser = await browserOf(first.id);
-      const shown = await evalApp(`return globalThis.expo.modules.SolaraChromeUI.showAutofillSuggestions(${jsLiteral(browser)}, false)`);
+      const shown = await engine("chrome.showAutofillSuggestions", browser, false);
       const command = await credentialWait("the dropdown from showAutofillSuggestions", () => shownSince(count), 6000);
-      await cef(`savePassword("", ${jsLiteral(base)}, ${jsLiteral(login)}, ${jsLiteral(password)})`);
+      await driver.engine("savePassword", "", base, login, password);
       t = await go("/login?fill", "Login");
-      await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).focus()`);
+      await driver.page(first.id, "focus");
       await cdp(t, "Runtime.evaluate", { expression: "document.getElementById('u').focus(); 1", userGesture: true });
       await sleep(1000);
       await key(t, "Escape");
       await sleep(400);
       count = await shownCount();
-      await evalApp(`ac.runCommand({ command: "autofill", arg: "passwords", windowId: ${jsLiteral(mainWindow)} }); return true`);
+      await commandMenu({ command: "autofill", arg: "passwords", windowId: mainWindow });
       const passwords = await credentialWait("the saved passwords", () => shownSince(count), 6000);
       assertCredentialLogs([login, password]);
       return { click: clicked, picked, command, shown, passwords };
     } finally {
-      await cef(`deletePassword("", ${jsLiteral(base)}, ${jsLiteral(login)})`).catch(() => null);
+      await driver.engine("deletePassword", "", base, login).catch(() => null);
       await backToA();
     }
   });
 
   await check("images", async () => {
-    const image = await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).downloadImage(${jsLiteral(`${base}/icon.png`)}, 64)`);
-    const favicon = await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).downloadFavicon(${jsLiteral(`${base}/icon.png`)})`);
-    const fetched = await cef(`fetchFavicon(${jsLiteral(`${base}/icon.png`)}, "")`);
+    const image = await driver.page(first.id, "downloadImage", `${base}/icon.png`, 64);
+    const favicon = await driver.page(first.id, "downloadFavicon", `${base}/icon.png`);
+    const fetched = await driver.engine("fetchFavicon", `${base}/icon.png`, "");
     const isData = (r) => JSON.stringify(r ?? null).includes("data:image/png");
     if (!isData(image) || !isData(favicon) || !isData(fetched)) throw new Error(`not data URLs: ${JSON.stringify({ image, favicon, fetched }).slice(0, 300)}`);
     return { image: true, favicon: true, fetched: true };
@@ -7770,15 +7827,13 @@ try {
     const favBase = `http://nnfav.localhost:${icons.address().port}`;
     const fetchIcon = async (url, profile = "") => {
       const started = Date.now();
-      const r = await evalApp(`return globalThis.expo.modules.SolaraCEF.fetchFavicon(${jsLiteral(url)}, ${jsLiteral(profile)})`, 60000);
+      const r = await driver.engine("fetchFavicon", url, profile);
       return { uri: typeof r?.uri === "string" ? r.uri.slice(0, 22) : null, width: r?.width ?? null, ms: Date.now() - started };
     };
     const ok = (r) => r.uri === "data:image/png;base64,";
     let privateWindow = null;
     try {
-      await evalApp(`const h = (globalThis.acFaviconHang = { started: Date.now() });
-        globalThis.expo.modules.SolaraCEF.fetchFavicon(${jsLiteral(`${favBase}/hang`)}, "").then((r) => { h.uri = r?.uri ?? null; h.ms = Date.now() - h.started; }, () => { h.uri = null; h.ms = Date.now() - h.started; });
-        return true`);
+      await drive("beginFavicon", { url: `${favBase}/hang` });
       const cookieTab = await openTab(`${favBase}/set-cookie`, "Favicon Cookie");
       const cookie = (await cdp(await pageFor(cookieTab.id, "/set-cookie"), "Runtime.evaluate", { expression: "document.cookie", returnByValue: true })).result.value;
       await closeTab(cookieTab.id);
@@ -7815,62 +7870,62 @@ try {
       const remote = `${ok(remoteFetch) ? "ok" : "null"}${reachable ? "" : " (not reachable from this script)"}`;
       const noWindow = await fetchIcon(`${favBase}/icon.png?no-private-window`, "incognito:nnfav@");
       if (noWindow.uri !== null) throw new Error("a fetch made a private profile");
-      privateWindow = await evalApp(`return ac.actions.openWindow({ incognito: true, url: ${jsLiteral(`${favBase}/icon.png?private-page`)} })`);
+      privateWindow = await driver.openWindow({ incognito: true, url: `${favBase}/icon.png?private-page` });
       const privateProfile = await until("the private window's engine profile", async () =>
-        (await evalApp(`return globalThis.expo.modules.SolaraCEF.tabStrips()`)).strips.find((st) => st.appWindow === privateWindow)?.profile ?? null, 10000);
+        (await driver.engine("tabStrips")).strips.find((st) => st.appWindow === privateWindow)?.profile ?? null, 10000);
       if (!privateProfile.startsWith("incognito:")) throw new Error(`the private window's engine profile: ${JSON.stringify(privateProfile)}`);
       await until("the private page", () => (seen.some((s) => s.path === "/icon.png?private-page") ? true : null), 10000);
       const privately = await fetchIcon(`${favBase}/icon.png?private`, privateProfile);
       if (!ok(privately)) throw new Error(`the private window's fetch failed: ${JSON.stringify(privately)}`);
-      const stored = JSON.parse(await cef(`engineCall("ac_favicons_set", ${jsLiteral(privateProfile)}, ${jsLiteral(JSON.stringify({ page: `${favBase}/private-page`, icon: `${favBase}/icon.png?private`, png: "AA==" }))})`).catch((e) => JSON.stringify({ refused: String(e) })));
+      const stored = JSON.parse(await driver.engine("engineCall", "ac_favicons_set", privateProfile, JSON.stringify({ page: `${favBase}/private-page`, icon: `${favBase}/icon.png?private`, png: "AA==" })).catch((e) => JSON.stringify({ refused: String(e) })));
       if (!stored?.error) throw new Error(`a private profile wrote Chrome's favicon store: ${JSON.stringify(stored)}`);
-      const timedOut = await until("the hung request's end", () => evalApp(`const h = globalThis.acFaviconHang; return h.ms ? { uri: h.uri ? h.uri.slice(0, 22) : null, ms: h.ms } : null`), 50000);
+      const timedOut = await until("the hung request's end", () => drive("faviconResult").then(result => result.value), 50000);
       if (timedOut.uri !== null || timedOut.ms < 25000 || timedOut.ms > 50000) throw new Error(`the hung request: ${JSON.stringify(timedOut)}`);
       const ms = (o) => Object.fromEntries(Object.entries(o).map(([k, r]) => [k, r.ms]));
       return { accepted: ms(accepted), refused: ms(refused), timedOutMs: timedOut.ms, remote, private: { noWindow: null, open: "data", storeSet: stored.error } };
     } finally {
-      if (privateWindow) await evalApp(`ac.store.getState().closeWindow(${jsLiteral(privateWindow)}); return true`).catch(() => null);
+      if (privateWindow) await driver.closeWindow(privateWindow).catch(() => null);
       for (const res of hung) res.destroy();
       icons.close();
     }
   });
 
   await check("extension-surfaces", async () => {
-    const installed = await exts(`install(${jsLiteral(extPath)}, "")`);
+    const installed = await driver.engine("exts.install", extPath, "");
     if (installed?.error) throw new Error(installed.error);
     const browser = await browserOf(first.id);
-    const states = await evalApp(`return globalThis.expo.modules.SolaraChromeUI.actionStates(${jsLiteral(browser)}, [${jsLiteral(installed.id)}])`);
+    const states = await engine("chrome.actionStates", browser, [installed.id]);
     if (!states?.[installed.id]) throw new Error(`no action state: ${JSON.stringify(states)}`);
-    const panel = await evalApp(`return globalThis.expo.modules.SolaraChromeUI.sidePanelURL(${jsLiteral(browser)}, ${jsLiteral(installed.id)})`);
-    const reloaded = await exts(`reload(${jsLiteral(installed.id)}, "")`);
+    const panel = await engine("chrome.sidePanelURL", browser, installed.id);
+    const reloaded = await driver.engine("exts.reload", installed.id, "");
     if (reloaded?.error) throw new Error(`reload: ${reloaded.error}`);
     await sleep(1000);
-    await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/blocking`)}, { userInitiated: true }); return true`);
+    await driver.command("navigate", first.id, `${base}/blocking`, { userInitiated: true });
     const blocked = await until("onContentBlocked", async () =>
       (await eventsOf(first.id)).findLast((x) => x.name === "contentBlocked" && x.payload?.count >= 2), 10000).catch(() => null);
-    await exts(`uninstall(${jsLiteral(installed.id)}, "")`);
-    await evalApp(`ac.store.getState().navigate(${jsLiteral(first.id)}, ${jsLiteral(`${base}/a`)}, { userInitiated: true }); return true`);
+    await driver.engine("exts.uninstall", installed.id, "");
+    await driver.command("navigate", first.id, `${base}/a`, { userInitiated: true });
     await until("A again", async () => (await state()).tabs.find((t) => t.id === first.id && t.title === "Page A" && !t.loading));
     if (!blocked) throw new Error("no onContentBlocked count for the extension's blocked images");
     return { state: states[installed.id], panel, reloaded: true, blocked: blocked.payload };
   });
 
   await check("frozen", async () => {
-    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+    await driver.activate(first.id);
     await until("the first tab in front", async () => (await state()).active === first.id, 4000);
     const s = await state();
     const other = s.tabs.find((x) => x.id !== first.id && x.id !== s.active && x.url?.startsWith(`${base}/d`));
     if (!other) throw new Error("no background tab");
     const t = await pageFor(other.id, `${base}/d`);
-    await evalApp(`return ac.webviews.get(${jsLiteral(other.id)})?.setFrozen(false)`);
+    await driver.page(other.id, "setFrozen", false);
     await until("the background page loaded", async () => {
       const r = await cdp(t, "Runtime.evaluate", { expression: "document.readyState === 'complete' && location.pathname === '/d'", returnByValue: true });
       return r.result.value === true;
     }, 10000);
     await cdp(t, "Runtime.evaluate", { expression: "window.__life = []; document.addEventListener('freeze', () => __life.push('freeze')); document.addEventListener('resume', () => __life.push('resume')); true" });
-    await evalApp(`return ac.webviews.get(${jsLiteral(other.id)})?.setFrozen(true)`);
+    await driver.page(other.id, "setFrozen", true);
     await sleep(1500);
-    await evalApp(`return ac.webviews.get(${jsLiteral(other.id)})?.setFrozen(false)`);
+    await driver.page(other.id, "setFrozen", false);
     let seen = null;
     const life = await until("freeze and resume", async () => {
       const r = await cdp(t, "Runtime.evaluate", { expression: "JSON.stringify({ life: window.__life, visibility: document.visibilityState, url: location.href })", returnByValue: true });
@@ -7882,20 +7937,20 @@ try {
   });
 
   await check("discard", async () => {
-    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+    await driver.activate(first.id);
     await until("the first tab in front", async () => (await state()).active === first.id, 4000);
     const s = await state();
     let other = null;
     for (const x of s.tabs.filter((x) => x.id !== first.id && x.id !== s.active && x.url?.startsWith(base)))
-      if (await evalApp(`return !!ac.webviews.get(${jsLiteral(x.id)})`)) { other = x; break; }
+      if (await driver.mounted(x.id)) { other = x; break; }
     if (!other) throw new Error("no background tab to discard");
-    const ok = await evalApp(`return ac.webviews.get(${jsLiteral(other.id)}).discard()`);
+    const ok = await driver.page(other.id, "discard");
     const e = await until("onDiscarded", async () => (await eventsOf(other.id)).find((x) => x.name === "discarded"), 8000);
     return { ok, url: e.payload.url };
   });
 
   await check("permission-prompt", async () => {
-    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+    await driver.activate(first.id);
     await until("A shown", async () => (await state()).active === first.id);
     const t = await pageFor(first.id, `${base}/a`);
     await cdp(t, "Runtime.evaluate", {
@@ -7912,7 +7967,7 @@ try {
   });
 
   await check("popup-blocked", async () => {
-    await evalApp(`return ac.webviews.get(${jsLiteral(first.id)}).reload()`);
+    await driver.page(first.id, "reload");
     await sleep(1500);
     await until("A loaded", async () => (await state()).tabs.find((t) => t.id === first.id && !t.loading), 10000);
     const t = await pageFor(first.id, `${base}/a`);
@@ -7928,11 +7983,11 @@ try {
 
   await check("second-profile", async () => {
     const s = await state();
-    const id = await evalApp(`return ac.store.getState().createProfile({ name: "Work" })`);
+    const id = await driver.command("createProfile", { name: "Work" });
     if (!id) throw new Error("no profile made");
-    await evalApp(`ac.actions.switchProfile(${jsLiteral(s.windowId)}, ${jsLiteral(id)}); return true`);
+    await driver.command("switchProfile", s.windowId, id);
     await until("profile shown", async () => (await state()).profileId === id);
-    await evalApp(`ac.actions.openUrls([${jsLiteral(`${base}/cookie?B`)}], ${jsLiteral(mainWindow)}); return true`);
+    await driver.openUrls([`${base}/cookie?B`], mainWindow);
     const tb = await until("cookie page in B", async () => (await state()).tabs.find((x) => x.profileId === id && x.url?.includes("/cookie")));
     const targetsNow = await targets();
     const b = targetsNow.find((t) => t.url.includes("/cookie?B"));
@@ -7940,55 +7995,55 @@ try {
     const cookieA = (await cdp(a, "Runtime.evaluate", { expression: "document.cookie", returnByValue: true })).result.value;
     const cookieB = (await cdp(b, "Runtime.evaluate", { expression: "document.cookie", returnByValue: true })).result.value;
     if (cookieA.includes("who=B")) throw new Error("profile A sees B's cookie");
-    const windows = await evalApp(`return globalThis.expo.modules.SolaraCEF.engineInfo()`);
-    await evalApp(`ac.actions.switchProfile(${jsLiteral(s.windowId)}, ${jsLiteral(s.profileId)}); return true`);
+    const windows = await driver.engine("engineInfo");
+    await driver.command("switchProfile", s.windowId, s.profileId);
     return { profile: id, tab: tb.id, cookieB, cookieA, chromeWindows: windows.chromeWindows };
   });
 
   await check("settings-window", async () => {
-    const before = await evalApp(`return ac.shell.windowIds()`);
-    await evalApp(`ac.openSettings(); return true`);
+    const before = await windowIds();
+    await instance.probe("settings.ui", { action: "open", pane: "general" });
     const after = await until("a settings window", async () => {
-      const ids = await evalApp(`return ac.shell.windowIds()`);
+      const ids = await windowIds();
       return ids.length > before.length ? ids : null;
     });
     return { before, after };
   });
   await check("incognito-window", async () => {
-    const id = await evalApp(`return ac.actions.openWindow({ incognito: true, url: ${jsLiteral(`${base}/b?private`)} })`);
+    const id = await driver.openWindow({ incognito: true, url: `${base}/b?private` });
     const t = await until("a private tab", async () => {
-      const tabs = await evalApp(`const s = ac.store.getState(); return (s.windows[${jsLiteral(id)}]?.tabIds ?? []).map((i) => ({ url: s.tabs[i]?.url, title: s.tabs[i]?.title, profile: s.tabs[i]?.profileId }))`);
+      const tabs = await driver.read(workspace => { const s = workspace; return (s.windows[id]?.tabIds ?? []).map((i) => ({ url: s.tabs[i]?.url, title: s.tabs[i]?.title, profile: s.tabs[i]?.profileId })) });
       return tabs.find((x) => x.title === "Page B") ?? null;
     });
     return { window: id, tab: t };
   });
 
   const slowMount = async (body) => {
-    await evalApp(`globalThis.acDevMountDelayMs = 5000; return true`);
+    await drive("mountDelay", { ms: 5000 });
     try {
       return await body();
     } finally {
-      await evalApp(`globalThis.acDevMountDelayMs = 0; return true`);
+      await drive("mountDelay", { ms: 0 });
     }
   };
   const closeWindowOf = (tabId) =>
-    evalApp(`const s = ac.store.getState(); const w = s.tabs[${jsLiteral(tabId)}]?.windowId; if (w && w !== ${jsLiteral(mainWindow)}) s.closeWindow(w); return true`);
+    driver.windowFor(tabId).then(w => w && w !== mainWindow && driver.closeWindow(w));
 
   // MARK: Moving tabs
 
   await check("move-tab-slow-mount", async () => {
     const tab = await openTab(`${base}/a?slow`, "Page A");
     try {
-      await evalApp(`ac.store.getState().navigate(${jsLiteral(tab.id)}, ${jsLiteral(`${base}/b?slow`)}, { userInitiated: true }); return true`);
+      await driver.command("navigate", tab.id, `${base}/b?slow`, { userInitiated: true });
       await until("B", async () => (await state()).tabs.find((t) => t.id === tab.id && t.title === "Page B" && !t.loading));
       await cdp(await pageFor(tab.id, "/b?slow"), "Runtime.evaluate", { expression: "window.__kept = 42" });
       const browser = await browserOf(tab.id);
       const windowId = await slowMount(async () => {
-        const id = await evalApp(`return ac.store.getState().moveTabsToWindow([${jsLiteral(tab.id)}], null)`);
+        const id = await driver.command("moveTabsToWindow", [tab.id], null);
         await sleep(6000);
         return id;
       });
-      await until("the tab's view in the new window", () => evalApp(`return !!ac.webviews.get(${jsLiteral(tab.id)}) && ac.store.getState().tabs[${jsLiteral(tab.id)}]?.windowId === ${jsLiteral(windowId)}`), 10000);
+      await until("the tab's view in the new window", () => driver.mounted(tab.id).then(async present => present && await driver.windowFor(tab.id) === windowId), 10000);
       await sleep(500);
       const t = await pageFor(tab.id, "/b?slow");
       const page = t && (await cdp(t, "Runtime.evaluate", { expression: "({ kept: String(window.__kept), entries: history.length })", returnByValue: true })).result.value;
@@ -7998,26 +8053,26 @@ try {
       return { windowId, page, browser };
     } finally {
       await closeWindowOf(tab.id);
-      await closeTab(tab.id);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      if (await driver.windowFor(tab.id)) await closeTab(tab.id);
+      await driver.activate(first.id);
     }
   });
 
   await check("move-last-tab-slow-mount", async () => {
     const tab = await openTab(`${base}/a?last`, "Page A");
     try {
-      const own = await evalApp(`return ac.store.getState().moveTabsToWindow([${jsLiteral(tab.id)}], null)`);
-      await until("the tab's view in a window of its own", () => evalApp(`return !!ac.webviews.get(${jsLiteral(tab.id)}) && ac.store.getState().tabs[${jsLiteral(tab.id)}]?.windowId === ${jsLiteral(own)}`), 10000);
+      const own = await driver.command("moveTabsToWindow", [tab.id], null);
+      await until("the tab's view in a window of its own", () => driver.mounted(tab.id).then(async present => present && await driver.windowFor(tab.id) === own), 10000);
       await sleep(500);
       await cdp(await pageFor(tab.id, "/a?last"), "Runtime.evaluate", { expression: "window.__kept = 42" });
       const browser = await browserOf(tab.id);
       const windowId = await slowMount(async () => {
-        const id = await evalApp(`return ac.store.getState().moveTabsToWindow([${jsLiteral(tab.id)}], null)`);
-        await until("its first window gone", () => evalApp(`return !ac.store.getState().windows[${jsLiteral(own)}]`), 5000);
+        const id = await driver.command("moveTabsToWindow", [tab.id], null);
+        await until("its first window gone", () => driver.read(workspace => { return !workspace.windows[own] }), 5000);
         await sleep(6000);
         return id;
       });
-      await until("the tab's view in the new window", () => evalApp(`return !!ac.webviews.get(${jsLiteral(tab.id)}) && ac.store.getState().tabs[${jsLiteral(tab.id)}]?.windowId === ${jsLiteral(windowId)}`), 10000);
+      await until("the tab's view in the new window", () => driver.mounted(tab.id).then(async present => present && await driver.windowFor(tab.id) === windowId), 10000);
       await sleep(500);
       const t = await pageFor(tab.id, "/a?last");
       const page = t && (await cdp(t, "Runtime.evaluate", { expression: "String(window.__kept)", returnByValue: true })).result.value;
@@ -8026,8 +8081,8 @@ try {
       return { windowId, page, browser };
     } finally {
       await closeWindowOf(tab.id);
-      await closeTab(tab.id);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      if (await driver.windowFor(tab.id)) await closeTab(tab.id);
+      await driver.activate(first.id);
     }
   });
 
@@ -8036,10 +8091,10 @@ try {
     const target = await pageFor(tab.id, "/c?parked");
     try {
       return await slowMount(async () => {
-        const pooled = await evalApp(`return !!globalThis.expo.modules.SolaraTabPool?.available()`);
-        await evalApp(`ac.store.getState().moveTabsToWindow([${jsLiteral(tab.id)}], null); return true`);
+        const pooled = await pool().then(result => result.available);
+        await driver.command("moveTabsToWindow", [tab.id], null);
         if (pooled) await sleep(1000);
-        else await until("the old view gone", () => evalApp(`return !ac.webviews.get(${jsLiteral(tab.id)})`), 3000);
+        else await until("the old view gone", () => driver.mounted(tab.id).then(value => !value), 3000);
         await sleep(300);
         if (!(await targets()).some((x) => x.id === target.id)) throw new Error("the page went before its tab closed");
         const copies = (await targets()).filter((x) => x.type === "page" && x.url.includes("/c?parked")).length;
@@ -8052,22 +8107,22 @@ try {
     } finally {
       await closeWindowOf(tab.id).catch(() => null);
       await closeTab(tab.id).catch(() => null);
-      await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+      await driver.activate(first.id);
     }
   });
 
   await check("move-tab-to-window", async () => {
     const t = await pageTarget(`${base}/a`);
     await cdp(t, "Runtime.evaluate", { expression: "window.__kept = 42" });
-    const windowId = await evalApp(`const id = ac.store.getState().moveTabsToWindow([${jsLiteral(first.id)}], null); return id`);
-    await until("the tab in the new window", async () => evalApp(`return ac.store.getState().tabs[${jsLiteral(first.id)}]?.windowId === ${jsLiteral(windowId)} && ac.store.getState().windows[${jsLiteral(windowId)}]?.tabIds.includes(${jsLiteral(first.id)})`));
+    const windowId = await driver.command("moveTabsToWindow", [first.id], null);
+    await until("the tab in the new window", async () => driver.read(workspace => { return workspace.tabs[first.id]?.windowId === windowId && workspace.windows[windowId]?.tabIds.includes(first.id) }));
     await sleep(1500);
     const t2 = await pageTarget(`${base}/a`);
     const kept = (await cdp(t2, "Runtime.evaluate", { expression: "String(window.__kept)", returnByValue: true })).result.value;
     if (kept !== "42") throw new Error(`the page reloaded or went: ${kept}`);
-    const tx = await evalApp(`return globalThis.expo.modules.SolaraCEF.tabStrips()`);
+    const tx = await driver.engine("tabStrips");
     const browser = await browserOf(first.id);
-    const windowNumber = await evalApp(`return globalThis.expo.modules.SolaraCEF.devWindowNumber(${jsLiteral(browser)})`);
+    const windowNumber = await driver.engine("devWindowNumber", browser);
     const holding = tx.strips.find((x) => x.tabs.some((tab) => tab.browser === Number(browser)));
     if (!holding || holding.window !== windowNumber) throw new Error(`the tab's strip is window ${holding?.window}, its view is in ${windowNumber}`);
     return { windowId, kept, strip: holding.strip, window: holding.window };
@@ -8076,27 +8131,34 @@ try {
   // MARK: Startup and engine
 
   await check("title-bar-close", async () => {
-    const ids = await evalApp(`return ac.shell.windowIds()`);
+    const target = await driver.windowFor(first.id);
+    if ((await driver.read(s => s.windowOrder)).length === 1) {
+      const other = await driver.openWindow({ background: true });
+      await until("another browser window", async () => (await windowIds()).includes(other));
+    }
+    const ids = await windowIds();
+    assert.ok(ids.includes(target));
     const browser = await browserOf(first.id);
-    const windowNumber = await evalApp(`return globalThis.expo.modules.SolaraCEF.devWindowNumber(${jsLiteral(browser)})`);
-    const clicked = await evalApp(`return globalThis.expo.modules.SolaraCEF.devWindow(${jsLiteral(windowNumber)}, "close-button")`);
+    const windowNumber = await driver.engine("devWindowNumber", browser);
+    const clicked = await driver.engine("devWindow", windowNumber, "close-button");
     const after = await until("one window fewer", async () => {
-      const now = await evalApp(`return ac.shell.windowIds()`);
-      return now.length < ids.length ? now : null;
+      const now = await windowIds();
+      return !now.includes(target) && now.length === ids.length - 1 ? now : null;
     }, 10000);
+    mainWindow = await personalWindow();
     return { clicked, before: ids.length, after: after.length };
   });
 
   await check("little-solara", async () => {
-    const before = await evalApp(`return Object.keys(ac.store.getState().windows)`);
-    await evalApp(`ac.runCommand({ command: "newLittleSolara" }); return true`);
+    const before = await driver.read(workspace => { return Object.keys(workspace.windows) });
+    await commandMenu({ command: "newLittleSolara" });
     const id = await until("a Little Solara window", async () => {
-      const w = await evalApp(`return Object.values(ac.store.getState().windows).find((w) => w.kind === "small")?.id ?? null`);
+      const w = await driver.read(workspace => { return Object.values(workspace.windows).find((w) => w.kind === "small")?.id ?? null });
       return w;
     });
-    const tabId = await until("its tab", async () => evalApp(`return ac.store.getState().windows[${jsLiteral(id)}]?.tabIds[0] ?? null`));
-    await evalApp(`ac.store.getState().navigate(${jsLiteral(tabId)}, ${jsLiteral(`${base}/b?small`)}, { userInitiated: true }); return true`);
-    await until("Page B in Little Solara", async () => evalApp(`return ac.store.getState().tabs[${jsLiteral(tabId)}]?.title === "Page B"`));
+    const tabId = await until("its tab", async () => driver.read(workspace => { return workspace.windows[id]?.tabIds[0] ?? null }));
+    await driver.command("navigate", tabId, `${base}/b?small`, { userInitiated: true });
+    await until("Page B in Little Solara", async () => driver.read(workspace => { return workspace.tabs[tabId]?.title === "Page B" }));
     return { window: id, tab: tabId };
   });
 
@@ -8116,12 +8178,12 @@ try {
     }
     if (JSON.stringify(managed.slice().sort()) !== JSON.stringify(expected)) throw new Error(`managed ${JSON.stringify(managed)}, expected ${JSON.stringify(expected)}`);
 
-    const ext = join(scratch, "fixture-ext-nm");
+    const ext = join(data, "fixture-ext-nm");
     cpSync(extPath, ext, { recursive: true });
     const manifest = JSON.parse(readFileSync(join(ext, "manifest.json"), "utf8"));
     manifest.permissions = [...manifest.permissions, "nativeMessaging"];
     writeFileSync(join(ext, "manifest.json"), JSON.stringify(manifest, null, 2));
-    const installed = await exts(`install(${jsLiteral(ext)}, "")`);
+    const installed = await driver.engine("exts.install", ext, "");
     if (installed?.error) throw new Error(installed.error);
     const host = join(scratch, "echo-host.sh");
     writeFileSync(host, "#!/bin/sh\nexec cat\n", { mode: 0o755 });
@@ -8139,7 +8201,7 @@ try {
       return { hosts: expected, echoed };
     } finally {
       rmSync(hostManifest, { force: true });
-      await exts(`uninstall(${jsLiteral(installed.id)}, "")`).catch(() => null);
+      await driver.engine("exts.uninstall", installed.id, "").catch(() => null);
     }
   });
 
@@ -8179,10 +8241,10 @@ try {
   });
 
   await check("engine-call-guard", async () => {
-    const parse = async (call) => JSON.parse(await cef(call));
-    const privateHistory = await parse(`engineCall("ac_history_query", "incognito-check", null)`);
-    const notAllowed = await parse(`engineCall("ac_passwords_list", "", null)`);
-    const history = await parse(`engineCall("ac_history_query", "", ${JSON.stringify(JSON.stringify({ maxUrls: 5, maxVisits: 1 }))})`);
+    const parse = async (...args) => JSON.parse(await driver.engine("engineCall", ...args));
+    const privateHistory = await parse("ac_history_query", "incognito-check", null);
+    const notAllowed = await parse("ac_passwords_list", "", null);
+    const history = await parse("ac_history_query", "", JSON.stringify({ maxUrls: 5, maxVisits: 1 }));
     if (!privateHistory.error || !notAllowed.error || history.error) throw new Error(JSON.stringify({ privateHistory, notAllowed, history }));
     return { privateHistory: privateHistory.error, notAllowed: notAllowed.error, historyEntries: history.entries?.length };
   });
@@ -8190,7 +8252,7 @@ try {
   await check("devtools-toggle", async () => {
     const tab = await freshTab(`${base}/b?devtools`);
     const devtools = async () => (await targets()).filter((t) => t.url.startsWith("devtools://")).length;
-    const handle = (panel) => evalApp(`return ac.webviews.get(${jsLiteral(tab)}).showDevTools(${jsLiteral(panel)})`);
+    const handle = (panel) => driver.page(tab, "showDevTools", panel);
     await handle("toggle");
     const opened = await until("DevTools open", async () => ((await devtools()) > 0 ? await devtools() : null), 10000);
     await handle("toggle");
@@ -8199,7 +8261,7 @@ try {
     await until("DevTools on the console", async () => ((await devtools()) > 0 ? true : null), 10000);
     await handle("toggle");
     await until("DevTools closed again", async () => ((await devtools()) === 0 ? true : null), 10000);
-    await evalApp(`ac.store.getState().closeTab(${jsLiteral(tab)}); return true`);
+    await driver.closeTab(tab);
     return { opened };
   });
 
@@ -8207,11 +8269,11 @@ try {
     const files = () => readdirSync(downloadsDir).filter((f) => f.startsWith("solaracore-test")).length;
     const before = files();
     const tab = await freshTab(`${base}/b?memory`);
-    await evalApp(`ac.store.getState().navigate(${jsLiteral(tab)}, ${jsLiteral(`${base}/file.bin?memory`)}, { userInitiated: true }); return true`);
+    await driver.command("navigate", tab, `${base}/file.bin?memory`, { userInitiated: true });
     await until("the download", async () => (files() > before ? true : null), 15000);
     const saved = JSON.parse(readFileSync(join(data, "Chromium", "NavigationDownloads.json"), "utf8"));
     if (!saved[`${base}/file.bin?memory`]) throw new Error(`not remembered: ${JSON.stringify(saved)}`);
-    await evalApp(`ac.store.getState().newTab(${jsLiteral(mainWindow)}, { url: ${jsLiteral(`${base}/file.bin?memory`)}, snapshot: { url: ${jsLiteral(`${base}/file.bin?memory`)}, title: "file.bin" } }); return true`);
+    await driver.command("newTab", mainWindow, { url: `${base}/file.bin?memory`, snapshot: { url: `${base}/file.bin?memory`, title: "file.bin" } });
     const skipped = await until("downloadNavigation skipped", async () => {
       for (const t of (await state()).tabs) {
         const e = (await eventsOf(t.id)).find((x) => x.name === "downloadNavigation" && x.payload?.skipped);
@@ -8227,16 +8289,16 @@ try {
 
   await check("delete-original-profile-data", async () => {
     const origin = "https://original.test";
-    await cef(`savePassword("", ${jsLiteral(origin)}, "nnoriginal", "s3cret")`);
-    await cef(`saveAddress("", { fullName: "Original Mascot", city: "Haifa", country: "IL" })`);
-    await cef(`setZoom("", "original.test", 1.5)`);
-    await cef(`setSiteSetting("", ${jsLiteral(origin)}, "popups", "allow")`);
+    await driver.engine("savePassword", "", origin, "nnoriginal", "s3cret");
+    await driver.engine("saveAddress", "", { fullName: "Original Mascot", city: "Haifa", country: "IL" });
+    await driver.engine("setZoom", "", "original.test", 1.5);
+    await driver.engine("setSiteSetting", "", origin, "popups", "allow");
     await until("the data saved", async () => {
-      const p = await cef(`listPasswords("")`), a = await cef(`listAddresses("")`), z = await cef(`getZoomLevels("")`), o = await cef(`getSiteSettingsOrigins("")`);
+      const p = await driver.engine("listPasswords", ""), a = await driver.engine("listAddresses", ""), z = await driver.engine("getZoomLevels", ""), o = await driver.engine("getSiteSettingsOrigins", "");
       return p.passwords?.length && a.addresses?.length && z["original.test"] && o.length ? true : null;
     });
-    const result = await evalApp(`return globalThis.expo.modules.SolaraCEF.deleteProfileData("")`, 60000);
-    const p = await cef(`listPasswords("")`), a = await cef(`listAddresses("")`), z = await cef(`getZoomLevels("")`), o = await cef(`getSiteSettingsOrigins("")`);
+    const result = await driver.engine("deleteProfileData", "");
+    const p = await driver.engine("listPasswords", ""), a = await driver.engine("listAddresses", ""), z = await driver.engine("getZoomLevels", ""), o = await driver.engine("getSiteSettingsOrigins", "");
     const left = { passwords: p.passwords?.length, addresses: a.addresses?.length, zoom: Object.keys(z).length, origins: o.length };
     assert.deepEqual(left, { passwords: 0, addresses: 0, zoom: 0, origins: 0 });
     assert.deepEqual(result.remaining, ["Chromium Touch ID passkeys"]);
@@ -8248,14 +8310,14 @@ try {
   await check("last-used-profile", async () => {
     const s = await state();
     personal = s.profileId;
-    await evalApp(`ac.actions.switchToTab(${jsLiteral(first.id)}); return true`);
+    await driver.activate(first.id);
     const before = new Set(s.tabs.map((x) => x.id));
-    await evalApp(`ac.actions.openUrls([${jsLiteral(`${base}/cookie?personal`)}], ${jsLiteral(mainWindow)}); return true`);
+    await driver.openUrls([`${base}/cookie?personal`], mainWindow);
     await until("Personal's cookie page", async () => (await state()).tabs.find((x) => !before.has(x.id) && x.title === "Cookie" && !x.loading), 10000);
-    const play = await evalApp(`return ac.store.getState().createProfile({ name: "Play" })`);
-    await evalApp(`ac.actions.switchProfile(${jsLiteral(s.windowId)}, ${jsLiteral(play)}); return true`);
+    const play = await driver.command("createProfile", { name: "Play" });
+    await driver.command("switchProfile", s.windowId, play);
     await until("Play shown", async () => (await state()).profileId === play);
-    await evalApp(`ac.actions.openUrls([${jsLiteral(`${base}/cookie?play`)}], ${jsLiteral(mainWindow)}); return true`);
+    await driver.openUrls([`${base}/cookie?play`], mainWindow);
     await until("Play's cookie page", async () => (await state()).tabs.find((x) => x.profileId === play && x.url?.includes("cookie?play") && !x.loading), 10000);
     await sleep(1000);
     return { personal, play };
@@ -8294,16 +8356,16 @@ try {
     }
   };
   const fingerprintPrivate = async (tag) => {
-    const w = await evalApp(`return ac.actions.openWindow({ incognito: true, url: ${jsLiteral(`${base}/a?${tag}`)} })`);
+    const w = await driver.openWindow({ incognito: true, url: `${base}/a?${tag}` });
     try {
       const t = await until(`the private ${tag} page`, () => pageTarget(`/a?${tag}`), 15000);
       return (await cdp(t, "Runtime.evaluate", { expression: fingerprintRead, returnByValue: true })).result.value;
     } finally {
-      await evalApp(`ac.store.getState().closeWindow(${jsLiteral(w)}); return true`);
+      await driver.closeWindow(w);
     }
   };
   const noiseCall = async (name, args) =>
-    JSON.parse(await evalApp(`return globalThis.expo.modules.SolaraCEF.devFingerprintProbe(${jsLiteral(name)}, ${jsLiteral(JSON.stringify(args))})`, 15000));
+    JSON.parse(await driver.engine("devFingerprintProbe", name, JSON.stringify(args)));
 
   await check("fingerprint-stable", async () => {
     const a1 = await fingerprintAt(`${base}/a?fp-a1`);
@@ -8321,7 +8383,7 @@ try {
     const private2 = await fingerprintPrivate("fp-p2");
     if (private2 === private1) throw new Error(`a private window after a relaunch reads the last session's fingerprint: ${private1}`);
     if (private2 === a3) throw new Error(`a private window reads the regular profile's fingerprint: ${a3}`);
-    const cleared = await cef(`clearSiteData("", ${jsLiteral(base)})`);
+    const cleared = await driver.engine("clearSiteData", "", base);
     const a4 = await fingerprintAt(`${base}/a?fp-a4`);
     const b3 = await fingerprintAt(`${fingerprintOrigin}/a?fp-b3`);
     if (a4 === a3) throw new Error(`clearing the site's data kept its fingerprint: ${a3}`);
@@ -8370,7 +8432,7 @@ try {
   const widevineId = "oimompecagnajdejgnnjijobebaeigek";
   const widevineAsk = `navigator.requestMediaKeySystemAccess("com.widevine.alpha", [{ initDataTypes: ["cenc"], videoCapabilities: [{ contentType: 'video/mp4; codecs="avc1.42E01E"' }] }])
     .then((a) => a.createMediaKeys().then(() => (window.__wv = "ok:" + a.keySystem)), (e) => (window.__wv = "err:" + e.name))`;
-  const widevineComponent = async () => ((await cef("components()")) ?? []).find((c) => c.id === widevineId) ?? null;
+  const widevineComponent = async () => ((await driver.engine("components")) ?? []).find((c) => c.id === widevineId) ?? null;
   const widevineInstalledOnDisk = () => {
     const found = [];
     const walk = (dir, depth) => {
@@ -8458,7 +8520,7 @@ try {
     const onDisk = widevineInstalledOnDisk();
     if (!onDisk.length) throw new Error("the component reports a version but no CDM is on disk");
     const consent = await until("consent recorded", async () => localState().helium?.widevine_consent === true || null, 15000).catch(() => false);
-    await evalApp(`return ac.webviews.get(${jsLiteral(tab.id)}).reload()`);
+    await driver.page(tab.id, "reload");
     await sleep(2000);
     let local = await widevineAnswer(await askWidevine(tab.id, "b?widevine"));
     let relaunched = false;
@@ -8478,7 +8540,7 @@ try {
       if (!playback.permissions?.includes("protectedMedia")) throw new Error(`the demo's prompt asks for ${JSON.stringify(playback.permissions)}, not protectedMedia`);
       await promptAnswer(demo.id, "permission", playback.id, "accept");
       await sleep(1500);
-      await evalApp(`return ac.webviews.get(${jsLiteral(demo.id)}).reload()`);
+      await driver.page(demo.id, "reload");
       await until("the demo page again", async () => (await state()).tabs.find((t) => t.id === demo.id && !t.loading), 60000);
     }
     const demoAnswer = await widevineAnswer(await askWidevine(demo.id, "shaka-player-release"));
@@ -8488,10 +8550,10 @@ try {
 
   await check("quit", async () => {
     const s = await state();
-    await evalApp(`ac.actions.openUrls([${jsLiteral(`${base}/quit-marker`)}], ${jsLiteral(s.windowId)}); return true`);
+    await driver.openUrls([`${base}/quit-marker`], s.windowId);
     await until("the marker tab", async () => (await state()).tabs.some((x) => x.url?.includes("quit-marker")));
     const started = Date.now();
-    await evalApp(`return ac.shell.devKeyEquivalent(${jsLiteral(s.windowId)}, { key: "q", keyCode: 12, modifiers: ["command"], focus: "window" })`, 5000).catch(() => null);
+    await drive("keyPress", { windowId: s.windowId, press: { asKey: true, key: "q", keyCode: 12, modifiers: ["command"], focus: "window" } }).catch(() => null);
     await until("the app to exit", async () => exited, 20000);
     await sleep(4000);
     const saved = readFileSync(join(data, "session.json"), "utf8").includes("quit-marker");
@@ -8516,7 +8578,7 @@ try {
     await launch("app2.out.log");
     await until("the relaunched app", async () => {
       try {
-        return await evalApp(`return globalThis.expo.modules.SolaraCEF.engineInfo()`, 3000);
+        return await driver.engine("engineInfo");
       } catch (e) {
         if (exited) throw e;
         return null;
@@ -8524,14 +8586,14 @@ try {
     }, 90000);
     const windowId = await until("a window", async () => (await state()).windowId, 30000);
     mainWindow = windowId;
-    await evalApp(`ac.actions.switchProfile(${jsLiteral(windowId)}, ${jsLiteral(personal)}); return true`);
+    await driver.command("switchProfile", windowId, personal);
     await until("Personal shown", async () => (await state()).profileId === personal, 10000);
     const before = new Set((await state()).tabs.map((x) => x.id));
-    await evalApp(`ac.actions.openUrls([${jsLiteral(`${base}/b?personal-again`)}], ${jsLiteral(windowId)}); return true`);
+    await driver.openUrls([`${base}/b?personal-again`], windowId);
     await until("a Personal page", async () => (await state()).tabs.find((x) => !before.has(x.id) && x.title === "Page B" && !x.loading), 15000);
     const t = await pageTarget(`${base}/b?personal-again`);
     const cookie = (await cdp(t, "Runtime.evaluate", { expression: "document.cookie", returnByValue: true })).result.value;
-    const info = await evalApp(`return globalThis.expo.modules.SolaraCEF.chromeWindows()`);
+    const info = await driver.engine("chromeWindows");
     await stopApp();
     if (!cookie.includes("who=personal") || cookie.includes("who=play")) throw new Error(`Personal's page sees "${cookie}"`);
     return { cookie, windows: info.map((w) => w.profile) };
@@ -8539,14 +8601,14 @@ try {
 
   await check("keep-awake-relaunch", async () => {
     await appUp("app-keep-awake.out.log");
-    const setting = () => evalApp(`return ac.store.getState().settings.keepAwakeSites ?? []`);
-    const engine = () => cef(`sleepExceptions("")`);
+    const setting = () => driver.read(workspace => { return workspace.settings.keepAwakeSites ?? [] });
+    const engine = () => driver.engine("sleepExceptions", "");
     const before = await setting();
     const out = {};
     try {
-      await evalApp(`ac.store.getState().updateSettings({ keepAwakeSites: ["first.example"] }); return true`);
+      await driver.command("updateSettings", { keepAwakeSites: ["first.example"] });
       const wrote = await until("the list in the engine", async () => ((await engine())?.includes("first.example") ? await engine() : null), 5000);
-      out.addedBeforeQuit = await cef(`setSleepExceptions("", ${jsLiteral([...wrote, "[*.]quit.example"])})`);
+      out.addedBeforeQuit = await driver.engine("setSleepExceptions", "", [...wrote, "[*.]quit.example"]);
       await sleep(500);
       await stopApp();
       await appUp("app-keep-awake-quit.out.log");
@@ -8555,7 +8617,7 @@ try {
         return sites.includes("quit.example") ? sites : null;
       }, 15000).catch(setting);
       out.engineAfterQuit = await engine();
-      out.addedBeforeCrash = await cef(`setSleepExceptions("", ${jsLiteral([...(out.engineAfterQuit ?? []), "[*.]crash.example"])})`);
+      out.addedBeforeCrash = await driver.engine("setSleepExceptions", "", [...(out.engineAfterQuit ?? []), "[*.]crash.example"]);
       await sleep(12000);
       instance.kill();
       await until("the app to die", async () => exited || !alive(), 5000);
@@ -8567,7 +8629,7 @@ try {
       }, 15000).catch(setting);
       out.engineAfterCrash = await engine();
       const removed = (await setting()).filter((site) => site !== "quit.example" && site !== "crash.example");
-      await evalApp(`ac.store.getState().updateSettings({ keepAwakeSites: ${jsLiteral(removed)} }); return true`);
+      await driver.command("updateSettings", { keepAwakeSites: removed });
       await until("both removals in the engine", async () => {
         const list = await engine();
         return list && !list.some((p) => p.includes("quit.example") || p.includes("crash.example")) ? list : null;
@@ -8577,9 +8639,9 @@ try {
       await sleep(3000);
       out.afterRemovalQuit = await setting();
       out.engineAfterRemovalQuit = await engine();
-      await evalApp(`ac.store.getState().updateSettings({ keepAwakeSites: [...${jsLiteral(removed)}, "late.example"] }); return true`);
+      await driver.command("updateSettings", { keepAwakeSites: [...removed, "late.example"] });
       await until("late.example in the engine", async () => ((await engine())?.includes("late.example") ? true : null), 5000);
-      await evalApp(`ac.store.getState().updateSettings({ keepAwakeSites: ${jsLiteral(removed)} }); return true`);
+      await driver.command("updateSettings", { keepAwakeSites: removed });
       await until("late.example out of the engine", async () => ((await engine())?.includes("late.example") === false ? true : null), 5000);
       await sleep(12000);
       instance.kill();
@@ -8600,12 +8662,12 @@ try {
       if (problems.length) throw new Error(problems.join("; "));
       return out;
     } finally {
-      await evalApp(`ac.store.getState().updateSettings({ keepAwakeSites: ${jsLiteral(before)} }); return true`).catch(() => null);
+      await driver.command("updateSettings", { keepAwakeSites: before }).catch(() => null);
     }
   });
 
   const pressQuit = (windowId) =>
-    evalApp(`return ac.shell.devKeyEquivalent(${jsLiteral(windowId)}, { key: "q", keyCode: 12, modifiers: ["command"], focus: "window" })`, 5000).catch(() => null);
+    drive("keyPress", { windowId: windowId, press: { key: "q", keyCode: 12, modifiers: ["command"], focus: "window" } }).catch(() => null);
   const savedSession = () => (existsSync(join(data, "session.json")) ? readFileSync(join(data, "session.json"), "utf8") : "");
   const restored = async (urlPart) => {
     await appUp("app-restored.out.log");
@@ -8614,7 +8676,7 @@ try {
 
   await check("quit-cancelled", async () => {
     const windowId = await appUp("app-quit-cancelled.out.log");
-    await evalApp(`ac.actions.openUrls([${jsLiteral(`${base}/b?stay`)}], ${jsLiteral(windowId)}); return true`);
+    await driver.openUrls([`${base}/b?stay`], windowId);
     await until("the page loaded", async () => (await state()).tabs.find((t) => t.url?.includes("b?stay") && t.title === "Page B" && !t.loading), 15000);
     const target = await until("the page", () => pageTarget(`${base}/b?stay`), 15000);
     await cdp(target, "Runtime.evaluate", { expression: `addEventListener("beforeunload", (e) => { e.preventDefault(); e.returnValue = ""; }); true`, userGesture: true });
@@ -8635,7 +8697,7 @@ try {
       await until("the beforeunload prompt", async () => prompts.length === 1, 10000);
       await sleep(1500);
       if (exited) throw new Error("the app quit though the page said Stay");
-      await evalApp(`ac.actions.openUrls([${jsLiteral(`${base}/c?after-stay`)}], ${jsLiteral(windowId)}); return true`);
+      await driver.openUrls([`${base}/c?after-stay`], windowId);
       await until("the tab after Stay saved", async () => savedSession().includes("after-stay"), 10000);
       leave = true;
       const started = Date.now();
@@ -8654,10 +8716,9 @@ try {
     const windowId = await appUp("app-blocker-restored.out.log");
     const tag = `restored-${Date.now()}`;
     const url = `http://adpage.test:${server.address().port}/adfirst?${tag}`;
-    const loaded = (id) => evalApp(`const s = ac.store.getState(); const t = s.tabs[${jsLiteral(id)}];
-      return t?.title === "Ad first" && !s.live[${jsLiteral(id)}]?.isLoading ? true : null`);
-    const id = await evalApp(`const s = ac.store.getState(); const id = s.newTab(${jsLiteral(windowId)}, { url: ${jsLiteral(url)} });
-      ac.store.getState().activate(id); return id`);
+    const loaded = (id) => driver.read(workspace => { const s = workspace; const t = s.tabs[id];
+      return t?.title === "Ad first" && !s.live[id]?.isLoading ? true : null });
+    const id = await driver.command("newTab", windowId, { url }).then(async id => { await driver.activate(id); return id; });
     await until("the ad page", () => loaded(id), 15000);
     const beforeQuit = adsServedFor(tag);
     await until("the ad page saved", async () => savedSession().includes(tag), 10000);
@@ -8668,15 +8729,15 @@ try {
     await until("the restored page loaded", () => loaded(tab.id), 20000);
     const loadedAfterMs = Date.now() - relaunched;
     if (beforeQuit.length) throw new Error(`ads went out before the quit: ${JSON.stringify(beforeQuit)}`);
-    await until("the blocker's state", async () => ((await cef(`getContentBlocker()`))?.stats?.ready ? true : null), 30000);
+    await until("the blocker's state", async () => ((await driver.engine("getContentBlocker"))?.stats?.ready ? true : null), 30000);
     const racedAtLaunch = adsServedFor(tag).length;
     if (racedAtLaunch !== 0) throw new Error(`the restored page's ads raced at launch: ${JSON.stringify(adsServedFor(tag))}`);
-    if (!(await evalApp(`return !!ac.webviews.get(${jsLiteral(tab.id)})`))) throw new Error("the restored tab has no page view");
+    if (!(await driver.mounted(tab.id))) throw new Error("the restored tab has no page view");
     const again = `${tag}-ready`;
     const pagesBefore = adServed.filter((s) => s.startsWith("adpage.test") && s.endsWith(`?${again}`)).length;
-    await evalApp(`ac.store.getState().navigate(${jsLiteral(tab.id)}, ${jsLiteral(`http://adpage.test:${server.address().port}/adfirst?${again}`)}, { userInitiated: true }); return true`);
-    await until("the restored tab's next page", () => evalApp(`const s = ac.store.getState(); const t = s.tabs[${jsLiteral(tab.id)}];
-      return t?.url?.endsWith(${jsLiteral(`?${again}`)}) && t.title === "Ad first" && !s.live[${jsLiteral(tab.id)}]?.isLoading ? true : null`), 20000);
+    await driver.command("navigate", tab.id, `http://adpage.test:${server.address().port}/adfirst?${again}`, { userInitiated: true });
+    await until("the restored tab's next page", () => driver.read(workspace => { const s = workspace; const t = s.tabs[tab.id];
+      return t?.url?.endsWith(`?${again}`) && t.title === "Ad first" && !s.live[tab.id]?.isLoading ? true : null }), 20000);
     await sleep(500);
     const documents = adServed.filter((s) => s.startsWith("adpage.test") && s.endsWith(`?${again}`)).length - pagesBefore;
     if (documents < 1) throw new Error("the next page's document never reached the server");
@@ -8687,9 +8748,8 @@ try {
 
   await check("doomed-browser-not-reused", async () => {
     const mainId = await appUp("app-doomed-browser.out.log");
-    const s = (expr) => evalApp(`const s = ac.store.getState(); return ${expr}`);
-    const windowId = await evalApp(`return ac.store.getState().createWindow({ url: ${jsLiteral(`${base}/a?doomed`)}, background: true })`);
-    const id = await until("the window's tab", async () => s(`s.windows["${windowId}"]?.tabIds.length === 1 && s.tabs[s.windows["${windowId}"].tabIds[0]]?.title === "Page A" && !s.live[s.windows["${windowId}"].tabIds[0]]?.isLoading ? s.windows["${windowId}"].tabIds[0] : null`), 15000);
+    const windowId = await driver.command("createWindow", { url: `${base}/a?doomed`, background: true });
+    const id = await until("the window's tab", async () => driver.read(async s => s.windows[windowId]?.tabIds.length === 1 && s.tabs[s.windows[windowId].tabIds[0]]?.title === "Page A" && !s.live[s.windows[windowId].tabIds[0]]?.isLoading ? s.windows[windowId].tabIds[0] : null), 15000);
     const browser = await until("its browser", () => browserOf(id), 10000);
     const target = await pageFor(id, "/a?doomed");
     await cdp(target, "Page.navigate", { url: "about:blank" });
@@ -8701,45 +8761,46 @@ try {
       }
     }, 10000);
     if (await browserOf(id) !== browser) throw new Error("the blank navigation replaced the fixture's browser");
-    const out = await cef(`devCloseBrowserKeepingWindow(${jsLiteral(browser)})`);
+    const out = await driver.engine("devCloseBrowserKeepingWindow", browser);
     if (out?.error) throw new Error(out.error);
     if (out.tabsBefore !== 1) throw new Error(`the fixture did not retain one native tab: ${JSON.stringify(out)}`);
     if (!out.scheduled || !out.cachedIsScheduled) throw new Error(`the close left no Browser scheduled for deletion in the cache: ${JSON.stringify(out)}`);
     if (out.acquiredIsScheduled || (out.windowOpen && !out.acquired)) throw new Error(`BrowserFor answered with a Browser scheduled for deletion: ${JSON.stringify(out)}`);
     await sleep(1500);
-    if (!(await s(`!!s.windows["${mainId}"]?.tabIds.length`))) throw new Error("the run's own window lost its tabs");
+    if (!(await driver.read(async s => !!s.windows[mainId]?.tabIds.length))) throw new Error("the run's own window lost its tabs");
     if (appLog.join().includes("Check failed: !IsDeleteScheduled()")) throw new Error("a tab went into a Browser scheduled for deletion");
-    await evalApp(`const s = ac.store.getState(); if (s.windows[${jsLiteral(windowId)}]) s.closeWindow(${jsLiteral(windowId)}); return true`);
+    await driver.read(s => !!s.windows[windowId]).then(open => open && driver.closeWindow(windowId));
     return out;
   });
 
   await check("closed-tabs-own-lists", async () => {
     let windowId = await appUp("app-closed-tabs.out.log");
-    const s = (expr) => evalApp(`const s = ac.store.getState(); return ${expr}`);
-    const entries = (id) => evalApp(`return ac.webviews.get(${jsLiteral(id)})?.navigationEntries().then((e) => e.map((x) => { const u = new URL(x.url); return u.pathname + u.search; })) ?? null`);
+    const entries = (id) => driver.page(id, "navigationEntries").then(entries => entries.map(entry => { const url = new URL(entry.url); return url.pathname + url.search; }));
     const onSamePage = async (tag) => {
-      const id = await evalApp(`return ac.store.getState().newTab(${jsLiteral(windowId)}, { url: ${jsLiteral(`${base}/a?${tag}`)} })`);
-      await until(`A?${tag}`, async () => (await s(`s.tabs["${id}"]?.title === "Page A" && !s.live["${id}"]?.isLoading && !!ac.webviews.get("${id}")`)) || null, 15000);
-      await evalApp(`ac.store.getState().navigate(${jsLiteral(id)}, ${jsLiteral(`${base}/b?same`)}, { userInitiated: true }); return true`);
-      await until(`B from A?${tag}`, async () => (await s(`s.tabs["${id}"]?.title === "Page B" && s.live["${id}"]?.canGoBack && !s.live["${id}"]?.isLoading`)) || null, 15000);
+      const id = await driver.command("newTab", windowId, { url: `${base}/a?${tag}` });
+      await until(`A?${tag}`, async () => (await driver.read(async s => s.tabs[id]?.title === "Page A" && !s.live[id]?.isLoading && await driver.mounted(id))) || null, 15000);
+      await driver.command("navigate", id, `${base}/b?same`, { userInitiated: true });
+      await until(`B from A?${tag}`, async () => (await driver.read(async s => s.tabs[id]?.title === "Page B" && s.live[id]?.canGoBack && !s.live[id]?.isLoading)) || null, 15000);
       return id;
     };
     const a = await onSamePage("first-closed"), b = await onSamePage("second-closed");
     await sleep(1000);
-    const closed = Object.fromEntries(await evalApp(`const s = ac.store.getState(); s.closeTab(${jsLiteral(a)}); s.closeTab(${jsLiteral(b)});
-      return ac.store.getState().closedTabs.filter((c) => c.tabId === ${jsLiteral(a)} || c.tabId === ${jsLiteral(b)}).map((c) => [c.tabId, c.id])`));
+    const closed = Object.fromEntries(await driver.closeTab(a).then(() => driver.closeTab(b)).then(() => driver.read(s => s.closedTabs.filter(c => c.tabId === a || c.tabId === b).map(c => [c.tabId, c.id]))));
     if (!closed[a] || !closed[b]) throw new Error(`closed entries: ${JSON.stringify(closed)}`);
     await sleep(1500);
     const reopen = async (entryId, expected) => {
-      const id = await evalApp(`const s = ac.store.getState(); const before = new Set(Object.keys(s.tabs));
-        s.restoreClosed(${jsLiteral(entryId)}, ${jsLiteral(windowId)});
-        const id = Object.keys(ac.store.getState().tabs).find((t) => !before.has(t)); ac.store.getState().activate(id); return id`);
+      const id = await driver.read(s => new Set(Object.keys(s.tabs))).then(async before => {
+          await driver.command("restoreClosed", entryId, windowId);
+          const id = await driver.read(s => Object.keys(s.tabs).find(t => !before.has(t)));
+          await driver.activate(id);
+          return id;
+        });
       const list = await until(`the reopened tab's list`, async () => {
         const e = await entries(id);
         return e?.includes("/b?same") ? e : null;
       }, 15000);
       if (JSON.stringify(list) !== JSON.stringify(expected)) throw new Error(`reopened ${entryId}: ${JSON.stringify(list)}, not ${JSON.stringify(expected)}`);
-      await evalApp(`ac.store.getState().closeTab(${jsLiteral(id)}); return true`);
+      await driver.closeTab(id);
       return list;
     };
     const first = await reopen(closed[a], ["/a?first-closed", "/b?same"]);
@@ -8751,79 +8812,18 @@ try {
     return { first, afterQuit: second };
   });
 
-  await check("js-reload-keeps-pages", async () => {
-    const windowId = await appUp("app-js-reload.out.log");
-    const path = `/b?kept-${Date.now()}`;
-    const visits = async () => JSON.parse(await cef(`engineCall("ac_history_query", "", "{}")`)).entries.filter((e) => e.u === `${base}${path}`).map((e) => e.v.length);
-    const id = await evalApp(`return ac.store.getState().newTab(${jsLiteral(windowId)}, { url: ${jsLiteral(`${base}${path}`)} })`);
-    await until("the page", async () => (await state()).tabs.find((t) => t.id === id && t.title === "Page B" && !t.loading), 15000);
-    await until("its visit", async () => (await visits()).length || null);
-    await sleep(2000);
-    const pooled = await evalApp(`return !!globalThis.expo.modules.SolaraTabPool?.available()`);
-    const page = await pageFor(id, path);
-    const expected = pooled ? `${base}${path}-pushed` : `${base}${path}`;
-    await evalApp(`setTimeout(() => { try { globalThis.nativeModuleProxy.DevSettings.reload(); } catch {} }, 50); return true`);
-    await sleep(300);
-    if (pooled) await cdp(page, "Runtime.evaluate", { expression: `history.pushState(null, "", ${jsLiteral(`${path}-pushed`)})` });
-    await sleep(1200);
-    await until("the reloaded app", async () => {
-      try {
-        return await evalApp(`const s = ac.store.getState(); return Object.keys(s.windows).length > 0 && !!s.historyReady.default && !!ac.webviews.get(${jsLiteral(id)})`, 3000);
-      } catch (e) {
-        if (exited) throw e;
-        return null;
-      }
-    }, 60000);
-    await sleep(2000);
-    const out = { loads: served.get(path), visits: await visits(), url: (await state()).tabs.find((t) => t.id === id)?.url };
-    if (out.loads !== 1 || JSON.stringify(out.visits) !== "[1]" || out.url !== expected) throw new Error(`after the reload: ${JSON.stringify(out)}`);
-    return out;
-  });
-
-  await check("quit-js-stall", async () => {
-    const windowId = await appUp("app-quit-stall.out.log");
-    const started = Date.now();
-    await evalApp(`ac.shell.devKeyEquivalent(${jsLiteral(windowId)}, { key: "q", keyCode: 12, modifiers: ["command"], focus: "window" });
-      const t = Date.now(); while (Date.now() - t < 2000) {}
-      ac.actions.openUrls([${jsLiteral(`${base}/d?stalled`)}], ${jsLiteral(windowId)}); return true`, 5000).catch(() => null);
-    await until("the app to exit", async () => exited, 20000);
-    const exitMs = Date.now() - started;
-    if (!savedSession().includes("d?stalled")) throw new Error(`the quit didn't wait for the app's save (exited after ${exitMs} ms)`);
-    const tab = await restored("d?stalled");
-    return { exitMs, restored: tab.url };
-  });
-
-  await check("quit-js-hung", async () => {
-    const windowId = await appUp("app-quit-hung.out.log");
-    await evalApp(`ac.store.getState().updateSettings({ warnBeforeQuitting: false });`);
-    const from = appLog.join().length;
-    const started = Date.now();
-    void instance.eval(`ac.shell.devKeyEquivalent(${jsLiteral(windowId)}, { key: "q", keyCode: 12, modifiers: ["command"], focus: "window" });
-      for (;;) {}`, { timeout: 1000 }).catch(() => null);
-    try {
-      const line = await until("the quit alert's log", async () => appLog.join().slice(from).split("\n").find((l) => l.includes("[shell] quit alert:")) ?? null, 6000);
-      const ms = Date.now() - started;
-      if (ms > 6000) throw new Error(`the alert came after ${ms} ms`);
-      if (exited) throw new Error("the app quit without the answer");
-      return { ms, line: line.slice(line.indexOf("[shell]")) };
-    } finally {
-      child.kill("SIGKILL");
-      await until("the hung app gone", async () => exited, 10000).catch(() => null);
-    }
-  });
-
   await check("extension-tab-empty-window", async () => {
     if (exited) await launch("app3.out.log");
     await until("the app", async () => {
       try {
-        return await evalApp(`return globalThis.expo.modules.SolaraCEF.engineInfo()`, 3000);
+        return await driver.engine("engineInfo");
       } catch (e) {
         if (exited) throw e;
         return null;
       }
     }, 90000);
     const windowId = await until("a window", async () => (await state()).windowId, 30000);
-    const installed = await exts(`install(${jsLiteral(extPath)}, "")`);
+    const installed = await driver.engine("exts.install", extPath, "");
     if (installed?.error) throw new Error(installed.error);
     try {
       const worker = await extensionWorker(installed.id, "tabs.create");
@@ -8835,9 +8835,9 @@ try {
         });
         return made.result?.value ?? made.exceptionDetails?.exception?.description;
       };
-      await evalApp(`const s = ac.store.getState(); Object.keys(s.windows).filter((id) => id !== ${jsLiteral(windowId)}).forEach((id) => s.closeWindow(id));
-        s.closeTabs([...s.windows[${jsLiteral(windowId)}].tabIds]); return true`);
-      await until("one app window", async () => ((await evalApp(`return Object.keys(ac.store.getState().windows).length`)) === 1 ? true : null), 10000);
+      await closeOthers(windowId);
+      await driver.command("closeTabs", await driver.read(s => s.windows[windowId].tabIds));
+      await until("one app window", async () => ((await driver.read(workspace => { return Object.keys(workspace.windows).length })) === 1 ? true : null), 10000);
       const empty = await until("the window without pages", async () => {
         const s = await state();
         return s.windowId === windowId && s.tabs.every((t) => !t.url) ? s : null;
@@ -8852,7 +8852,7 @@ try {
         return s.active === tabs[0]?.id && tabs[0].title === "Page E" && !tabs[0].loading ? { s, tabs } : null;
       };
       const { s: after, tabs: appTabs } = await until("the extension's tab shown as an app tab", shownTab, 10000)
-        .catch(async (e) => { throw new Error(`${e.message}; tabs.create: ${created}; strips ${JSON.stringify(await cef(`tabStrips()`))}`); });
+        .catch(async (e) => { throw new Error(`${e.message}; tabs.create: ${created}; strips ${JSON.stringify(await driver.engine("tabStrips"))}`); });
       await sleep(1500);
       const opened = appTabs[0];
       const chromeTab = JSON.parse((await cdp(worker, "Runtime.evaluate", {
@@ -8861,7 +8861,7 @@ try {
         awaitPromise: true,
         returnByValue: true,
       })).result.value);
-      const strips = (await cef(`tabStrips()`)).strips.filter((st) => st.appWindow === windowId);
+      const strips = (await driver.engine("tabStrips")).strips.filter((st) => st.appWindow === windowId);
       const strip = strips.find((st) => st.tabs.some((t) => t.key === opened.id));
       const out = {
         appTabs: (await state()).tabs.filter((t) => t.url?.includes("e?empty-window")).length,
@@ -8884,12 +8884,12 @@ try {
         out.loads !== 1 && "the page loaded more than once",
       ].filter(Boolean);
       if (wrong.length) throw new Error(`${wrong.join("; ")}: ${JSON.stringify(out)}`);
-      await evalApp(`const s = ac.store.getState(); Object.keys(s.windows).forEach((id) => s.closeWindow(id)); return true`);
-      await until("no app windows", async () => ((await evalApp(`return Object.keys(ac.store.getState().windows).length`)) === 0 ? true : null), 10000);
+      await closeOthers(null);
+      await until("no app windows", async () => ((await driver.read(workspace => { return Object.keys(workspace.windows).length })) === 0 ? true : null), 10000);
       await sleep(1000);
       const noWindow = await create(`${base}/e?no-window`);
       await sleep(1500);
-      const stateWithoutWindow = await evalApp(`const s = ac.store.getState(); return Object.values(s.tabs).filter((tab) => tab.url?.includes("e?no-window")).map((tab) => [tab.id, tab.adoptId]);`);
+      const stateWithoutWindow = await driver.read(workspace => { const s = workspace; return Object.values(s.tabs).filter((tab) => tab.url?.includes("e?no-window")).map((tab) => [tab.id, tab.adoptId]); });
       if (String(noWindow).startsWith("{")) {
         assert.equal(stateWithoutWindow.length, 1);
         assert.match(stateWithoutWindow[0][1], /^tab:/);
@@ -8897,33 +8897,33 @@ try {
       return { placeholderTabs: empty.tabs.length, tabsCreate: created, appTab: opened.id, ...out,
         noWindow: { tabsCreate: noWindow, adopted: stateWithoutWindow } };
     } finally {
-      await exts(`uninstall(${jsLiteral(installed.id)}, "")`).catch(() => null);
+      await driver.engine("exts.uninstall", installed.id, "").catch(() => null);
     }
   });
 
   await check("traffic-lights-steady", async () => {
-    const w = (await state()).windowId ?? (await evalApp(`return ac.actions.openWindow()`));
+    const w = (await state()).windowId ?? (await driver.openWindow());
     if (!w) throw new Error("no window to work in");
     await sleep(1000);
-    const W = jsLiteral(w);
+    const W = w;
     const logLength = () => (existsSync(lightsLog) ? readFileSync(lightsLog, "utf8").length : 0);
     const from = logLength();
     const run = async (body, settle = 500) => {
-      const result = await evalApp(body);
+      const result = await body;
       await sleep(settle);
       return result;
     };
     const tabs = [];
-    for (let i = 0; i < 4; i++) tabs.push(await run(`return ac.store.getState().newTab(${W}, { url: ${jsLiteral(`${base}/a?lights${i}`)} })`));
-    for (const id of [tabs[0], tabs[2], tabs[1], tabs[3]]) await run(`ac.actions.switchToTab(${jsLiteral(id)}); return true`);
-    await run(`return ac.store.getState().createSplit([${jsLiteral(tabs[2])}, ${jsLiteral(tabs[3])}])`);
-    await run(`ac.store.getState().closeTab(${jsLiteral(tabs[3])}); return true`);
-    const describe = () => evalApp(`return expo.modules.SolaraWindowShell.describe(${W}).then(JSON.parse)`);
+    for (let i = 0; i < 4; i++) tabs.push(await run(driver.command("newTab", w, { url: `${base}/a?lights${i}` })));
+    for (const id of [tabs[0], tabs[2], tabs[1], tabs[3]]) await run(driver.activate(id));
+    await run(driver.split([tabs[2], tabs[3]]));
+    await run(driver.closeTab(tabs[3]));
+    const describe = () => windowShell(W).then(JSON.parse);
     const before = await describe();
     const dock = async (open) => {
-      await run(`ac.store.getState().toggleSidebar(${W}); return true`, 0);
+      await run(driver.command("toggleSidebar", w), 0);
       await until(`sidebar ${open ? "opened" : "closed"}`, async () =>
-        evalApp(`return ac.store.getState().windows[${W}]?.sidebarOpen === ${jsLiteral(open)}`));
+        driver.read(workspace => { return workspace.windows[W]?.sidebarOpen === open }));
       return until(`sidebar ${open ? "docked" : "away"}`, async () => {
         const info = await describe();
         if (!info?.sidebar || info.sidebarDock?.moving) return null;
@@ -8933,14 +8933,14 @@ try {
       }, 5000);
     };
     const closed = await dock(false);
-    await run(`ac.actions.switchToTab(${jsLiteral(tabs[0])}); return true`);
+    await run(driver.activate(tabs[0]));
     const reopened = await dock(true);
     assert.equal(before.trafficLights.length, 3);
     assert.deepEqual(closed.trafficLights, before.trafficLights);
     assert.deepEqual(reopened.trafficLights, before.trafficLights);
-    for (const id of [tabs[0], tabs[1], tabs[2]]) await run(`ac.store.getState().closeTab(${jsLiteral(id)}); return true`);
-    const other = await run(`return ac.actions.openWindow()`);
-    await run(`ac.store.getState().closeWindow(${jsLiteral(other)}); return true`);
+    for (const id of [tabs[0], tabs[1], tabs[2]]) await run(driver.closeTab(id));
+    const other = await run(driver.openWindow({}));
+    await run(driver.closeWindow(other));
     const lines = readFileSync(lightsLog, "utf8").slice(from).split("\n").filter(Boolean);
     const samples = lines.map((line) => line.match(/ -> (.*?) \| /)?.[1] ?? line);
     assert.ok(lines.some((line) => line.includes(" layout -> ")), "no traffic-light layout was logged");
@@ -8955,7 +8955,7 @@ try {
     await launch("app-args.out.log", {}, ["-NSAppSleepDisabled", "YES", "-ApplePersistenceIgnoreState", "YES"]);
     await until("the relaunched app", async () => {
       try {
-        return await evalApp(`return globalThis.expo.modules.SolaraCEF.engineInfo()`, 3000);
+        return await driver.engine("engineInfo");
       } catch (e) {
         if (exited) throw e;
         return null;
@@ -8972,21 +8972,21 @@ try {
   await check("extension-action-defaults-relaunch", async () => {
     await appUp("app-action-defaults.out.log");
     await showPersonalProfile();
-    const chromium = Number((await cef("engineInfo()")).chromiumVersion.split(".")[0]);
+    const chromium = Number((await driver.engine("engineInfo")).chromiumVersion.split(".")[0]);
     assert.ok(chromium > 0, "Chromium major version");
     const restoresDefaults = chromium < 158;
-    const dir = join(scratch, "action-defaults-extension");
+    const dir = join(data, "action-defaults-extension");
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "manifest.json"), JSON.stringify({ manifest_version: 3, name: "Action defaults fixture", version: "1.0", action: { default_title: "Manifest action", default_popup: "popup.html" }, background: { service_worker: "worker.js" } }));
     writeFileSync(join(dir, "popup.html"), "<!doctype html><title>Manifest popup</title>");
     writeFileSync(join(dir, "worker.js"), "chrome.runtime.onInstalled.addListener(() => {});");
-    const installed = await exts(`install(${jsLiteral(dir)}, "")`);
+    const installed = await driver.engine("exts.install", dir, "");
     if (!installed?.id) throw new Error(`install: ${JSON.stringify(installed)}`);
     const id = installed.id;
     try {
       const tab = await openTab(`${base}/e?action-defaults`, "Page E");
-      const shown = () => evalApp(`return expo.modules.SolaraToolbar.devExtensionActionState(${jsLiteral(tab.id)}, ${jsLiteral(id)});`);
-      await exts(`configure(${jsLiteral(id)}, "", { pinned: true })`);
+      const shown = () => drive("extensionState", { tabId: tab.id, id }).then(result => result.state);
+      await driver.engine("exts.configure", id, "", { pinned: true });
       const manifest = await until("manifest action state through the watcher", shown);
       assert.equal(manifest.title, "Manifest action");
       assert.equal(manifest.popup, `chrome-extension://${id}/popup.html`);
@@ -9016,11 +9016,11 @@ try {
       if (restoresDefaults) assert.ok(after.icon?.startsWith("data:image/png;base64,"));
       else assert.equal(after.icon, "");
       const browser = await browserOf(tab.id);
-      const states = await evalApp(`return globalThis.expo.modules.SolaraChromeUI.actionStates(${jsLiteral(browser)}, [${jsLiteral(id)}])`);
+      const states = await engine("chrome.actionStates", browser, [id]);
       assert.deepEqual(states[id], after);
       return { startup: after, savedDefaultsRestored: restoresDefaults, chromium };
     } finally {
-      await exts(`uninstall(${jsLiteral(id)}, "")`).catch(() => null);
+      await driver.engine("exts.uninstall", id, "").catch(() => null);
     }
   });
 
@@ -9029,30 +9029,30 @@ try {
     await showPersonalProfile();
     const names = ["Alpha Keeper", "Bravo Notes", "Charlie Helper", "Delta Recorder"];
     const dirs = names.map((name) => {
-      const dir = join(scratch, `owner-ext-${name.replace(/\W/g, "")}`);
+      const dir = join(data, `owner-ext-${name.replace(/\W/g, "")}`);
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, "manifest.json"), JSON.stringify({ manifest_version: 3, name, version: "1.0", action: { default_popup: "popup.html", default_title: name }, background: { service_worker: "worker.js" } }));
       writeFileSync(join(dir, "popup.html"), `<!doctype html><title>${name}</title><p>${name}</p>`);
       writeFileSync(join(dir, "worker.js"), "chrome.runtime.onInstalled.addListener(() => {});");
       return dir;
     });
-    const work = await evalApp(`return ac.store.getState().createProfile({ name: "Owner Work" })`);
-    const play = await evalApp(`return ac.store.getState().createProfile({ name: "Owner Play" })`);
+    const work = await driver.command("createProfile", { name: "Owner Work" });
+    const play = await driver.command("createProfile", { name: "Owner Play" });
     const profiles = { personal: "", work, play };
-    for (const id of [work, play]) await evalApp(`return ac.actions.openWindow({ profileId: ${jsLiteral(id)}, url: ${jsLiteral(`${base}/b?owner-${id}`)} })`);
+    for (const id of [work, play]) await driver.openWindow({ profileId: id, url: `${base}/b?owner-${id}` });
     const listIn = async (p) => {
-      const result = await exts(`list(${jsLiteral(p)})`);
+      const result = await driver.engine("exts.list", p);
       if (result?.error) throw new Error(`list ${p}: ${result.error}`);
       return (result?.extensions ?? []).filter((x) => names.includes(x.name));
     };
     const pinnedNames = (list) => list.filter((x) => x.pinned).map((x) => x.name).sort();
-    const shownPins = (p) => evalApp(`return expo.modules.SolaraToolbar.devExtensionCatalog().then(({ lists }) => lists[${jsLiteral(p)}]?.filter((e) => ${jsLiteral(names)}.includes(e.name) && e.pinned).map((e) => e.name).sort() ?? null);`);
+    const shownPins = (p) => extensionCatalog().then(lists => lists[p]?.filter(e => names.includes(e.name) && e.pinned).map(e => e.name).sort() ?? null);
     const want = { personal: names.slice(), work: [names[0], names[2]], play: [names[3]] };
     const ids = {};
     for (const [key, p] of Object.entries(profiles)) {
       ids[key] = {};
       for (const dir of dirs) {
-        const installed = await exts(`install(${jsLiteral(dir)}, ${jsLiteral(p)})`);
+        const installed = await driver.engine("exts.install", dir, p);
         if (!installed?.id) throw new Error(`install in ${key}: ${JSON.stringify(installed)}`);
         ids[key][installed.name ?? ""] = installed.id;
       }
@@ -9060,7 +9060,7 @@ try {
         const l = await listIn(p);
         return l.length === 4 && l.every((x) => x.hasAction !== false) ? l : null;
       }, 15000);
-      for (const ext of list) await exts(`configure(${jsLiteral(ext.id)}, ${jsLiteral(p)}, { pinned: ${jsLiteral(want[key].includes(ext.name))} })`);
+      for (const ext of list) await driver.engine("exts.configure", ext.id, p, { pinned: want[key].includes(ext.name) });
     }
     const before = {};
     for (const [key, p] of Object.entries(profiles)) before[key] = pinnedNames(await listIn(p));
@@ -9068,7 +9068,7 @@ try {
     await launch("app-pins-owner.out.log");
     await until("the relaunched app", async () => {
       try {
-        return await evalApp(`return globalThis.expo.modules.SolaraCEF.engineInfo()`, 3000);
+        return await driver.engine("engineInfo");
       } catch (e) {
         if (exited) throw e;
         return null;
@@ -9076,7 +9076,7 @@ try {
     }, 90000);
     mainWindow = await until("a window", async () => (await state()).windowId, 30000);
     const windows = await until("Personal, Work and Play windows restored", async () => {
-      const w = await evalApp(`return Object.values(ac.store.getState().windows).filter((w) => !w.incognito && w.kind !== "small").map((w) => w.profileId)`);
+      const w = await driver.read(workspace => { return Object.values(workspace.windows).filter((w) => !w.incognito && w.kind !== "small").map((w) => w.profileId) });
       return ["default", work, play].every((profile) => w.includes(profile)) ? w : null;
     }, 30000);
     const firstShown = {};
@@ -9087,7 +9087,7 @@ try {
     const engineAfter = {};
     for (const [key, p] of Object.entries(profiles)) engineAfter[key] = pinnedNames(await listIn(p));
     const toggled = (await listIn(work)).find((x) => x.name === names[1]);
-    await evalApp(`return ac.extensions.setPinned(${jsLiteral(work)}, ${jsLiteral(toggled.id)}, true).then(() => true)`);
+    await setPinned(work, toggled.id, true);
     await sleep(2000);
     const afterToggle = { work: await shownPins(work), workEngine: pinnedNames(await listIn(work)), personal: await shownPins(""), play: await shownPins(play) };
     const out = { windows, before, firstShown, shownAfter, engineAfter, afterToggle };
@@ -9108,21 +9108,21 @@ try {
   await check("extension-pins-after-relaunch", async () => {
     await appUp("app-pins.out.log");
     await showPersonalProfile();
-    const installed = await exts(`install(${jsLiteral(extPath)}, "")`);
+    const installed = await driver.engine("exts.install", extPath, "");
     const listed = async () => {
-      const result = await exts(`list("")`);
+      const result = await driver.engine("exts.list", "");
       if (result?.error) throw new Error(`list: ${result.error}`);
       return (result?.extensions ?? []).find((x) => x.id === installed.id) ?? null;
     };
     try {
       await until("the fixture listed with its action", async () => ((await listed())?.hasAction ? true : null), 10000);
-      await exts(`configure(${jsLiteral(installed.id)}, "", { pinned: true })`);
+      await driver.engine("exts.configure", installed.id, "", { pinned: true });
       const pinnedBefore = (await listed())?.pinned === true;
       await stopApp();
       await launch("app-pins.out.log");
       await until("the relaunched app", async () => {
         try {
-          return await evalApp(`return globalThis.expo.modules.SolaraCEF.engineInfo()`, 3000);
+          return await driver.engine("engineInfo");
         } catch (e) {
           if (exited) throw e;
           return null;
@@ -9130,7 +9130,7 @@ try {
       }, 90000);
       mainWindow = await until("a window", async () => (await state()).windowId, 30000);
       await until("the Personal window restored", personalWindow, 30000);
-      const shown = () => evalApp(`return expo.modules.SolaraToolbar.devExtensionCatalog().then(({ lists }) => { const x = lists[""]?.find((e) => e.id === ${jsLiteral(installed.id)}); return x ? { pinned: !!x.pinned } : null; });`);
+      const shown = () => extensionCatalog().then(lists => { const x = lists[""]?.find(e => e.id === installed.id); return x ? { pinned: !!x.pinned } : null; });
       await until("the app's first extension list", shown, 20000);
       await sleep(3000);
       const afterRelaunch = await shown();
@@ -9139,7 +9139,7 @@ try {
       if (afterRelaunch?.pinned !== true || !engineAfter) throw new Error(`the Personal pin was lost after relaunch: ${JSON.stringify({ afterRelaunch, engineAfter })}`);
       return { pinnedBefore, afterRelaunch, engineAfter };
     } finally {
-      await exts(`uninstall(${jsLiteral(installed.id)}, "")`).catch(() => null);
+      await driver.engine("exts.uninstall", installed.id, "").catch(() => null);
     }
   });
 
@@ -9150,16 +9150,16 @@ try {
     await launch("app4.out.log", { SOLARA_CONTEXT_MENU_LOG: menuLog });
     await until("the relaunched app", async () => {
       try {
-        return await evalApp(`return globalThis.expo.modules.SolaraCEF.engineInfo()`, 3000);
+        return await driver.engine("engineInfo");
       } catch (e) {
         if (exited) throw e;
         return null;
       }
     }, 90000);
     mainWindow = await until("a window", async () => (await state()).windowId, 30000);
-    await evalApp(`ac.actions.openUrls([${jsLiteral(`${base}/a?menu`)}], ${jsLiteral(mainWindow)}); return true`);
+    await driver.openUrls([`${base}/a?menu`], mainWindow);
     const tab = await until("A", async () => (await state()).tabs.find((t) => t.url?.endsWith("/a?menu") && !t.loading));
-    await evalApp(`ac.actions.switchToTab(${jsLiteral(tab.id)}); return true`);
+    await driver.activate(tab.id);
     await sleep(500);
     const t = await pageFor(tab.id, "/a?menu");
     const rightClick = async () => {
@@ -9185,40 +9185,40 @@ try {
   await check("context-menu-incognito", async () => {
     const menuLog = join(scratch, "context-menu.json");
     const tab = await until("A", async () => (await state()).tabs.find((t) => t.url?.endsWith("/a?menu") && !t.loading));
-    await evalApp(`ac.actions.switchToTab(${jsLiteral(tab.id)}); return true`);
+    await driver.activate(tab.id);
     const t = await pageFor(tab.id, "/a?menu");
     const box = JSON.parse((await cdp(t, "Runtime.evaluate", { expression: "JSON.stringify(document.getElementById('next').getBoundingClientRect())", returnByValue: true })).result.value);
     const at = { x: box.x + 3, y: box.y + box.height / 2, button: "right", clickCount: 1 };
-    const windowsBefore = await evalApp(`return Object.keys(ac.store.getState().windows)`);
-    const tabsBefore = await evalApp(`return Object.keys(ac.store.getState().tabs)`);
+    const windowsBefore = await driver.read(workspace => { return Object.keys(workspace.windows) });
+    const tabsBefore = await driver.read(workspace => { return Object.keys(workspace.tabs) });
     writeFileSync(`${menuLog}.pick`, "Open Link in Incognito Window\t0\n");
     await cdp(t, "Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y });
     await cdp(t, "Input.dispatchMouseEvent", { type: "mousePressed", ...at });
     await cdp(t, "Input.dispatchMouseEvent", { type: "mouseReleased", ...at });
-    const newTabs = () => evalApp(`const s = ac.store.getState(), before = new Set(${jsLiteral(tabsBefore)});
+    const newTabs = () => driver.read(workspace => { const s = workspace, before = new Set(tabsBefore);
       return Object.values(s.tabs).filter((t) => !before.has(t.id)).map((t) => ({ id: t.id, url: t.url, title: t.title, windowId: t.windowId,
-        incognito: !!s.windows[t.windowId]?.incognito, newWindow: !${jsLiteral(windowsBefore)}.includes(t.windowId) }))`);
+        incognito: !!s.windows[t.windowId]?.incognito, newWindow: !windowsBefore.includes(t.windowId) })) });
     const landed = await until("the link's page in the app", async () => (await newTabs()).find((t) => t.url?.endsWith("/b") && t.title === "Page B") ?? null, 15000)
       .catch(async (e) => { throw new Error(`${e.message}; new tabs ${JSON.stringify(await newTabs())}`); });
     await sleep(500);
     const all = await newTabs();
     if (!landed.incognito || !landed.newWindow || all.some((x) => !x.incognito)) throw new Error(`Open Link in Incognito Window: ${JSON.stringify(all)}`);
-    await evalApp(`ac.store.getState().closeWindow(${jsLiteral(landed.windowId)}); return true`);
+    await driver.closeWindow(landed.windowId);
     return landed;
   });
 
   await check("context-menu-split", async () => {
     const menuLog = join(scratch, "context-menu.json");
     const tab = await until("A", async () => (await state()).tabs.find((t) => t.url?.endsWith("/a?menu") && !t.loading));
-    await evalApp(`ac.actions.switchToTab(${jsLiteral(tab.id)}); return true`);
+    await driver.activate(tab.id);
     await sleep(500);
     const t = await pageFor(tab.id, "/a?menu");
-    const tabsBefore = await evalApp(`return Object.keys(ac.store.getState().tabs)`);
-    const groupsBefore = await evalApp(`return Object.keys(ac.store.getState().groups)`);
-    const result = () => evalApp(`const s = ac.store.getState(), before = new Set(${jsLiteral(tabsBefore)}), groupsBefore = new Set(${jsLiteral(groupsBefore)});
+    const tabsBefore = await driver.read(workspace => { return Object.keys(workspace.tabs) });
+    const originalGroups = await driver.read(workspace => { return Object.keys(workspace.groups) });
+    const result = () => driver.read(workspace => { const s = workspace, before = new Set(tabsBefore), groupsBefore = new Set(originalGroups);
       const opened = Object.values(s.tabs).filter((t) => !before.has(t.id)).map((t) => ({ id: t.id, url: t.url, windowId: t.windowId }));
-      const split = Object.values(s.splits).find((v) => v.tabIds.includes(${jsLiteral(tab.id)})) ?? null;
-      return { opened, split, newGroups: Object.keys(s.groups).filter((g) => !groupsBefore.has(g)) }`);
+      const split = Object.values(s.splits).find((v) => v.tabIds.includes(tab.id)) ?? null;
+      return { opened, split, newGroups: Object.keys(s.groups).filter((g) => !groupsBefore.has(g)) } });
     const openInSplit = async (path) => {
       const box = JSON.parse((await cdp(t, "Runtime.evaluate", { expression: `(() => { const a = document.getElementById('next'); a.setAttribute('href', ${jsLiteral(path)}); return JSON.stringify(a.getBoundingClientRect()); })()`, returnByValue: true })).result.value);
       const at = { x: box.x + 3, y: box.y + box.height / 2, button: "right", clickCount: 1 };
@@ -9239,7 +9239,7 @@ try {
     const c = second.r.opened.find((x) => x.url?.endsWith("/b?split-2"));
     if (second.r.opened.length !== 2 || second.r.split?.tabIds.join() !== [tab.id, c.id].join() || second.r.newGroups.length || second.requests !== 1 || !second.referer?.endsWith("/a?menu"))
       throw new Error(`Open Link in Split View from a split page: ${JSON.stringify(second)}`);
-    await evalApp(`ac.store.getState().closeTabs(${jsLiteral([b.id, c.id])}); return true`);
+    await driver.command("closeTabs", [b.id, c.id]);
     return { split: second.r.split.tabIds, kept: b.id, requests: [first.requests, second.requests], referer: second.referer };
   });
   // MARK: Camera and microphone (the 0.2.21 crash: Allow on a camera + microphone prompt aborted the app)
@@ -9260,7 +9260,7 @@ try {
       await launch("app-media.out.log", {}, [], { app: mediaApp, switches: "--solara-test-system-media-permission=ask" });
       await until("the media copy", async () => {
         try {
-          return await evalApp(`return globalThis.expo.modules.SolaraCEF.engineInfo()`, 3000);
+          return await driver.engine("engineInfo");
         } catch (e) {
           if (exited) throw e;
           return null;
@@ -9273,9 +9273,9 @@ try {
         async open(path, title) {
           const url = `http://media${++site}.localhost:${port}${path}`;
           const before = new Set((await state()).tabs.map((t) => t.id));
-          await evalApp(`ac.actions.openUrls([${jsLiteral(url)}], ${jsLiteral(mainWindow)}); return true`);
+          await driver.openUrls([url], mainWindow);
           const tab = await until(`a tab for ${url}`, async () => (await state()).tabs.find((t) => !before.has(t.id) && t.title === title && !t.loading), 15000);
-          await evalApp(`ac.actions.switchToTab(${jsLiteral(tab.id)}); return true`);
+          await driver.activate(tab.id);
           await until("it shown", async () => (await state()).active === tab.id);
           return { ...tab, target: await until("its page", () => pageTarget(url), 10000) };
         },
@@ -9325,8 +9325,8 @@ try {
         const request = await until("the prompt", () => media.prompt(tab.id), 10000);
         await promptAnswer(tab.id, "permission", request.id, "accept");
         await promptAnswer(tab.id, "permission", request.id, "accept");
-        await cef(`resolvePermission(${jsLiteral(request.id)}, "accept", true)`);
-        await cef(`resolvePermission(${jsLiteral(request.id)}, "deny", true)`);
+        await driver.engine("resolvePermission", request.id, "accept", true);
+        await driver.engine("resolvePermission", request.id, "deny", true);
         const answer = await media.answered(tab.target);
         if (answer.state !== "ok" || answer.audio?.[0] !== "live" || answer.video?.[0] !== "live") throw new Error(`getUserMedia: ${JSON.stringify(answer)}`);
         await media.js(tab.target, `navigator.requestMIDIAccess({ sysex: true }).then(() => (window.__midi = "granted"), (e) => (window.__midi = e.name)); true`);

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, utimesSync, writeFileSync, existsSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, utimesSync, writeFileSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appArg, outputArg, ...rest] = process.argv.slice(2);
 assert.ok(appArg && outputArg && rest.length === 0, "usage: node apps/browser/scripts/report-bug-test.mjs <Debug app> <fresh output directory>");
@@ -35,9 +35,9 @@ const stop = async (code) => {
 for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) process.once(signal, () => void stop(code));
 const budget = setTimeout(() => { rep.record("eight-minute run budget", { error: new Error("deadline exceeded") }); void stop(1); }, 480000);
 
-const run = (source, timeout = 3000) => {
+const run = (action, args = {}) => {
   assert.ok(!stopped && app?.stillOwned(), "owned instance exited");
-  return app.eval(source, { timeout });
+  return app.probe("driver.b", { action, windowId: "w1", ...args });
 };
 const until = async (name, read, accept = Boolean, timeout = 15000) => {
   const end = Date.now() + timeout;
@@ -50,9 +50,17 @@ const until = async (name, read, accept = Boolean, timeout = 15000) => {
   }
   throw new Error(`${name}: deadline exceeded: ${JSON.stringify(last)?.slice(0, 2000)}`);
 };
-const bug = (action, argument = null) => run(`return globalThis.expo.modules.SolaraSettings.devBugReport(${JSON.stringify(action)}, ${JSON.stringify(argument)}).then(JSON.parse);`);
-const tabs = () => run(`const s = ac.store.getState(); return { order: [...(s.windows.w1?.tabIds ?? [])], active: s.windows.w1 ? s.windows.w1.activeTabIds[s.windows.w1.profileId] : null,
-  urls: Object.fromEntries(Object.values(s.tabs).map((t) => [t.id, t.url])), windows: Object.fromEntries(Object.entries(s.windows).map(([id, w]) => [id, { small: w.kind === "small", tabIds: [...w.tabIds] }])) };`);
+const bug = (operation, argument = null) => run("bugReport", { operation, argument });
+const tabs = async () => {
+  const s = await app.probe("settings.workspace", { action: "state" });
+  const main = s.windows.w1;
+  return {
+    order: main?.tabIds ?? [],
+    active: main ? main.activeTabIds[main.profileId] : null,
+    urls: Object.fromEntries(Object.values(s.tabs).map((t) => [t.id, t.url])),
+    windows: Object.fromEntries(Object.entries(s.windows).map(([id, w]) => [id, { small: w.kind === "small", tabIds: w.tabIds }])),
+  };
+};
 const query = (url) => Object.fromEntries(new URL(url).searchParams.entries());
 const check = async (name, fn) => {
   if (!await rep.check(name, fn)) throw new Error(`stopping after ${name}`);
@@ -110,22 +118,17 @@ const start = (data, env, { fresh = true } = {}) => launch(appPath, {
   data, fresh, keepData: true, onboarded: true, probe: true, env: { ...nativeEnv, ...env },
   ...(fresh ? { session: fixtureSession } : {}),
   files: { "bench-offline": "1" },
-  ready: "return !!globalThis.acPerf && !!ac.store.getState().windows.w1 && !!globalThis.expo?.modules?.SolaraSettings?.devBugReport;",
+}).then(async (instance) => {
+  app = instance;
+  await app.waitForSnapshot({}, (s) => s.windows.some((w) => w.id === "w1" && w.chromeWindowNumber));
+  return instance;
 });
 const quit = async () => { if (app) await app.quit(); app = null; };
 
-const bar = () => run("return globalThis.__nativeActionBar.driverState().then(JSON.parse);", 1000);
+const bar = () => run("bar", { operation: "state" });
 const acquirePanel = async () => {
-  await until("panel native field attached", () => run(`
-    const f = acPerf.findFibers("NativeOmniboxBar", 200).find(f => f.memoizedProps.variant === "panel" && !f.memoizedProps.idle);
-    if (!f) return false;
-    for (let h = f.memoizedState; h; h = h.next) {
-      const handle = h.memoizedState?.current;
-      if (typeof handle?.driverState === "function") { globalThis.__nativeActionBar = handle; return true; }
-    }
-    return false;
-  `));
-  await run("return globalThis.__nativeActionBar.focus().then(() => true);");
+  await until("panel native field attached", bar, (s) => s.fieldAttached);
+  await run("bar", { operation: "focus" });
   return until("panel native ownership", bar, (s) => s.variant === "panel" && s.focused && s.fieldAttached && s.nativeActions === true);
 };
 
@@ -145,42 +148,44 @@ try {
   });
 
   await check("Help › Report a Bug… opens the filled-in form in a new foreground tab", async () => {
-    const help = await run('return expo.modules.SolaraApp.devMenuItems("Help", null);');
-    const item = help.find((i) => i.title === "Report a Bug…");
+    const item = await run("reportMenu");
+    assert.equal(item.title, "Report a Bug…");
     assert.ok(item && item.enabled && !item.hidden && item.key === "", `menu item: ${JSON.stringify(item)}`);
     const before = await tabs();
-    const url = await openedTab("menu report tab", before, () => run('return expo.modules.SolaraApp.devMenuItems("Help", ["Report a Bug…"]);'));
+    const url = await openedTab("menu report tab", before, () => run("reportMenuPress"));
     expectIssue(url);
   });
 
   await check("the command bar's Report a Bug row opens the same form", async () => {
-    await run('const s = ac.store.getState(); s.activate("a"); s.openPanel("w1", ""); return true;');
+    await app.probe("page.driver", { action: "activate", windowId: "w1", tabId: "a" });
+    await run("openPanel");
     await acquirePanel();
-    await run(`return globalThis.__nativeActionBar.clear().then(() => globalThis.__nativeActionBar.type("Report a Bug")).then(() => true);`);
+    await run("bar", { operation: "clear" });
+    await run("bar", { operation: "type", text: "Report a Bug" });
     const value = await until("reportBug row", bar, (s) => s.items.some((row) => row.kind === "action" && row.id === "reportBug"));
     const index = value.items.findIndex((row) => row.kind === "action" && row.id === "reportBug");
     assert.equal(value.items[index].title, "Report a Bug");
-    await run('return globalThis.__nativeActionBar.key("PageUp", {}).then(() => true);');
-    for (let row = 0; row < index; row++) await run('return globalThis.__nativeActionBar.key("ArrowDown", {}).then(() => true);');
+    await run("bar", { operation: "key", key: "PageUp" });
+    for (let row = 0; row < index; row++) await run("bar", { operation: "key", key: "ArrowDown" });
     await until("reportBug selected", bar, (s) => s.items[s.selected]?.id === "reportBug");
     const before = await tabs();
-    const url = await openedTab("command bar report tab", before, () => run('return ac.shell.devTypeKeys("w1", "\\r", 5);'));
+    const url = await openedTab("command bar report tab", before, () => app.probe("input.key", { windowId: "w1", key: "\r", keyCode: 36, modifiers: [], responder: true }));
     expectIssue(url);
   });
 
   await check("the layout field follows the window's tab layout", async () => {
-    await run('ac.store.getState().updateSettings({ tabLayout: "top" }); return true;');
+    await run("tabLayout", { layout: "top" });
     const top = await until("top layout", () => bug("url", "w1"), (r) => r.url && query(r.url).layout === "Top tabs");
     expectIssue(top.url, { layout: "Top tabs" });
-    await run('ac.store.getState().updateSettings({ tabLayout: "sidebar" }); return true;');
+    await run("tabLayout", { layout: "sidebar" });
     await until("sidebar layout", () => bug("url", "w1"), (r) => r.url && query(r.url).layout === "Sidebar");
   });
 
   await check("from Little Solara the report opens in its main window", async () => {
-    const small = await run('return ac.store.getState().createWindow({ url: "about:blank#small", small: true });');
+    const { id: small } = await run("reportWindow", { small: true });
     await until("small window", tabs, (t) => t.windows[small]?.small);
     const before = await tabs();
-    const url = await openedTab("routed report tab", before, () => run(`return expo.modules.SolaraApp.devWorkspaceMenuCommand(${JSON.stringify(small)}, "reportBug", null);`));
+    const url = await openedTab("routed report tab", before, () => run("reportBug", { windowId: small }));
     expectIssue(url);
     const after = await tabs();
     assert.deepEqual(after.windows[small].tabIds, before.windows[small].tabIds, "Little Solara gets no tab");
@@ -206,9 +211,11 @@ try {
     const [x, y, w, h] = state.prompt.frame;
     const [px, py, pw, ph] = state.prompt.parentFrame;
     assert.ok(x >= px && y >= py && x + w <= px + pw && y + h <= py + ph, "inside its window");
-    const shot = await bug("snapshot", join(output, "crash-prompt.png"));
+    const shot = await bug("snapshot");
     assert.equal(shot.written, true, "prompt snapshot written");
-    await run(`return ac.shell.devSnapshotWindow("w1", ${JSON.stringify(join(output, "crash-prompt-window.png"))});`, 10000).catch(() => false);
+    copyFileSync(join(app.data, shot.artifact), join(output, "crash-prompt.png"));
+    const { artifact } = await app.probe("view.capture", { windowId: "w1" });
+    copyFileSync(join(app.data, artifact), join(output, "crash-prompt-window.png"));
   });
 
   await check("Report fills the crash field and shows the report in Finder", async () => {
@@ -258,10 +265,10 @@ try {
     ips(reports, `${executable}-2026-11-19-111502.ips`, { time: Date.now() / 1000 + 10 });
     app = await start(crashed, { SOLARA_DEV_CRASH_REPORTS_DIR: reports }, { fresh: false });
     await until("prompt shown", () => bug("state"), (s) => s.prompt.shown);
-    const other = await run('return ac.store.getState().createWindow({ url: "about:blank#other" });');
+    const { id: other } = await run("reportWindow", { small: false });
     await until("second window", tabs, (t) => !!t.windows[other]);
-    await run('return expo.modules.SolaraApp.devWorkspaceMenuCommand("w1", "closeWindow", null);');
-    const state = await until("prompt close receipt", () => bug("state"), (s) => !s.prompt.shown && s.answered === "closed");
+    await run("closeWindow");
+    const state = await until("prompt close receipt", () => run("bugReport", { operation: "state", windowId: other }), (s) => !s.prompt.shown && s.answered === "closed");
     assert.equal(state.lastOpened, null, "closing answers nothing");
     await quit();
   });

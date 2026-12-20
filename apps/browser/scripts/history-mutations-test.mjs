@@ -5,8 +5,10 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
-import { launchWithReactNative as launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
+import { copyFileSync, realpathSync } from "node:fs";
+import { pageProbe } from "../../../scripts/lib/page-probe.mjs";
+import { historyProbe } from "../../../scripts/lib/history-probe.mjs";
+import { launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appPath] = process.argv.slice(2);
 if (!appPath || resolve(appPath).startsWith("/Applications/")) {
@@ -32,8 +34,7 @@ let app;
 
 try {
   app = await launch(resolve(appPath), { data: join(scratch, "data"), onboarded: true, keepData: true });
-  await app.ready({ test: "return !!globalThis.expo?.modules?.SolaraPages?.devPages" });
-  const evaluate = (body) => app.eval(body, { timeout: 12_000 });
+  let driver = await historyProbe(app);
   const until = async (description, check) => {
     const end = Date.now() + 25_000;
     while (Date.now() < end) {
@@ -44,37 +45,28 @@ try {
     }
     throw new Error(description);
   };
-  const windowId = await evaluate("return Object.keys(ac.store.getState().windows)[0]");
-  const sheets = await evaluate(`const cef = expo.modules.SolaraCEF;
-    return cef.chromeWindows().then((windows) => cef.devWindow(windows.find((window) => window.hasRoot).window, "alertSheets:1"));`);
-  assert.equal(sheets, "1");
-  const other = await evaluate('return ac.store.getState().createProfile({ name: "History fixture" })');
-  const otherEngine = await evaluate(`return ac.store.getState().profiles[${jsLiteral(other)}].dataId ?? ${jsLiteral(other)}`);
-  const move = (profile) => evaluate(`ac.store.getState().switchProfile(${jsLiteral(windowId)}, ${jsLiteral(profile)}); return true`);
-  const openHistory = () => evaluate(`const id = ${jsLiteral(windowId)}; ac.store.getState().setFocusedWindow(id);
-    ac.pages.openInternalPage("history", id); return true`);
-  const action = (name, url = null) =>
-    evaluate(`return expo.modules.SolaraPages.devHistoryMutation(${jsLiteral(windowId)}, ${jsLiteral(name)}, ${jsLiteral(url)})`);
+  const { windowId } = driver;
+  assert.equal((await app.probe("window.fixture", { windowId, action: "enableSheets" })).enabled, true);
+  const { id: other } = await driver.settings.write("create", { name: "History fixture" });
+  const otherEngine = (await driver.settings.workspace()).profiles[other].dataId ?? other;
+  const move = (profileId) => driver.settings.workspace("switchProfile", { windowId, profileId });
+  const openHistory = () => driver.open();
+  const action = (name, url = null) => driver.mutate(name, url);
   const page = async () => {
-    const tabId = await evaluate(`const w = ac.store.getState().windows[${jsLiteral(windowId)}]; return w?.activeTabIds?.[w.profileId] ?? null`);
-    const json = await evaluate("return expo.modules.SolaraPages.devPages()");
-    return JSON.parse(json).pages.find((row) => row.kind === "history" && row.tabId === tabId);
+    const w = (await driver.settings.workspace()).windows[windowId];
+    return (await driver.pages()).find((row) => row.kind === "history" && row.tabId === w.activeTabIds[w.profileId]);
   };
-  const rows = async (engine) => {
-    const json = await evaluate(`return expo.modules.SolaraPages.devHistoryPage(${jsLiteral(engine)}, "", null, 100)`);
-    return JSON.parse(json).rows.map((row) => row.url);
-  };
+  const rows = async (engine) => (await driver.page("", null, 100, engine)).rows.map((row) => row.url);
   const seed = async (engine, urls) => {
-    const payload = JSON.stringify({ rows: urls.map((url) => ({ u: url, t: "Fixture", n: 1, l: url === older ? now - 7200_000 : now })) });
-    const result = await evaluate(`return expo.modules.SolaraCEF.engineCall("ac_history_import", ${jsLiteral(engine)}, ${jsLiteral(payload)})`);
-    assert.equal(JSON.parse(result).error, undefined);
+    const result = await driver.seed(urls.map((u) => ({ u, t: "Fixture", n: 1, l: u === older ? now - 7200_000 : now })), engine);
+    assert.equal(result.error, undefined);
   };
   const select = async (url, refocus = null) => {
     const shown = await until("History rows did not appear", async () => {
       const history = await page();
       return history && hasURL(history.shown, url) && history;
     });
-    assert.equal(await evaluate(`return expo.modules.SolaraPages.devHistorySelect(${jsLiteral(shown.tabId)}, ${jsLiteral(url)})`), true);
+    assert.equal(await driver.select(shown.tabId, url), true);
     if (!refocus) assert.equal(await action("deleteSelected"), true);
     await until("native confirmation did not open", async () => {
       if (await action("confirmationOpen")) return true;
@@ -87,9 +79,13 @@ try {
   };
   await seed(otherEngine, [recent, selected, single, older]);
   await seed("", [recent, selected, single, older]);
-  const web = await evaluate(`const s = ac.store.getState(); const tab = s.newTab(${jsLiteral(windowId)}, { url: ${jsLiteral(origin + "/cookie")} }); s.activate(tab); return tab`);
-  const hasCookie = () => evaluate(`const view = ac.webviews.get(${jsLiteral(web)});
-    return view ? view.evaluate("post('result', JSON.stringify(document.cookie.includes('library_fixture=')))") : false;`);
+  const web = await pageProbe(app).openTab(windowId, origin + "/cookie");
+  await pageProbe(app).activate(windowId, web);
+  const hasCookie = async () => {
+    const target = await app.page(origin + "/cookie");
+    try { return await target.eval("document.title === 'History mutation fixture' && document.cookie.includes('library_fixture=')"); }
+    finally { await target.close(); }
+  };
   await until("cookie fixture did not load", hasCookie);
   await openHistory();
 
@@ -98,7 +94,7 @@ try {
     assert.deepEqual((await page()).selected, [selected]);
     assert.ok(hasURL(await rows(""), selected));
     await move(other);
-    await until("profile did not switch", () => evaluate(`return ac.store.getState().windows[${jsLiteral(windowId)}].profileId === ${jsLiteral(other)}`));
+    await until("profile did not switch", async () => (await driver.settings.workspace()).windows[windowId].profileId === other);
     assert.equal(await action("confirm"), true);
     await until("stale confirmation did not close", async () => !await action("confirmationOpen"));
     await sleep(250);
@@ -108,17 +104,14 @@ try {
   });
 
   await rep.check("switching away and back retires the original confirmation", async () => {
-    await evaluate(`ac.runCommand({ command: "newWindow", arg: null, windowId: ${jsLiteral(windowId)} }); return true`);
-    const second = await until("second window did not open", () =>
-      evaluate(`return Object.keys(ac.store.getState().windows).find((id) => id !== ${jsLiteral(windowId)})`));
-    const focus = (id) => evaluate(`ac.store.getState().setFocusedWindow(${jsLiteral(id)}); return true`);
-    await until("second native window did not attach", () =>
-      evaluate("return expo.modules.SolaraCEF.chromeWindows().then((windows) => windows.filter((window) => window.hasRoot).length >= 2)"));
+    await driver.call("historyWindow");
+    const second = await until("second window", async () => Object.keys((await driver.settings.workspace()).windows).find((id) => id !== windowId));
+    const focus = (id) => driver.call("historyFocus", { windowId: id });
+    await until("two Chrome windows", async () => (await app.snapshot()).chromeWindows.filter((w) => w.hasRoot).length >= 2);
     await focus(windowId);
     await select(selected, () => focus(windowId));
     await focus(second);
-    await until("focus did not switch", () =>
-      evaluate(`return ac.store.getState().ui.focusedWindowId === ${jsLiteral(second)}`));
+    await until("focus did not switch", async () => (await app.snapshot()).focusedWindowId === second);
     await focus(windowId);
     assert.equal(await action("confirm"), true);
     await until("confirmation did not close", async () => !await action("confirmationOpen"));
@@ -161,18 +154,17 @@ try {
     assert.ok(hasURL(await rows(""), older));
     assert.ok(hasURL(await rows(otherEngine), recent));
     for (const path of untouched) assert.equal(readFileSync(path, "utf8"), "other profile fixture");
-    await evaluate(`ac.store.getState().activate(${jsLiteral(web)}); return true`);
+    await pageProbe(app).activate(windowId, web);
     assert.equal(await hasCookie(), true);
   });
 
   await rep.check("Profiles clears only the profile displayed in Settings", async () => {
-    await evaluate(`ac.openSettings("profiles", ${jsLiteral(other)}); return true`);
+    await driver.settings.open("profiles", other);
     await until("the selected profile did not open in Settings", async () => {
-      const state = await evaluate('return expo.modules.SolaraSettings.devSettings("state", null).then(JSON.parse)');
+      const state = await driver.settings.ui("state");
       return state.window && state.pane === "profiles";
     });
-    const args = JSON.stringify({ id: other, kinds: ["history"], since: now - 3_600_000 });
-    const result = await evaluate(`return expo.modules.SolaraSettings.devSettingsWrites("clear", ${jsLiteral(args)}).then(JSON.parse)`);
+    const result = await driver.settings.write("clear", { id: other, kinds: ["history"], since: now - 3_600_000 });
     assert.equal(result.cleared, true);
     assert.ok(!hasURL(await rows(otherEngine), recent));
     assert.ok(hasURL(await rows(otherEngine), older));
@@ -180,7 +172,7 @@ try {
   });
 
   await rep.check("quit begins before confirmation and leaves both profiles intact on relaunch", async () => {
-    await evaluate(`ac.store.getState().setFocusedWindow(${jsLiteral(windowId)}); return true`);
+    await driver.call("historyFocus");
     await openHistory();
     await select(older);
     const started = await action("confirmOnQuit").catch((error) => {
@@ -190,29 +182,27 @@ try {
     assert.equal(started, true);
     await app.quit();
     app = await launch(resolve(appPath), { data: join(scratch, "data"), keepData: true });
-    await app.ready({ test: "return !!globalThis.expo?.modules?.SolaraPages?.devPages" });
-    assert.equal(await evaluate('return expo.modules.SolaraCEF.ensureProfile("")'), true);
-    assert.equal(await evaluate('return expo.modules.SolaraCEF.ensureProfile(' + jsLiteral(otherEngine) + ')'), true);
+    driver = await historyProbe(app);
+    assert.equal(await driver.ensure(""), true);
+    assert.equal(await driver.ensure(otherEngine), true);
     assert.ok(hasURL(await rows(""), older));
     assert.ok(hasURL(await rows(otherEngine), older));
   });
 
 
   await rep.check("repeating the same Safari history import after relaunch preserves the original visits", async () => {
-    const archive = fileURLToPath(new URL("../../../packages/import/fixtures/safari/Safari Export.zip", import.meta.url));
-    const drive = (name, arg = null) =>
-      evaluate(`return expo.modules.SolaraSettings.devImport(${jsLiteral(name)}, ${jsLiteral(arg)})`);
+    const archive = join(realpathSync(app.data), "Safari Export.zip");
+    copyFileSync(fileURLToPath(new URL("../../../packages/import/fixtures/safari/Safari Export.zip", import.meta.url)), archive);
     const load = async () => {
-      await evaluate('ac.runCommand({ command: "importBrowserData", arg: null, windowId: null }); return true;');
-      await until("import window did not open", async () => (await drive("state")).step === "choose");
-      await drive("target", "default");
-      const receipt = await app.eval(`return expo.modules.SolaraSettings.devImport("safariExport", ${jsLiteral(archive)})`, { timeout: 25_000 });
+      await driver.settings.write("openImport");
+      await until("import window did not open", async () => (await driver.settings.imports("state")).step === "choose");
+      await driver.settings.imports("target", "default");
+      const receipt = await driver.settings.imports("safariExport", archive);
       assert.equal(receipt.step, "done");
       return receipt.counts.history;
     };
     const imported = async () => {
-      const result = await evaluate('return expo.modules.SolaraCEF.engineCall("ac_history_query", "", "{}")');
-      return JSON.parse(result).entries.filter((row) => row.u === "https://newest.safari.example/" || row.u === "https://www.apple.example/maps/")
+      return (await driver.entries()).filter((row) => row.u === "https://newest.safari.example/" || row.u === "https://www.apple.example/maps/")
         .map((row) => [row.u, row.n, row.v]).sort();
     };
     assert.equal(await load(), 2);
@@ -221,7 +211,7 @@ try {
     assert.ok(original.every((row) => row[2].length === 1));
     await app.quit();
     app = await launch(resolve(appPath), { data: join(scratch, "data"), keepData: true });
-    await app.ready({ test: "return !!globalThis.expo?.modules?.SolaraSettings?.devImport" });
+    driver = await historyProbe(app);
     const repeated = await load();
     assert.deepEqual(await imported(), original);
     assert.equal(repeated, 0);
@@ -238,11 +228,12 @@ try {
       url, title: "Legacy replay", visitTimes, lastVisit: visitTimes[1], visits: visitTimes.length,
     })) } });
     const open = (files) => launch(resolve(appPath), { data, onboarded: true, keepData: true, files });
-    const migrationReady = () => until("Default did not finish evaluating legacy history", () =>
-      evaluate('return expo.modules.SolaraSettings.historyMigrationStatus().then(({ ready }) => ready.includes(""))'));
+    const migrationReady = async () => {
+      driver = await historyProbe(app);
+      await until("Default did not finish evaluating legacy history", async () => (await driver.call("historyMigration")).ready.includes(""));
+    };
     const visits = async (url) => {
-      const result = await evaluate('return expo.modules.SolaraCEF.engineCall("ac_history_query", "", "{}")');
-      const row = JSON.parse(result).entries.find((entry) => entry.u === url);
+      const row = (await driver.entries()).find((entry) => entry.u === url);
       return row ? [row.n, [...row.v].sort((a, b) => a - b)] : null;
     };
     const expected = [visitTimes.length, visitTimes];
@@ -253,14 +244,10 @@ try {
     assert.deepEqual(await visits(retained), expected);
     assert.equal(readFileSync(source, "utf8"), fixture);
 
-    const id = await evaluate("return Object.keys(ac.store.getState().windows)[0]");
-    await evaluate(`const id = ${jsLiteral(id)}; ac.store.getState().setFocusedWindow(id);
-      ac.pages.openInternalPage("history", id); return true`);
-    await until("migrated row did not appear in History", async () => {
-      const result = await evaluate("return expo.modules.SolaraPages.devPages()");
-      return JSON.parse(result).pages.some((page) => page.kind === "history" && hasURL(page.shown, removed));
-    });
-    assert.equal(await evaluate(`return expo.modules.SolaraPages.devHistoryMutation(${jsLiteral(id)}, "remove", ${jsLiteral(removed)})`), true);
+    await driver.open();
+    await until("migrated row did not appear in History", async () =>
+      (await driver.pages()).some((page) => page.kind === "history" && hasURL(page.shown, removed)));
+    assert.equal(await driver.mutate("remove", removed), true);
     await until("native removal did not finish", async () => (await visits(removed)) === null);
     await app.quit();
     assert.equal(readFileSync(source, "utf8"), fixture, "the legacy source must survive the deletion and quit");

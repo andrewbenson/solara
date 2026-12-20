@@ -591,10 +591,11 @@ final class ProbeHost {
       guard keys == ["action"] else { throw ProbeFailure.invalidArgument }
       let state = before.stateJSON
       var fields: JSONObject = [:]
-      for key in ["windows", "windowOrder", "tabs", "groups", "profiles", "profileOrder"] { fields[key] = state[key] }
+      for key in ["windows", "windowOrder", "tabs", "groups", "profiles", "profileOrder", "orphanedProfileData", "closedTabs", "live", "find", "splits", "peeks", "ui", "windowUi"] { fields[key] = state[key] }
+      fields["focusedWindowId"] = state["ui"]?["focusedWindowId"]
       let settings = before.settings.values
       fields["settings"] = .object(JSONObject(["tabLayout", "defaultProfileId", "showFullUrl", "sidebarWidth", "appearance", "shortcuts",
-        "warnBeforeQuitting"].compactMap { key in settings[key].map { (key, $0) } }))
+        "warnBeforeQuitting", "newTabPosition", "newTabButtonPosition", "bookmarksBar", "hideBookmarksBarImport"].compactMap { key in settings[key].map { (key, $0) } }))
       let response = try JSONSerialization.jsonObject(with: Data(JSONValue.object(fields).text().utf8))
       return response as? [String: Any] ?? [:]
     case "setConfigFallback":

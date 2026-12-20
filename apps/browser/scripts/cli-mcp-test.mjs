@@ -1,27 +1,23 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { isAlive, launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { isAlive, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const appArg = args.find((arg) => !arg.startsWith("--"));
 if (!appArg) {
-  console.error("usage: node cli-mcp-test.mjs <Solara.dev app> [--python=/path/to/python] [--scratch=/path] [--bundle=/absolute/main.jsbundle] [--keep-data]\n\nRuns a hidden token-control instance and a scripted stdio MCP client through initialization, every tool, default refusals, profile policy, capped untrusted content and Settings revocation. --bundle serves prebuilt JavaScript from the fixture server without starting Metro.");
+  console.error("usage: node cli-mcp-test.mjs <Solara.dev app> [--python=/path/to/python] [--scratch=/path] [--keep-data]\n\nRuns a hidden token-control instance and a scripted stdio MCP client through initialization, every tool, default refusals, profile policy, capped untrusted content and Settings revocation.");
   process.exit(2);
 }
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const python = args.find((arg) => arg.startsWith("--python="))?.slice(9) || "python3";
-const bundlePath = args.find((arg) => arg.startsWith("--bundle="))?.slice(9);
-assert.ok(bundlePath === undefined || isAbsolute(bundlePath), "--bundle must be an absolute path");
-const bundledJs = bundlePath === undefined ? null : readFileSync(bundlePath);
 const scratchRoot = args.find((arg) => arg.startsWith("--scratch="))?.slice(10);
 assert.ok(scratchRoot && isAbsolute(scratchRoot), "--scratch must be an absolute path");
 assert.equal(execFileSync("/usr/libexec/PlistBuddy", ["-c", "Print CFBundleIdentifier", join(resolve(appArg), "Contents/Info.plist")], { encoding: "utf8", timeout: 5000 }).trim(), "network.benson.solara.dev");
-const release = existsSync(join(resolve(appArg), "Contents/Resources/main.jsbundle"));
 mkdirSync(scratchRoot, { recursive: true });
 const scratch = mkdtempSync(join(scratchRoot, "cli-mcp-"));
 const data = join(scratch, "data");
@@ -29,7 +25,6 @@ const keep = args.includes("--keep-data");
 process.env.TMPDIR = scratch;
 if (keep) process.env.AC_KEEP_DATA = "1";
 const deadline = Date.now() + 480_000;
-const metroPort = Number(process.env.METRO_PORT ?? 8081);
 const rep = reporter(join(scratch, "cli-mcp-test.log"), { name: "cli-mcp-test" });
 const clients = [];
 let app;
@@ -175,16 +170,6 @@ function envelope(result) {
 const requestedPages = new Set();
 const server = createServer((req, res) => {
   const pathname = new URL(req.url, "http://fixture.test").pathname;
-  if (bundledJs && pathname === "/status") {
-    res.writeHead(200, { "content-type": "text/plain", "cache-control": "no-store" });
-    res.end("packager-status:running");
-    return;
-  }
-  if (bundledJs && pathname === "/index.bundle") {
-    res.writeHead(200, { "content-type": "application/javascript", "cache-control": "no-store" });
-    res.end(bundledJs);
-    return;
-  }
   const name = pathname.slice(1) || "a";
   requestedPages.add(name);
   res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
@@ -216,29 +201,17 @@ const poll = async (read, accepts, what, milliseconds = 10_000) => {
 };
 const readNames = ["list_tabs", "list_sidebar", "search_history", "read_tab", "screenshot_tab"].sort();
 const actionNames = ["close_tab", "navigate_tab", "open_tab", "sidebar_edit", "delete_group"];
-const mutationState = () => app.eval(`
-  const s = ac.store.getState();
+const mutationState = async () => {
+  const s = await app.probe("settings.workspace", { action: "state" });
   return {
     windows: Object.values(s.windows).map(({ id, profileId, tabIds }) => ({ id, profileId, tabIds })),
     tabs: Object.values(s.tabs).map(({ id, windowId, profileId, customTitle, pinned, pinnedAsRow, tileFolder }) => ({ id, windowId, profileId, customTitle, pinned, pinnedAsRow, tileFolder })),
     groups: s.groups,
   };
-`);
+};
 
 try {
-  if (!bundledJs && !release) {
-    assert.ok(Number.isInteger(metroPort) && metroPort > 0 && metroPort < 65_536, "METRO_PORT must be a valid port");
-    try {
-      const status = await fetch(`http://127.0.0.1:${metroPort}/status`, { signal: AbortSignal.timeout(3000) });
-      assert.ok(status.ok && (await status.text()).includes("packager-status:running"), "server did not report Metro running");
-    } catch (error) {
-      throw new Error(`Metro on :${metroPort} is unavailable; set METRO_PORT to an existing Metro server (${error.message})`);
-    }
-    rep.log(`Metro preflight passed on :${metroPort}`);
-  } else if (bundledJs) {
-    rep.log(`prebuilt JavaScript: ${bundlePath}; fixture port ${server.address().port}`);
-  }
-  app = await launch(resolve(appArg), { data, control: true, session: fixture, onboarded: true, keepData: true, probe: true, metroPort, ...(release && !bundledJs ? { js: "none" } : {}), ...(bundledJs ? { js: `127.0.0.1:${server.address().port}` } : {}), env: { TMPDIR: scratch } });
+  app = await launch(resolve(appArg), { data, control: true, session: fixture, onboarded: true, keepData: true, probe: true, env: { TMPDIR: scratch } });
   deathWatch = setInterval(() => {
     if (!isAlive(app.pid)) for (const client of clients) client.fail(new Error("Solara instance exited"));
   }, 100);
@@ -381,12 +354,7 @@ try {
     assert.ok(app.alive, "MCP EOF closed Solara");
   });
   await rep.check("private windows stay absent and their sidebar operands are refused", async () => {
-    const privateState = await app.eval(`
-      const s = ac.store.getState();
-      const windowId = s.createWindow({ incognito: true, profileId: "default", url: ${JSON.stringify(url("private"))} });
-      const w = ac.store.getState().windows[windowId];
-      return { windowId, profileId: w.profileId, tabId: w.tabIds[0] };
-    `);
+    const privateState = await app.probe("driver.b", { action: "privateFixtureWindow", windowId: "w1", url: url("private") });
     assert.ok(privateState.tabId);
     await poll(async () => requestedPages.has("private"), Boolean, "private fixture page request");
     const state = await read.value("list_sidebar");
@@ -398,7 +366,7 @@ try {
     await act.refused("sidebar_edit", { operation: "tab.move", id: "z", toWindow: privateState.windowId, dry_run: false });
   });
   await rep.check("Settings control revocation refuses reads, history and actions", async () => {
-    await app.eval('ac.store.getState().updateSettings({ cliControl: false }); return true;');
+    await app.probe("driver.b", { action: "revokeCLI", windowId: "w1" });
     await poll(async () => existsSync(join(data, "Chromium", "SolaraControl.json")), (exists) => !exists, "control file removal", 5000);
     for (const name of ["list_tabs", "list_sidebar", "search_history"]) await read.refused(name);
     await act.refused("open_tab", { url: url("forbidden") });

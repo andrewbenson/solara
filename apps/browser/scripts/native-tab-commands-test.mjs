@@ -1,13 +1,14 @@
+import { fixtureProbe } from "../../../scripts/lib/driver-b-probe.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appArg, outputArg] = process.argv.slice(2);
 assert.ok(appArg && outputArg, "usage: node apps/browser/scripts/native-tab-commands-test.mjs <Debug app> <fresh output directory>");
-const baseline = process.argv.includes("--baseline");
+import { pageProbe } from "../../../scripts/lib/page-probe.mjs";
 const appPath = resolve(appArg);
 const output = resolve(outputArg);
 assert.equal(execFileSync("/usr/libexec/PlistBuddy", ["-c", "Print CFBundleIdentifier", join(appPath, "Contents/Info.plist")], { encoding: "utf8", timeout: 5000 }).trim(), "network.benson.solara.dev");
@@ -18,16 +19,18 @@ const server = createServer((request, response) => {
   response.end("<!doctype html><title>Native command Peek</title><p>peek</p>");
 });
 let app;
-let handlerBaseline;
-const run = (body) => app.eval(body, { timeout: 2000 });
-const nativeState = () => run(`
-  const module = expo.modules.SolaraStoreAdapter;
-  const status = module.status();
-  if (!status.active || status.frozen !== false) throw new Error("native workspace ownership required");
-  const snapshot = JSON.parse(module.snapshot());
-  if (!Number.isSafeInteger(snapshot.rev)) throw new Error("native revision unavailable");
+const drive = (action, args = {}) => fixtureProbe(app, { windowId: "w1", action, ...args });
+const nativeState = async () => {
+  const snapshot = await drive("workspaceSnapshot");
+  assert.ok(Number.isSafeInteger(snapshot.rev));
   return snapshot;
-`);
+};
+const windows = async () => (await drive("windowInventory")).windows.map(({ id }) => id);
+const activate = (id) => pageProbe(app).activate("w1", id);
+const settings = (values) => drive("barSettings", { values });
+const workspace = (command, argument) => drive("workspaceCommand", { command, argument });
+const fixture = (name, ...args) => drive("commandFixture", { name, arguments: args });
+
 const active = (state, id = "w1") => {
   const window = state.windows[id];
   return window?.activeTabIds[window.profileId];
@@ -52,12 +55,10 @@ async function capture(label, details = {}) {
   const state = await nativeState();
   const native = await app.snapshot({}, { timeout: 2000 });
   assert.equal(native.consistent, true, `${label}: inconsistent native snapshot`);
-  const windowIds = await run("return ac.shell.windowIds();");
-  const stats = await run("return ac.commandHandlers.stats();");
-  assert.equal(stats.enabled, baseline, `${label}: JS handlers unexpectedly enabled`);
-  if (!baseline) assert.equal(stats.calls, handlerBaseline.calls, `${label}: JS handler made a decision`);
-  assert.equal(stats.blocked, handlerBaseline.blocked, `${label}: command fell through to disabled JS`);
-  const entry = { label, ...state, native, windowIds, handlerBaseline, stats, ...details };
+  const windowIds = await windows();
+  assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false, label);
+  const entry = { label, ...state, native, windowIds, ...details };
+
   evidence.push(entry);
   writeFileSync(join(output, "evidence.json"), JSON.stringify(evidence, null, 2));
   console.log(`PASS ${label}`);
@@ -74,14 +75,8 @@ async function renderedSelection(label, tabId, windowId = "w1") {
   }
   throw new Error(`${label}: rendered native selection did not become ${tabId}; ${JSON.stringify(last)}`);
 }
-const heroState = (tabId) => run(`
-  const fiber = acPerf.findFibers("NativeNewTabHero", 50).find(fiber => fiber.memoizedProps?.windowId === "w1" && fiber.memoizedProps?.tabId === ${JSON.stringify(tabId)});
-  for (let hook = fiber?.memoizedState; hook; hook = hook.next) {
-    const ref = hook.memoizedState?.current;
-    if (ref && typeof ref.driverState === "function") return ref.driverState().then(JSON.parse);
-  }
-  return null;
-`);
+const heroState = (tabId) => drive("bar", { tabId, operation: "state" });
+
 async function focusedHero(tabId, text) {
   const deadline = Date.now() + 12000;
   let last;
@@ -112,20 +107,8 @@ async function focusedPanel(label, text = "", { initialURL = false } = {}) {
   } catch (error) {
     evidence.push({ label, failed: true, expectedText: text, native, error: String(error) });
     writeFileSync(join(output, "evidence.json"), JSON.stringify(evidence, null, 2));
-    const diagnostics = await run(`
-      const state = ac.store.getState();
-      const window = state.windows.w1;
-      const tabId = window?.activeTabIds[window.profileId];
-      return {
-        panel: state.windowUi.w1?.panel,
-        keyTrace: await expo.modules.SolaraApp.devKeyEquivalentTrace(),
-        focusTrace: await expo.modules.SolaraApp.devFocusHandoffTrace(),
-        hero: ac.omnibox.get("w1:hero")?.state() ?? null,
-        panelDriver: ac.omnibox.get("w1:panel")?.state() ?? null,
-        cardAnchor: globalThis.acLayout?.cardAnchors.getState().w1 ?? null,
-        tabId,
-      };
-    `).catch((failure) => ({ error: String(failure) }));
+    const diagnostics = await Promise.allSettled([nativeState(), drive("findTiming"), drive("bar", { operation: "state" })]);
+
     evidence[evidence.length - 1].diagnostics = diagnostics;
     writeFileSync(join(output, "evidence.json"), JSON.stringify(evidence, null, 2));
     throw new Error(`${label}: ${error.message}; last native snapshot ${JSON.stringify(native)}`, { cause: error });
@@ -133,28 +116,26 @@ async function focusedPanel(label, text = "", { initialURL = false } = {}) {
   return native;
 }
 async function press(windowId, key, keyCode, modifiers = ["command"], options = {}) {
-  const result = await run(`return ac.shell.devKeyEquivalent(${JSON.stringify(windowId)}, ${JSON.stringify({ key, keyCode, modifiers, focus: "window", asKey: true, wait: 30, ...options })});`);
+  const result = await drive("keyPress", { windowId, press: { key, keyCode, modifiers, focus: "window", asKey: true, wait: 30, ...options } });
   assert.equal(result.error, undefined, JSON.stringify(result));
   assert.notEqual(result.handledBy, "none", `${key}: shortcut was not handled`);
   return result;
 }
 async function menu(windowId, command, arg = null) {
-  await run(`return expo.modules.SolaraApp.devWorkspaceMenuCommand(${JSON.stringify(windowId)}, ${JSON.stringify(command)}, ${JSON.stringify(arg)});`);
+  await drive("menuCommand", { windowId, command, argument: arg });
 }
-async function setup(body) {
-  await run(`${body}; return true;`);
-}
+
 async function windowAppeared(label, before, trigger) {
   await trigger();
   const state = await until(label, (state) => state.windowOrder.some((id) => !before.includes(id)));
   const id = state.windowOrder.find((id) => !before.includes(id));
-  await until(`${label}: NSWindow`, async () => (await run("return ac.shell.windowIds();")).includes(id));
+  await until(`${label}: NSWindow`, async () => (await windows()).includes(id));
   return id;
 }
 async function closeWindow(windowId, keyboard = false) {
   if (keyboard) await press(windowId, "w", 13, ["command", "shift"]);
   else await menu(windowId, "closeWindow");
-  await until(`${windowId}: store and NSWindow closed`, async (state) => !state.windows[windowId] && !(await run("return ac.shell.windowIds();")).includes(windowId));
+  await until(`${windowId}: store and NSWindow closed`, async (state) => !state.windows[windowId] && !(await windows()).includes(windowId));
 }
 
 try {
@@ -174,37 +155,38 @@ try {
       tabs: ["a", "b", "c", "d"].map((id) => ({ id, url: `about:blank#${id}`, title: id.toUpperCase(), lastActiveAt: Date.now() - 100 * ["a", "b", "c", "d"].indexOf(id) })).concat([{ id: "z", windowId: "w2", url: "about:blank#z", title: "Z" }]),
       settings: { warnBeforeClosingWindow: false, warnBeforeClosingLastTab: false, warnBeforeMovingTabsToProfile: false, sleepInactiveTabs: false, newTabOpens: "page", newTabPosition: "bottom", shareTabsAcrossWindows: false },
     }),
-    ready: "return !!ac.commandHandlers && !!ac.shell.devKeyEquivalent && !!ac.shell.devTypeKeys && !!globalThis.acPerf && !!expo.modules.SolaraApp.devWorkspaceMenuCommand && !!ac.store.getState().windows.w2;",
+
   });
-  handlerBaseline = await run(`const stats = ac.commandHandlers.stats(); ac.commandHandlers.setEnabled(${baseline}); return stats;`);
+
   await until("fixture NSWindows materialized", async () => {
-    const ids = await run("return ac.shell.windowIds();");
+    const ids = await windows();
     return ids.includes("w1") && ids.includes("w2");
   });
-  const nativeLayout = await run('return expo.modules.SolaraWindowShell.nativeLayout("w1");');
+  const { active: nativeLayout } = await drive("layoutActive");
   await capture("native layout and command ownership", { layout: nativeLayout });
-  if (nativeLayout && !baseline) {
-    const inventory = await run('return expo.modules.SolaraApp.devWindowLifecycle("inventory", false);');
+  assert.ok(nativeLayout);
+  {
+    const inventory = await drive("windowInventory");
     const number = inventory.windows.find(({ id }) => id === "w1")?.number;
     assert.ok(Number.isInteger(number), "missing toolbar fixture NSWindow");
     const clickSidebar = async (label, selectedBefore) => {
       await renderedSelection(label, selectedBefore);
       let point;
       await until(label + ": native sidebar button laid out", async (state) => {
-        const toolbar = await run('return expo.modules.SolaraToolbar.devToolbar("w1", "a").then(JSON.parse);');
-        point = toolbar?.sidebarButtonPoint;
+        point = (await drive("toolbarPoints", { tabId: "a" })).points?.["button:sidebar"];
+
         return active(state) === selectedBefore && point?.length === 2;
       });
-      const before = await nativeState();
+      const before = await drive("workspaceSnapshot", { trackChanges: true });
       assert.equal(active(before.data), selectedBefore);
       const sidebarOpen = !before.data.windows.w1.sidebarOpen;
       const otherOpen = before.data.windows.w2.sidebarOpen;
-      const hit = await run(`return expo.modules.SolaraCEF.devWindow(${number}, "click:${point.join(",")}");`);
+      const { result: hit } = await drive("windowMouse", { phase: "click", x: point[0], y: point[1] });
       assert.match(hit, /ToolbarButtonView/, `${label}: sidebar toolbar button hit`);
       await until(label, (state) => active(state) === "a" && state.windows.w1.sidebarOpen === sidebarOpen);
       await renderedSelection(label, "a");
       await sleep(300);
-      const { patches } = await run(`return JSON.parse(expo.modules.SolaraStoreAdapter.devWorkspaceChangesProbe(${before.rev}));`);
+      const { patches } = JSON.parse((await drive("workspaceChanges", { since: before.rev })).json);
       assert.ok(Array.isArray(patches), `${label}: native change history unavailable`);
       const changes = (id, initial) => {
         let previous = initial;
@@ -222,17 +204,18 @@ try {
       await capture(label, { hit, toggles });
     };
     await clickSidebar("native toolbar toggles one window's sidebar once", "a");
-    const split = await run('const s = ac.store.getState(); const id = s.createSplit(["a", "b"]); s.activate("b"); return id;');
+    const { id: split } = await drive("splitTabs", { ids: ["a", "b"] });
+    await activate("b");
     assert.ok(split, "sidebar toolbar split created");
     await clickSidebar("unfocused split toolbar activates its pane and toggles once", "b");
-    await setup(`ac.store.getState().separateSplit(${JSON.stringify(split)})`);
+    await drive("separateSplit", { id: split });
     await until("sidebar toolbar split removed", (state) => !state.splits[split]);
   }
-  const pickers = (id = "w1") => run(`return expo.modules.SolaraHosted.tabPickers(${JSON.stringify(id)}).then(JSON.parse);`);
-  const release = () => run(baseline ? "ac.switcher.commitSwitcher(); return true;" : "return expo.modules.SolaraHosted.devReleaseTabSwitcher();");
-  for (const source of ["menu", "bridge", "key"]) {
+  const pickers = async (windowId = "w1") => JSON.parse((await drive("pickerState", { windowId })).json);
+  const release = () => drive("releasePicker");
+  for (const source of ["menu", "workspace", "key"]) {
     if (source === "menu") await menu("w1", "searchTabs");
-    if (source === "bridge") await run('ac.runCommand({command:"searchTabs",windowId:"w1"}); return true;');
+    if (source === "workspace") await workspace("searchTabs");
     if (source === "key") await press("w1", "a", 0, ["command", "shift"]);
     await until("search focus " + source, async () => (await pickers()).search?.typing);
     await capture("native search " + source, { picker: await pickers() });
@@ -242,7 +225,7 @@ try {
   const switcherActivations = (state) =>
     state.windows.w1.tabIds.map((id) => [id, state.tabs[id].lastActiveAt]);
   for (const backward of [false, true]) {
-    const step = (direction) => run(`ac.runCommand({command:"tabSwitcher",arg:${JSON.stringify(direction)},windowId:"w1"}); return true;`);
+    const step = (direction) => workspace("tabSwitcher", direction);
     await step(backward ? "backward" : "forward");
     await until("switcher delay and native rows", async () => (await pickers()).switcher?.ids.length > 1);
     const before = (await pickers()).switcher;
@@ -269,29 +252,34 @@ try {
     assert.deepEqual(switcherActivations(repeated), switcherActivations(settled), "repeated release does not activate a tab");
     await capture("native switcher direction/release once", { backward, target, before, next });
   }
-  await setup('ac.store.getState().activate("c")');
-  await run('return expo.modules.SolaraApp.devPostKey("w1", "`", 50, ["control"]);');
+  await activate("c");
+  await drive("postKeys", { presses: [{ key: "`", keyCode: 50, modifiers: ["control"] }] });
   await until("real switcher key hold", async () => (await pickers()).switcher?.ids.length > 1);
   const keyed = (await pickers()).switcher;
-  if (baseline) await release(); else await run('return expo.modules.SolaraApp.devPostModifiers("w1");');
+  await drive("postModifiers");
   await until("modifier release selects", state => active(state) === keyed.ids[keyed.index]);
   await capture("real switcher key and modifier release");
-  await run('ac.runCommand({command:"tabSwitcher",windowId:"w1"}); ac.store.getState().activate("c"); return true;');
+  await workspace("tabSwitcher");
+  await activate("c");
   await release();
   assert.equal(active((await nativeState()).data), "c", "unrelated activation invalidates the pending switch");
-  await setup('ac.store.getState().activate("a")');
+  await activate("a");
 
   const pageValue = async (expression) => {
-    const page = await app.page((target) => target.url === "about:blank#a");
-    try { return await page.eval(expression); } finally { page.close(); }
+    const source = expression.startsWith("({") ? `post("result", JSON.stringify(${expression}))` : `${expression}\npost("result", "true")`;
+    const { value } = await drive("fixturePage", { method: "evaluate", arguments: [source], tabId: "a" });
+    return typeof value === "string" ? JSON.parse(value) : value;
+
   };
-  for (const source of ["menu", "bridge", "key"]) {
-    await setup('const s = ac.store.getState(); s.closePanel("w1"); s.activate("a"); s.updateSettings({addressBar:"toolbar",commandBarPlacement:"centred"})');
+  for (const source of ["menu", "workspace", "key"]) {
+    await drive("closeCommandPanel");
+    await activate("a");
+    await settings({ addressBar: "toolbar", commandBarPlacement: "centred" });
     if (source === "menu") await menu("w1", "focusCommandBar");
-    if (source === "bridge") await run('ac.runCommand({command:"focusCommandBar",windowId:"w1"}); return true;');
+    if (source === "workspace") await workspace("focusCommandBar");
     if (source === "key") await press("w1", "l", 37, ["command"], {focus:"page"});
     await focusedPanel(`${source} Command Bar owns native focus`, "about:blank#a", { initialURL: true });
-    await run('return ac.shell.devTypeKeys("w1", "retained focus text", 5);');
+    await drive("typeKeys", { text: "retained focus text" });
     await focusedPanel(`${source} immediate typing replaces selected URL`, "retained focus text");
     await menu("w1", "focusCommandBar");
     const again = await focusedPanel(`${source} repeated Command Bar preserves edits`, "retained focus text");
@@ -299,11 +287,11 @@ try {
     assert.deepEqual(field.fieldSelection, {start:0,end:"retained focus text".length});
     await capture(`${source} Command Bar preserves text and selects all`, {again});
   }
-  await setup('ac.store.getState().closePanel("w1")');
+  await drive("closeCommandPanel");
 
   const keyPress = (key, keyCode, after = 0) => ({ key, keyCode, modifiers: ["command"], after });
-  const postKeys = (presses) => run(`return expo.modules.SolaraApp.devPostKeys("w1", ${JSON.stringify(presses)});`);
-  await run('return ac.shell.focusWindow("w1");');
+  const postKeys = (presses) => drive("postKeys", { presses });
+  await drive("focusWindow");
   await pageValue(`
     document.body.innerHTML = '<textarea id="native-command-paste" style="position:fixed;inset:20px;width:400px;height:200px"></textarea>';
     window.nativeCommandPastes = 0;
@@ -321,10 +309,10 @@ try {
   await renderedSelection("Command T", freshTab);
   await capture("Command T creates and selects native tab");
   const focused = await focusedHero(freshTab, "");
-  await run('return ac.shell.devTypeKeys("w1", "native command focus", 5);');
+  await drive("typeKeys", { text: "native command focus" });
   const typed = await focusedHero(freshTab, "native command focus");
   await menu("w1", "focusCommandBar");
-  await run('return ac.shell.devTypeKeys("w1", "hero replacement", 5);');
+  await drive("typeKeys", { text: "hero replacement" });
   await focusedHero(freshTab, "hero replacement");
   await capture("Command Bar on New Tab selects the existing hero text");
   await capture("Command T transfers page focus to native hero and accepts typing", { focusedHero: focused, typedHero: typed });
@@ -340,7 +328,7 @@ try {
     assert.match(native.windows.find((window) => window.id === "w1")?.firstResponder ?? "", /RenderWidgetHostViewCocoa/, label);
     await capture(label, { field });
   };
-  await run('globalThis.nativeModuleProxy.Clipboard.setString("native-paste"); return true;');
+  assert.ok((await drive("omniboxPasteboard", { operation: "seed", text: "native-paste" })).ok);
   await postKeys([keyPress("w", 13), keyPress("v", 9, 30)]);
   await until("Command W closes native hero", (state) => !state.tabs[freshTab] && active(state) === "a");
   await checkPastes("Native hero close restores the page before the first paste", 1);
@@ -369,13 +357,13 @@ try {
   await postKeys([keyPress("v", 9)]);
   await checkPastes("Synchronous placeholder close preserves the next paste", 2);
 
-  await setup('ac.store.getState().updateSettings({ newTabOpens: "commandBar", searchSuggestions: false })');
+  await settings({ newTabOpens: "commandBar", searchSuggestions: false });
   await postKeys([keyPress("t", 17)]);
   state = await until("Command T opens the New Tab panel", (state) => state.windowUi.w1?.panel.newTab?.kind === "list");
   assert.deepEqual(state.windows.w1.tabIds, initial);
   assert.equal(active(state), "a");
   const pagePanel = await focusedPanel("Command T panel owns focus and initial rows");
-  await run('return ac.shell.devTypeKeys("w1", "native panel focus", 5);');
+  await drive("typeKeys", { text: "native panel focus" });
   const typedPanel = await focusedPanel("Command T panel accepts typing", "native panel focus");
   await capture("Command T opens a focused native panel over a page without creating a tab", { pagePanel, typedPanel });
   await postKeys([keyPress("t", 17), keyPress("v", 9, 30)]);
@@ -388,12 +376,12 @@ try {
   await press("w1", "t", 17);
   await until("Immediate typing panel closed", (state) => !state.windowUi.w1?.panel.open);
 
-  await setup('ac.store.getState().updateSettings({ newTabOpens: "page" })');
+  await settings({ newTabOpens: "page" });
   await press("w1", "t", 17);
   state = await until("Blank New Tab fixture", (state) => state.windows.w1.tabIds.some((id) => !initial.includes(id)));
   const emptyTab = active(state);
   await focusedHero(emptyTab, "");
-  await setup('ac.store.getState().updateSettings({ newTabOpens: "commandBar" })');
+  await settings({ newTabOpens: "commandBar" });
   const emptyTabs = state.windows.w1.tabIds;
   state = await until("Command Bar setting presents the blank New Tab panel", (state) => state.windowUi.w1?.panel.open
     && state.windowUi.w1.panel.newTab?.kind === "into" && state.windowUi.w1.panel.newTab.tabId === emptyTab);
@@ -412,11 +400,11 @@ try {
   await press("w1", "t", 17);
   state = await until("Blank New Tab Cmd-T panel toggles closed", (state) => !state.windowUi.w1?.panel.open);
   assert.deepEqual(state.windows.w1.tabIds, emptyTabs);
-  await setup('ac.store.getState().updateSettings({ newTabOpens: "page" })');
+  await settings({ newTabOpens: "page" });
   await press("w1", "w", 13);
   await until("Blank New Tab fixture closed", (state) => !state.tabs[emptyTab] && active(state) === "a");
 
-  await setup('ac.store.getState().activate("a")');
+  await activate("a");
   const beforeDuplicate = Object.keys((await nativeState()).data.tabs);
   await menu("w1", "duplicateTab");
   state = await until("duplicate active tab", (state) => Object.keys(state.tabs).some((id) => !beforeDuplicate.includes(id)));
@@ -434,7 +422,7 @@ try {
   state = await until("Command 9", (state) => active(state) === state.windows.w1.tabIds.at(-1));
   await renderedSelection("Command 9", active(state));
   assert.equal(selected((await capture("Command 9 selects last native row")).native), active(state));
-  await setup('ac.store.getState().activate("b")');
+  await activate("b");
   for (const [label, next, previous, modifiers] of [
     ["Shift Command bracket", ["}", 30], ["{", 33], ["command", "shift"]],
     ["Option Command arrow", ["\uF701", 125], ["\uF700", 126], ["command", "option", "function"]],
@@ -469,31 +457,32 @@ try {
   await capture("Move tab creates a real native window");
   await menu(movedWindow, "moveTabToWindow", "w1");
   await until("move back from new window", (state) => state.tabs.b.windowId === "w1");
-  await setup('ac.store.getState().activate("b")');
+  await activate("b");
   await menu("w1", "moveTabToProfile", "work");
   await until("move profile", (state) => state.tabs.b.profileId === "work" && state.windows.w1.profileId === "work");
   await capture("Move tab to existing profile");
   await menu("w1", "moveTabToProfile", "default");
   await until("move profile back", (state) => state.tabs.b.profileId === "default" && state.windows.w1.profileId === "default");
 
-  await setup('ac.store.getState().activate("a"); ac.store.getState().openPanel("w1", "typed")');
+  await activate("a");
+  await drive("openPanel", { text: "typed" });
   const panelTabs = (await nativeState()).data.windows.w1.tabIds;
   await press("w1", "w", 13);
   state = await until("close panel first", (state) => !state.windowUi.w1?.panel.open);
   assert.deepEqual(state.windows.w1.tabIds, panelTabs);
   await capture("Command W dismisses panel before tab");
-  await setup('ac.store.getState().openPanel("w1", "", { kind: "list" })');
+  await fixture("openPanel", "w1", "", { kind: "list" });
   await until("New Tab panel fixture", (state) => !!state.windowUi.w1?.panel.newTab);
   await press("w1", "w", 13);
   state = await until("close New Tab panel first", (state) => !state.windowUi.w1?.panel.open);
   assert.deepEqual(state.windows.w1.tabIds, panelTabs);
   await capture("Command W dismisses New Tab panel without closing tab");
-  const openedPeek = await run(`return ac.store.getState().openPeek("a", ${JSON.stringify(peekURL)});`);
+  const { id: openedPeek } = await drive("openPeek", { tabId: "a", url: peekURL });
   assert.ok(openedPeek, "HTTP Peek fixture must be accepted");
   state = await until("Peek fixture", (state) => state.peeks.w1?.tabId === openedPeek);
   assert.equal(state.tabs[openedPeek]?.url, peekURL);
   const peekTab = state.peeks.w1.tabId;
-  await setup(`ac.store.getState().setFind(${JSON.stringify(peekTab)}, { open: true, query: "peek" })`);
+  await fixture("setFind", peekTab, { open: true, query: "peek" });
   await press("w1", "w", 13);
   state = await until("close Peek find first", (state) => !state.find[peekTab]?.open);
   assert.equal(state.peeks.w1?.tabId, peekTab);
@@ -504,7 +493,8 @@ try {
   assert.ok(state.tabs.a);
   await capture("Command W dismisses Peek before source tab");
 
-  await setup('ac.store.getState().activate("a"); ac.store.getState().setSelection("w1", ["c", "d"])');
+  await activate("a");
+  await fixture("setSelection", "w1", ["c", "d"]);
   await press("w1", "w", 13);
   state = await until("close selected tabs", (state) => !state.tabs.c && !state.tabs.d);
   assert.ok(state.tabs.a);
@@ -513,7 +503,7 @@ try {
   await press("w1", "t", 17, ["command", "shift"]);
   state = await until("restore selected tabs together", (state) => state.windows.w1.tabIds.filter((id) => ["about:blank#c", "about:blank#d"].includes(state.tabs[id]?.url)).length === 2);
   await capture("Shift Command T restores selected tabs together");
-  await setup('ac.store.getState().activate("a")');
+  await activate("a");
   state = (await nativeState()).data;
   const originalActive = active(state);
   const sourceURL = state.tabs[originalActive].url;
@@ -538,7 +528,7 @@ try {
   const beforeWindow = (await nativeState()).data.windowOrder;
   const madeWindow = await windowAppeared("Command N", beforeWindow, () => press("w1", "n", 45));
   await capture("Command N materializes a distinct native window");
-  await setup(`const s = ac.store.getState(); s.navigate(s.windows[${JSON.stringify(madeWindow)}].activeTabIds[s.windows[${JSON.stringify(madeWindow)}].profileId], "about:blank#new-window")`);
+  await fixture("navigate", active((await nativeState()).data, madeWindow), "about:blank#new-window");
   await closeWindow(madeWindow, true);
   await capture("Shift Command W closes native window");
   const beforeReopen = (await nativeState()).data.windowOrder;
@@ -565,7 +555,10 @@ try {
   writeFileSync(join(output, "result.json"), JSON.stringify({ passed: true, checks: evidence.map((entry) => entry.label) }, null, 2));
 } finally {
   try {
-    if (app) await app.quit();
+    if (app) {
+      await drive("omniboxPasteboard", { operation: "restore" }).catch(() => {});
+      await app.quit();
+    }
   } finally {
     server.closeAllConnections();
     server.close();

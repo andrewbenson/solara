@@ -1,18 +1,18 @@
+import { bookmarkProbe } from "../../../scripts/lib/bookmark-probe.mjs";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 
 export function bookmarkOwnershipAcceptance(host) {
-  const { evalApp, until, scratch, data, stopApp, appUp, crashApp, exts, extensionWorker, cdp } = host;
-  const native = "globalThis.expo.modules.SolaraSettings";
-  const fault = async (value) => JSON.parse(await evalApp(`return ${native}.devBookmarkFault(${JSON.stringify(JSON.stringify(value))})`));
-  const writerState = () => evalApp(`return ${native}.bookmarkWriterState()`);
+  const { current, drive, read, command, until, scratch, data, stopApp, appUp, crashApp, extensionWorker, cdp } = host;
+  const fault = async value => JSON.parse((await drive("bookmarkFault", { input: JSON.stringify(value) })).json);
+  const writerState = () => drive("bookmarkOwner");
   const snapshot = async (profile = "default") => {
-    const value = await evalApp(`return ${native}.bookmarkWriterSnapshot(${JSON.stringify(profile)})`);
+    const value = (await drive("bookmarkWriter", { profileId: profile })).snapshot;
     return { ...value, document: JSON.parse(value.document), facts: JSON.parse(value.facts ?? "{}") };
   };
-  const projection = () => evalApp(`return JSON.parse(${native}.bookmarkProjection())`);
+  const projection = async () => JSON.parse((await drive("bookmarkProjection")).projection);
   const ready = async (profile = "default") => until(`native bookmark ownership and readiness for ${profile}`, async () => {
     if ((await writerState()).state !== "owned") return null;
     try {
@@ -32,8 +32,10 @@ export function bookmarkOwnershipAcceptance(host) {
   const tree = async (engine = "") => fault({ operation: "tree", engine });
   const chromeHas = (id, engine = "") => until(`Chrome bookmark ${id}`, async () => find(await tree(engine), id), 15000);
   const chromeLacks = (id, engine = "") => until(`Chrome removal ${id}`, async () => !find(await tree(engine), id), 15000);
-  const add = async (title, profileId = "default") => evalApp(`return ac.bookmarks.addBookmark(${JSON.stringify({ profileId, title, url: `https://bookmark-activation.example/${randomUUID()}` })})`);
-  const remove = (id, profile = "default") => evalApp(`return ac.bookmarks.removeBookmark(${JSON.stringify(profile)}, ${JSON.stringify(id)})`);
+  const mutate = async (profile, method, ...args) =>
+    bookmarkProbe(current(), profile, await read(s => s.windowOrder[0])).mutate(method, ...args);
+  const add = (title, profileId = "default") => mutate(profileId, "addBookmark", { profileId, title, url: `https://bookmark-activation.example/${randomUUID()}` });
+  const remove = (id, profile = "default") => mutate(profile, "removeBookmark", id);
   const journal = () => JSON.parse(readFileSync(join(data, "bookmarks-pending-native-v1.json"), "utf8")).payload;
   const engineJournal = (engine = "") => journal().engines.find((row) => row.view.engine === engine);
   const assertIsolated = async () => {
@@ -45,11 +47,11 @@ export function bookmarkOwnershipAcceptance(host) {
   let installed;
   const worker = async () => {
     if (!installed) {
-      const directory = join(scratch, "bookmark-owner-extension");
+      const directory = join(data, "bookmark-owner-extension");
       mkdirSync(directory, { recursive: true });
       writeFileSync(join(directory, "manifest.json"), JSON.stringify({ manifest_version: 3, name: "Bookmark owner acceptance", version: "1.0", permissions: ["bookmarks"], background: { service_worker: "worker.js" } }));
       writeFileSync(join(directory, "worker.js"), 'chrome.runtime.onMessage.addListener(() => false); chrome.bookmarks.getTree().then(() => {});\n');
-      installed = await exts(`install(${JSON.stringify(directory)}, "")`);
+      installed = await drive("extensionInstall", { path: directory });
       assert.ok(installed.id, JSON.stringify(installed));
     }
     return extensionWorker(installed.id, "bookmarks.getTree");
@@ -68,22 +70,15 @@ export function bookmarkOwnershipAcceptance(host) {
   return {
     noJSWriter: () => withReady(async () => {
       const before = await projection();
-      const refusals = await evalApp(`
-        const out = [];
-        return ["ac_bookmarks_tree", "ac_bookmarks_apply", "ac_bookmarks_watch"].reduce((previous, name) => previous.then(() =>
-          Promise.resolve().then(() => globalThis.expo.modules.SolaraCEF.engineCall(name, "", '{"ops":[]}'))
-            .then((reply) => { const value = JSON.parse(reply); out.push({ name, refused: typeof value.error === "string" }); })
-            .catch(() => { out.push({ name, refused: true }); })
-        ), Promise.resolve()).then(() =>
-          Promise.resolve().then(() => ${native}.libraryCommand("applyBookmarks", "", {ops: []}))
-            .then(() => { out.push({name: "library", refused: false}); }, () => { out.push({name: "library", refused: true}); })
-        ).then(() => {
-          const s = ac.store.getState();
-          out.push({ name: "workspace mutation API", refused: ac.store.setState === undefined && ac.store.subscribe === undefined });
-          return {out, same: JSON.stringify(ac.store.getState().bookmarks) === JSON.stringify(s.bookmarks)};
-        });`);
-      assert.ok(refusals.out.every((value) => value.refused), JSON.stringify(refusals));
-      assert.equal(refusals.same, true);
+      const initial = await snapshot();
+      const refusals = await drive("bookmarkRefusals");
+      assert.equal(refusals.library, true);
+      for (const name of ["ac_bookmarks_tree", "ac_bookmarks_apply", "ac_bookmarks_watch"]) {
+        const response = await host.engine("engineCall", name, "", '{"ops":[]}');
+        assert.equal(typeof JSON.parse(response).error, "string");
+      }
+      assert.equal((await current().probe("storeUnavailable.state")).reactNativeStarted, false);
+      assert.deepEqual((await snapshot()).document, initial.document);
       const id = await add("Native activation fact");
       const after = await snapshot();
       assert.ok(after.document.nodes[id]);
@@ -99,32 +94,24 @@ export function bookmarkOwnershipAcceptance(host) {
         return current.document.nodes[id]?.title === renamed ? current : null;
       });
       const beforeReload = await projection();
-      const reloadToken = randomUUID();
-      await evalApp(`globalThis.__bookmarkOwnerReloadToken=${JSON.stringify(reloadToken)}; setTimeout(() => globalThis.nativeModuleProxy.DevSettings.reload(), 50); return true`);
-      await until("the reloaded bookmark harness", async () => {
-        try { return await evalApp(`return globalThis.__bookmarkOwnerReloadToken !== ${JSON.stringify(reloadToken)} && !!ac.bookmarks && ${native}.bookmarkWriterState().state === "owned"`, 3000); }
-        catch { return null; }
-      }, 30000);
+      await drive("extensionRefresh");
+      assert.equal((await current().probe("storeUnavailable.state")).reactNativeStarted, false);
       await ready();
       const afterReload = await projection();
-      assert.equal(afterReload.owner, beforeReload.owner, "JS reload reattaches to the same native lifetime");
+      assert.equal(afterReload.owner, beforeReload.owner, "refreshing the extension catalog preserves the native owner");
       assert.equal((await snapshot()).document.nodes[id]?.title, renamed);
       assert.equal(before.owner, afterReload.owner);
       await remove(id);
       await chromeLacks(id);
-      return { refusals, owner: afterReload.owner, nativeFactRecorded: true, extensionReadback: true, reloadRetainedOwner: true };
+      return { refusals, owner: afterReload.owner, nativeFactRecorded: true, extensionReadback: true, refreshRetainedOwner: true };
     }),
 
     ownerRemap: () => withReady(async () => {
       const original = await snapshot();
-      const { alias, other, windowId, previousProfile } = await evalApp(`const s = ac.store.getState();
-        const windowId = s.windowOrder[0];
-        return {
-          alias: s.createProfile({name:"Bookmark shared alias",shareWith:"default"}),
-          other: s.createProfile({name:"Bookmark independent engine"}),
-          windowId,
-          previousProfile: s.windows[windowId].profileId
-        };`);
+      const windowId = await read(s => s.windowOrder[0]);
+      const previousProfile = await read(s => s.windows[windowId].profileId);
+      const alias = await command("createProfile", { name: "Bookmark shared alias", shareWith: "default" });
+      const other = await command("createProfile", { name: "Bookmark independent engine" });
       let id;
       try {
         const shared = await ready(alias);
@@ -141,38 +128,30 @@ export function bookmarkOwnershipAcceptance(host) {
         assert.equal(same.alias.engine, same.original.engine);
         assert.equal(same.alias.revision, same.original.revision);
         assert.deepEqual(same.alias.document.nodes[id], same.original.document.nodes[id]);
-        await evalApp(`const s = ac.store.getState();
-          s.updateProfile(${JSON.stringify(alias)}, {dataId:${JSON.stringify(other)}});
-          s.switchProfile(${JSON.stringify(windowId)}, ${JSON.stringify(alias)});
-          return true;`);
+        await command("updateProfile", alias, { dataId: other });
+        await command("switchProfile", windowId, alias);
         const moved = await until("alias moved to independent engine", async () => {
           try { const value = await snapshot(alias); return value.engine === other && (value.readyForSync ?? value.ready) ? value : null; }
           catch { return null; }
         });
         assert.equal(moved.document.nodes[id], undefined);
-        await evalApp(`ac.store.getState().updateProfile(${JSON.stringify(alias)}, {dataId:"default"}); return true`);
+        await command("updateProfile", alias, { dataId: "default" });
         const returned = await until("alias returned to original engine", async () => {
           try { const value = await snapshot(alias); return value.engine === original.engine && (value.readyForSync ?? value.ready) ? value : null; }
           catch { return null; }
         });
         assert.notEqual(returned.generation, shared.generation);
-        const stale = await evalApp(`return Promise.resolve()
-          .then(() => ${native}.submitBookmarkMutations(${JSON.stringify(alias)}, '[]', ${JSON.stringify(shared.engine)}, ${JSON.stringify(shared.generation)}, "old-remap-binding"))
-          .then(() => false, () => true)`);
+        const stale = (await drive("bookmarkStale", { profileId: alias, engine: shared.engine, generation: shared.generation })).refused;
         assert.equal(stale, true, "A to B to A refuses an old route binding");
-        await evalApp(`const s = ac.store.getState();
-          s.switchProfile(${JSON.stringify(windowId)}, ${JSON.stringify(previousProfile)});
-          s.deleteProfile(${JSON.stringify(alias)});
-          return true;`);
-        await until("deleted alias root removed", () => evalApp(`return !ac.store.getState().bookmarks.roots[${JSON.stringify(alias)}]`));
+        await command("switchProfile", windowId, previousProfile);
+        await command("deleteProfile", alias);
+        await until("deleted alias root removed", async () => !(await projection()).profiles[alias]);
         assert.ok((await snapshot()).document.nodes[id], "remaining alias preserves shared engine bookmarks");
         return { sharedEngine: shared.engine, revokedGeneration: shared.generation, returnedGeneration: returned.generation, staleRefused: stale };
       } finally {
         if (id) await remove(id).catch(() => null);
-        await evalApp(`const s = ac.store.getState();
-          s.switchProfile(${JSON.stringify(windowId)}, ${JSON.stringify(previousProfile)});
-          for (const id of ${JSON.stringify([alias, other])}) if (s.profiles[id]) s.deleteProfile(id);
-          return true;`).catch(() => null);
+        await command("switchProfile", windowId, previousProfile);
+        for (const id of [alias, other]) if (await read(s => s.profiles[id])) await command("deleteProfile", id);
       }
     }),
 
@@ -208,7 +187,7 @@ export function bookmarkOwnershipAcceptance(host) {
         }
         state = await snapshot();
         await fault({ operation: "arm", engine: state.engine, dropID: ids[1] });
-        await evalApp(`return ac.bookmarks.removeBookmarks("default", ${JSON.stringify(ids)})`);
+        await mutate("default", "removeBookmarks", ids);
         const held = await until("held A B C native deletion batch", async () => {
           const value = await fault({ operation: "status" });
           return value.phase === "held" ? value : null;

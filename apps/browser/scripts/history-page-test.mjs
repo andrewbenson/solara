@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
-import { launchWithReactNative as launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
+import { historyProbe } from "../../../scripts/lib/history-probe.mjs";
+import { launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appPath, mode] = process.argv.slice(2);
 assert.ok(appPath && [undefined, "--baseline", "--fallback"].includes(mode),
@@ -34,24 +34,14 @@ async function until(check) {
 
 try {
   app = await launch(resolve(appPath), { data: join(scratch, "data"), onboarded: true });
-  await app.ready({ test: "return !!globalThis.expo?.modules?.SolaraPages?.devPages" });
-  const page = async (text, cursor = null, limit = 100) => {
-    const json = await app.eval(`return expo.modules.SolaraPages.devHistoryPage("", ${jsLiteral(text)}, ${jsLiteral(cursor)}, ${limit})`);
-    return json == null ? null : JSON.parse(json);
-  };
+  const historyDriver = await historyProbe(app);
+  const { page, navigate, select, seed, call } = historyDriver;
   const rows = [...distractors, ...matches];
   for (let i = 0; i < rows.length; i += 200) {
-    const args = JSON.stringify({ rows: rows.slice(i, i + 200) });
-    const json = await app.eval(`return expo.modules.SolaraCEF.engineCall("ac_history_import", "", ${jsLiteral(args)})`);
-    assert.equal(JSON.parse(json).error, undefined);
+    assert.equal((await seed(rows.slice(i, i + 200))).error, undefined);
   }
-  await app.eval(`const s = ac.store.getState(); const w = Object.values(s.windows)[0];
-    ac.pages.openInternalPage("history", w.id);
-    return true;`);
-  const native = async () => {
-    const json = await app.eval("return expo.modules.SolaraPages.devPages()");
-    return JSON.parse(json).pages?.find((row) => row.kind === "history");
-  };
+  await historyDriver.open();
+  const native = async () => (await historyDriver.pages()).find((row) => row.kind === "history");
 
   if (mode === "--baseline" || mode === "--fallback") {
     await rep.check("baseline History filters the catalog with the old framework", async () => {
@@ -61,7 +51,7 @@ try {
         return history?.shown.length === rows.length ? history : null;
       });
       assert.ok(first.shown.slice(0, 100).every((url) => url.includes("recent.example.test")));
-      await app.eval(`ac.store.getState().navigate(${jsLiteral(first.tabId)}, ${jsLiteral(`solara://history?q=${encodeURIComponent(query)}`)}); return true`);
+      await navigate(first.tabId, `solara://history?q=${encodeURIComponent(query)}`);
       const filtered = await until(async () => {
         const history = await native();
         return history?.shown.length === matches.length ? history : null;
@@ -71,16 +61,16 @@ try {
     if (mode === "--fallback") {
       await rep.check("query-only navigation keeps the selected row on the same History tab", async () => {
         const filtered = await native();
-        await app.eval(`ac.store.getState().navigate(${jsLiteral(filtered.tabId)}, "solara://history"); return true`);
+        await navigate(filtered.tabId, "solara://history");
         const before = await until(async () => {
           const history = await native();
           return history?.query === "" && history.shown.length === rows.length ? history : null;
         });
         const selected = before.shown[0];
-        assert.equal(await app.eval(`return expo.modules.SolaraPages.devHistorySelect(${jsLiteral(before.tabId)}, ${jsLiteral(selected)})`), true);
+        assert.equal(await select(before.tabId, selected), true);
         assert.deepEqual((await native()).selected, [selected]);
         const narrower = new URL(selected).pathname;
-        await app.eval(`ac.store.getState().navigate(${jsLiteral(before.tabId)}, ${jsLiteral(`solara://history?q=${encodeURIComponent(narrower)}`)}); return true`);
+        await navigate(before.tabId, `solara://history?q=${encodeURIComponent(narrower)}`);
         const after = await until(async () => {
           const history = await native();
           return history?.query === narrower ? history : null;
@@ -106,9 +96,7 @@ try {
     await rep.check("History canonically normalizes query and titles", async () => {
       const title = "Cafe\u0301";
       const url = "https://recent.example.test/canonical";
-      const args = JSON.stringify({ rows: [{ u: url, t: title, n: 1, l: now + 10 }] });
-      const imported = await app.eval(`return expo.modules.SolaraCEF.engineCall("ac_history_import", "", ${jsLiteral(args)})`);
-      assert.equal(JSON.parse(imported).error, undefined);
+      assert.equal((await seed([{ u: url, t: title, n: 1, l: now + 10 }])).error, undefined);
       const composedQuery = await page("É");
       assert.ok(composedQuery.rows.some((row) => row.url === url));
       const decomposedQuery = await page("E\u0301TOILE OLDER", (await page(query)).next);
@@ -159,7 +147,7 @@ try {
         return history?.shown.length === 100 ? history : null;
       });
       assert.ok(first.shown.every((url) => url.includes("recent.example.test")));
-      await app.eval(`ac.store.getState().navigate(${jsLiteral(first.tabId)}, ${jsLiteral(`solara://history?q=${encodeURIComponent(query)}`)}); return true`);
+      await navigate(first.tabId, `solara://history?q=${encodeURIComponent(query)}`);
       const filtered = await until(async () => {
         const history = await native();
         return history?.shown.length && history.shown[0].includes("older.example.test") ? history : null;
@@ -171,52 +159,45 @@ try {
       const liveQuery = "sparse-stream-match";
       const oldURL = "https://older.example.test/" + liveQuery;
       const newURL = "https://live.example.test/" + liveQuery;
-      const args = JSON.stringify({ rows: [{ u: oldURL, t: liveQuery, n: 1, l: now - 7200_000 }] });
-      assert.equal(JSON.parse(await app.eval(`return expo.modules.SolaraCEF.engineCall("ac_history_import", "", ${jsLiteral(args)})`)).error, undefined);
+      assert.equal((await seed([{ u: oldURL, t: liveQuery, n: 1, l: now - 7200_000 }])).error, undefined);
       const history = await native();
+      const add = (u, t, time) => call("historyAdd", { payload: { pages: [{ u, t, v: [time] }], toleranceMs: 0 } });
+      let active = true;
+      let added = 0;
+      let error = null;
+      const stream = (async () => {
+        while (active) {
+          await sleep(25);
+          if (!active) return;
+          assert.equal((await add("https://live.example.test/noise-" + added, "Unrelated", Date.now())).added, 1);
+          added++;
+        }
+      })().catch((cause) => { error = cause; });
       try {
-        await app.eval(`
-          const stream = globalThis.historyFixtureStream = { added: 0, error: null, pending: false, active: true };
-          stream.timer = setInterval(() => {
-            if (stream.pending) return;
-            stream.pending = true;
-            const u = "https://live.example.test/noise-" + stream.added;
-            const args = JSON.stringify({ pages: [{ u, t: "Unrelated", v: [Date.now()] }], toleranceMs: 0 });
-            expo.modules.SolaraCEF.engineCall("ac_history_add", "", args).then((json) => {
-              if (JSON.parse(json).added !== 1) throw new Error("visit was not added");
-              stream.added++;
-            }).catch((error) => {
-              stream.error = String(error);
-              stream.active = false;
-              clearInterval(stream.timer);
-            }).finally(() => { stream.pending = false; });
-          }, 25);
-          return true;
-        `);
-        const visits = async () => {
-          const stream = await app.eval("const { added, active, error } = globalThis.historyFixtureStream; return { added, active, error };");
-          assert.equal(stream.error, null);
-          assert.equal(stream.active, true);
-          return stream.added;
+        const visits = () => {
+          assert.equal(error, null);
+          assert.equal(active, true);
+          return added;
         };
         const started = await until(async () => (await visits()) >= 3);
         assert.equal(started, true);
         const before = await visits();
-        await app.eval(`ac.store.getState().navigate(${jsLiteral(history.tabId)}, ${jsLiteral(`solara://history?q=${liveQuery}`)}); return true`);
+        await navigate(history.tabId, `solara://history?q=${liveQuery}`);
         await until(async () => {
           const updated = await native();
           return updated?.query === liveQuery && updated.shown.includes(oldURL);
         });
         assert.ok(await visits() > before);
-        const liveMatch = JSON.stringify({ pages: [{ u: newURL, t: liveQuery, v: [Date.now() + 60_000] }], toleranceMs: 0 });
-        assert.equal(JSON.parse(await app.eval(`return expo.modules.SolaraCEF.engineCall("ac_history_add", "", ${jsLiteral(liveMatch)})`)).added, 1);
+        assert.equal((await add(newURL, liveQuery, Date.now() + 60_000)).added, 1);
         await until(async () => {
           const updated = await native();
           return updated?.shown[0] === newURL && updated.shown.includes(oldURL);
         });
         assert.ok(await visits() > before);
       } finally {
-        await app.eval("clearInterval(globalThis.historyFixtureStream?.timer); return true;");
+        active = false;
+        await stream;
+        assert.equal(error, null);
       }
     });
   }

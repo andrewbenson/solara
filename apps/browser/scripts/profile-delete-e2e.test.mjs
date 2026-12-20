@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync, rmdirSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseChecks, retiredEngines, webkitIdentifier, waitFor, pendingRestartLogged, assertRetired, deletionScenario, reportLeftovers, assertPendingCrash, crashBeforeRelaunch, bookmarkChainApplied, Run } from "./profile-delete-e2e.mjs";
@@ -193,12 +196,16 @@ test("native snapshots track Default and newly created identities before profile
   const run = new Run({}, "/private/tmp/ac-profile-delete/check");
   run.bundleId = "dev.solara";
   let profiles = { default: { id: "default" } };
-  run.eval = async () => ({ data: { profiles, orphanedProfileData: [] } });
+  run.workspace = async () => ({ profiles, orphanedProfileData: [] });
   await run.native();
   const defaultIdentifier = webkitIdentifier(run.data, "");
   assert.equal([...run.webkitPaths].filter((path) => path.endsWith(`/${defaultIdentifier}`)).length, 2);
   profiles = { ...profiles, replacement: { id: "replacement", name: "Replacement", dataId: "replacement-data" } };
-  run.eval = async (body) => body.includes("createProfile") ? "replacement" : { data: { profiles, orphanedProfileData: [] } };
+  run.app = { probe: async (command, args) => {
+    assert.equal(command, "settings.write");
+    assert.equal(args.action, "create");
+    return { id: "replacement" };
+  } };
   run.wait = async () => { throw new Error("profile matching failed"); };
   await assert.rejects(run.create("Replacement"), /profile matching failed/);
   const replacementIdentifier = webkitIdentifier(run.data, "replacement-data");
@@ -213,30 +220,25 @@ test("bookmark fixtures use the native writer's current binding and preserve all
   const expected = { applied: 513, skipped: 0, invalid: [] };
   let snapshots = 0;
   let submitted = 0;
-  const B = {
-    bookmarkWriterState: () => ({ state: "owned" }),
-    bookmarkWriterSnapshot(profile) {
-      assert.equal(profile, "default");
-      return { engine: "", generation: String(++snapshots), readyForSync: true };
-    },
-    submitBookmarkMutations(profile, mutations, engine, generation, request) {
-      assert.equal(profile, "default");
-      assert.equal(engine, "");
-      assert.equal(generation, "2", "submission binds to the snapshot taken after readiness polling");
-      assert.match(request, /^profile-delete-/);
-      assert.deepEqual(JSON.parse(mutations), [{ method: "applyBookmarkOperations", args: [ops] }]);
-      submitted++;
-      return Promise.resolve({ results: JSON.stringify([expected]) });
-    },
-  };
-  run.app = {
-    alive: true,
-    eval(body) {
-      assert.doesNotMatch(body, /\basync\b|\bawait\s/, "Hermes evaluates ordinary functions and promise chains");
-      const globals = { expo: { modules: { SolaraSettings: B, SolaraCEF: { engineCall() { assert.fail("raw bookmark engine calls are refused"); } } } } };
-      return new Function("ac", "globalThis", body)({ store: { getState: () => ({}) } }, globals);
-    },
-  };
+  run.data = mkdtempSync(join(tmpdir(), "profile-writer-"));
+  run.app = { alive: true, async probe(command, { action, profileId, engine, generation, requestId }) {
+    assert.equal(command, "driver.b");
+    assert.equal(profileId, "default");
+    if (action === "bookmarkWriter") return {
+      state: { state: "owned" }, snapshot: { engine: "", generation: String(++snapshots), readyForSync: true },
+    };
+    assert.equal(action, "bookmarkMutations");
+    assert.equal(engine, "");
+    assert.equal(generation, "2", "submission binds to the snapshot taken after readiness polling");
+    assert.match(requestId, /^[a-f0-9-]{36}$/);
+    const path = join(run.data, `mutations-${requestId}.json`);
+    const mutations = readFileSync(path, "utf8");
+    unlinkSync(path);
+    rmdirSync(run.data);
+    assert.deepEqual(JSON.parse(mutations), [{ method: "applyBookmarkOperations", args: [ops] }]);
+    submitted++;
+    return { results: JSON.stringify([expected]) };
+  } };
   assert.deepEqual(await run.applyBookmarks("default", ops), expected);
   assert.equal(submitted, 1);
 });
@@ -244,23 +246,16 @@ test("bookmark fixtures use the native writer's current binding and preserve all
 test("bookmark snapshot reads the native owner's document and the serializer oracle retains native errors", async () => {
   const run = new Run({}, "/private/tmp/ac-profile-delete/check");
   const document = { nodes: { kept: { id: "kept" } }, roots: {} };
-  const B = {
-    bookmarkWriterSnapshot(profile) {
-      assert.equal(profile, "default");
-      return { engine: "", generation: "3", document: JSON.stringify(document) };
-    },
-    devBookmarkFault(input) {
-      assert.deepEqual(JSON.parse(input), { operation: "tree", engine: "" });
-      return Promise.reject(new Error('{"error":"bookmarks nested too deep"}'));
-    },
-  };
-  run.app = {
-    alive: true,
-    eval(body) {
-      assert.doesNotMatch(body, /\basync\b|\bawait\s/);
-      return new Function("ac", "globalThis", body)({ store: { getState: () => ({}) } }, { expo: { modules: { SolaraSettings: B } } });
-    },
-  };
+  run.app = { alive: true, async probe(command, { action, profileId, engine }) {
+    assert.equal(command, "driver.b");
+    if (action === "bookmarkWriter") {
+      assert.equal(profileId, "default");
+      return { snapshot: { engine: "", generation: "3", document: JSON.stringify(document) } };
+    }
+    assert.equal(action, "bookmarkTree");
+    assert.equal(engine, "");
+    return { error: "bookmarks nested too deep" };
+  } };
   assert.deepEqual(await run.bookmarkSnapshot("default"), { engine: "", generation: "3", document });
   await assert.rejects(run.bookmarkTree(""), /bookmarks nested too deep/);
 });

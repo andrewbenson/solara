@@ -402,3 +402,456 @@ final class PooledPageEvents: NSObject, SolaraCoreWebViewDelegate, WebKitTabDele
     MainActor.assumeIsolated { onEvent(prop, payload) }
   }
 }
+
+#if DEBUG && SOLARA_PROBES
+@MainActor
+enum AcceptanceEngine {
+  enum Failure: Error { case invalid, rejected }
+
+  static func call(_ method: String, _ input: [Any]) async throws -> Any {
+    guard let root = ProcessInfo.processInfo.environment["SOLARA_DATA_DIR"], !root.isEmpty,
+      ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] == "1" else { throw Failure.invalid }
+    func arg<T>(_ i: Int) throws -> T {
+      guard input.indices.contains(i), let value = input[i] as? T else { throw Failure.invalid }
+      return value
+    }
+    func optional<T>(_ i: Int) -> T? { input.indices.contains(i) ? input[i] as? T : nil }
+    func boxed(_ result: Any?) -> Any {
+      if result is Void { return NSNull() }
+      return result ?? NSNull()
+    }
+    func number(_ index: Int) throws -> Int32 {
+      let integer: Int = try arg(index)
+      guard let result = Int32(exactly: integer) else { throw Failure.invalid }
+      return result
+    }
+    func fixture(_ path: String) throws {
+      let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+      let base = URL(fileURLWithPath: root).resolvingSymlinksInPath()
+      guard url.path.hasPrefix(base.path + "/") else { throw Failure.invalid }
+    }
+    switch method {
+    case "chrome.devChooserEvents": return SolaraCoreHost.testChooserEvents()
+    case "chrome.devShowBluetoothChooser": return SolaraCoreHost.devShowBluetoothChooser(browserId: try number(0), unauthorized: try arg(1))
+    case "chrome.devSelectDevice":
+      SolaraCoreHost.deviceChooser(try number(0), select: try number(1))
+      return true
+    case "chrome.actionStates": return SolaraCoreHost.actionStates(browserId: try number(0), extensions: try arg(1))
+    case "chrome.sidePanelURL": return boxed(SolaraCoreHost.sidePanelURL(browserId: try number(0), extension: try arg(1)))
+    case "chrome.changeCaptureSource": return SolaraCoreHost.shareTabInstead(capturer: try number(0), target: try number(1))
+    case "chrome.displayCaptureState": return SolaraCoreHost.displayCaptureState(browserId: try number(0))
+    case "chrome.stopCapture": return boxed(SolaraCoreHost.stopCapture(browserId: try number(0)))
+    case "chrome.showAutofillSuggestions": return boxed(SolaraCoreHost.showAutofillSuggestions(browserId: try number(0), passwords: try arg(1)))
+    case "webKit.devReturnFromPictureInPicture": return boxed(WebKitHub.shared.devReturnFromPictureInPicture(browserId: try number(0)))
+    case "tabStrips": return SolaraCoreTabStrip.allStrips
+    case "isTracing": return SolaraCoreHost.isTracing
+    case "devCanonicalBookmarkURL":
+      let draftJSON: String = try arg(0)
+      return await Task.detached { () -> [String: Any] in
+        do {
+          let draft = try JSONDecoder().decode(String.self, from: Data(draftJSON.utf8))
+          let canonical: String? = try SolaraCoreEngineBridge.canonicalBookmarkURL(draft)
+          guard let url = canonical else {
+            return ["ok": false, "domain": "SolaraCoreBookmarkURL", "code": 3]
+          }
+          return ["ok": true, "url": url, "mainThread": Thread.isMainThread]
+        } catch {
+          let failure = error as NSError
+          return ["ok": false, "domain": failure.domain, "code": failure.code, "mainThread": Thread.isMainThread]
+        }
+      }.value
+    case "engineCall", "devFingerprintProbe":
+      let name: String = try arg(0)
+      guard ["ac_tabs_cpu", "ac_tabs_memory", "ac_task_manager_open", "ac_history_query", "ac_favicons_set",
+        "ac_noise_exceptions", "ac_noise_global", "ac_noise_site_set", "ac_noise_state"].contains(name)
+      else { return #"{"error":"not an engine call"}"# }
+      let profile: String = method == "engineCall" ? try arg(1) : ""
+      guard !profile.hasPrefix("incognito") else { return #"{"error":"no engine data for a private profile"}"# }
+      let args: String? = optional(method == "engineCall" ? 2 : 1)
+      return await withCheckedContinuation { reply in
+        SolaraCoreEngineBridge.call(name, profile: profile, args: args) { reply.resume(returning: $0) }
+      }
+    case "allowSavingPasswords":
+      let profile: String = try arg(0)
+      let origin: String = try arg(1)
+      return await withCheckedContinuation { reply in
+        SolaraCoreServices.allowSaving(profile: profile, origin: origin) { reply.resume(returning: boxed($0)) }
+      }
+    case "beginTracing":
+      return await withCheckedContinuation { reply in
+        SolaraCoreHost.beginTracing { reply.resume(returning: boxed($0)) }
+      }
+    case "cancelDownload":
+      let id: String = try arg(0)
+      return boxed(SolaraCoreServices.downloadCommand("cancel", id: id))
+    case "chromeTabId":
+      let browserId: Int = try arg(0)
+      guard Int32(exactly: browserId) != nil else { throw Failure.invalid }
+      return boxed(Int(SolaraCoreHost.chromeTabId(browserId: Int32(browserId))))
+    case "clearBrowsingData":
+      let profile: String = try arg(0)
+      let types: [String] = try arg(1)
+      let since: Double? = optional(2)
+      return await withCheckedContinuation { reply in
+        SolaraCoreServices.clearBrowsingData(profile: profile, types: types, since: since ?? 0) { reply.resume(returning: NSNull()) }
+      }
+    case "clearSiteData":
+      let profile: String = try arg(0)
+      let origin: String = try arg(1)
+      return await withCheckedContinuation { reply in
+        SolaraCoreServices.clearSiteData(profile: profile, origin: origin) { reply.resume(returning: boxed($0)) }
+      }
+    case "components":
+      return await withCheckedContinuation { reply in
+        SolaraCoreServices.components { reply.resume(returning: boxed($0)) }
+      }
+    case "deleteAutofillEntry":
+      let profile: String = try arg(0)
+      let id: String = try arg(1)
+      return await withCheckedContinuation { reply in
+        SolaraCoreServices.deleteAutofillEntry(id, profile: profile) { reply.resume(returning: boxed($0)) }
+      }
+    case "deletePassword":
+      let profile: String = try arg(0)
+      let origin: String = try arg(1)
+      let username: String = try arg(2)
+      return await withCheckedContinuation { reply in
+        SolaraCoreServices.deletePassword(profile: profile, origin: origin, username: username) { reply.resume(returning: boxed($0)) }
+      }
+    case "deleteProfileData":
+      let profile: String = try arg(0)
+      return await withCheckedContinuation { reply in
+        SolaraCoreProfileData.delete(profile) { reply.resume(returning: ["remaining": $0]) }
+      }
+    case "devCloseBrowserKeepingWindow":
+      let browserId: Int = try arg(0)
+      guard Int32(exactly: browserId) != nil else { throw Failure.invalid }
+      return boxed(SolaraCoreWebView.devCloseBrowserKeepingWindow(browserId: Int32(browserId)))
+    case "devContentBlockerDelayNextLoad":
+      let ms: Double = try arg(0)
+      return boxed(SolaraCoreContentBlocker.devDelayNextLoad(ms))
+    case "devContentBlockerFailNextMessage":
+      return boxed(SolaraCoreContentBlocker.devFailNextMessage())
+    case "devExternalLaunches":
+      return boxed(SolaraCoreHost.testExternalLaunches())
+    case "devFailKeptMoves":
+      let count: Int = try arg(0)
+      return boxed(SolaraCoreWebView.devFailKeptMoves(count))
+    case "devKeepBrowsersOnClose":
+      let keep: [Int] = try arg(0)
+      let failing: [Int] = try arg(1)
+      return boxed(SolaraCoreWebView.devKeepBrowsersOnClose(keep.map { NSNumber(value: $0) }, failing: failing.map { NSNumber(value: $0) }))
+    case "devKeepTabsOnClose":
+      let count: Int = try arg(0)
+      return boxed(SolaraCoreWebView.devKeepTabsOnClose(count))
+    case "devLiveExtensionViews":
+      let host: String = try arg(0)
+      return boxed(SolaraCoreWebView.devLiveExtensionViews(host))
+    case "devPictureInPicture":
+      return boxed(SolaraCoreWebView.devPictureInPicture())
+    case "devPictureInPictureAction":
+      let action: String = try arg(0)
+      return boxed(SolaraCoreWebView.devPictureInPictureAction(action))
+    case "devPictureInPictureEnter":
+      let tabId: String = try arg(0)
+      return boxed(await PictureInPictureCenter.shared.enter(tabID: tabId))
+    case "devPictureInPictureHolder":
+      return boxed(PictureInPictureCenter.shared.tabID ?? "")
+    case "devPictureInPictureMinimize":
+      return boxed(PictureInPictureCenter.shared.minimize())
+    case "devResolveExternalApp":
+      let id: String = try arg(0)
+      let open: Bool = try arg(1)
+      let remember: Bool = try arg(2)
+      return boxed(SolaraCoreHost.resolveExternalApp(id, open: open, remember: remember))
+    case "displayMediaSources":
+      return boxed(SolaraCoreHost.displayMediaSources)
+    case "endTracing":
+      let keep: Bool = try arg(0)
+      return await withCheckedContinuation { reply in
+        SolaraCoreHost.endTracing(keep: keep) { reply.resume(returning: boxed($0)) }
+      }
+    case "exportPasswords":
+      let profile: String = try arg(0)
+      return await withCheckedContinuation { reply in
+        SolaraCoreServices.exportPasswords(profile: profile, path: nil) { reply.resume(returning: boxed($0)) }
+      }
+    case "exts.configure":
+      let id: String = try arg(0)
+      let profile: String = try arg(1)
+      let options: [String: Any] = try arg(2)
+      return await withCheckedContinuation { reply in
+        SolaraCoreServices.configureExtension(id, profile: profile, options: options) { reply.resume(returning: boxed($0)) }
+      }
+    case "exts.inspectUnpacked":
+      let path: String = try arg(0)
+      try fixture(path)
+      return boxed(SolaraCoreServices.inspectUnpacked(path))
+    case "exts.install":
+      let path: String = try arg(0)
+      try fixture(path)
+      let profile: String = try arg(1)
+      return await withCheckedContinuation { reply in
+        SolaraCoreServices.installExtension(path: path, profile: profile) { reply.resume(returning: boxed($0)) }
+      }
+    case "exts.list":
+      let profile: String = try arg(0)
+      return await withCheckedContinuation { reply in
+        SolaraCoreServices.listExtensions(profile: profile) { reply.resume(returning: boxed($0)) }
+      }
+    case "exts.reload":
+      let id: String = try arg(0)
+      let profile: String = try arg(1)
+      return await withCheckedContinuation { reply in
+        SolaraCoreServices.reloadExtension(id, profile: profile) { reply.resume(returning: boxed($0)) }
+      }
+    case "exts.searchEngineList":
+      let profile: String = try arg(0)
+      return await withCheckedContinuation { reply in
+        SolaraCoreServices.searchEngineList(profile: profile) { reply.resume(returning: boxed($0)) }
+      }
+    case "exts.setEnabled":
+      let id: String = try arg(0)
+      let profile: String = try arg(1)
+      let enabled: Bool = try arg(2)
+      return await withCheckedContinuation { reply in
+        SolaraCoreServices.setExtension(id, enabled: enabled, profile: profile) { reply.resume(returning: boxed($0)) }
+      }
+    case "exts.uninstall":
+      let id: String = try arg(0)
+      let profile: String = try arg(1)
+      return await withCheckedContinuation { reply in
+        SolaraCoreServices.uninstallExtension(id, profile: profile) { reply.resume(returning: boxed($0)) }
+      }
+    case "fetchFavicon":
+      let url: String = try arg(0)
+      let profile: String = try arg(1)
+      return await withCheckedContinuation { reply in
+        SolaraCoreFavicons.fetch(url, profile: profile, name: nil) { reply.resume(returning: boxed($0)) }
+      }
+    case "getAutofillSettings":
+      let profile: String = try arg(0)
+      return boxed([
+        "addresses": SolaraCoreServices.boolPreference("autofill.profile_enabled", profile: profile),
+        "cards": SolaraCoreServices.boolPreference("autofill.credit_card_enabled", profile: profile),
+      ])
+    case "getContentBlocker":
+      return await withCheckedContinuation { reply in
+        SolaraCoreContentBlocker.state { reply.resume(returning: boxed($0)) }
+      }
+    case "getExternalAppAllowances":
+      let profile: String = try arg(0)
+      return await withCheckedContinuation { reply in
+        SolaraCoreServices.externalAppAllowances(profile: profile) { reply.resume(returning: boxed($0)) }
+      }
+    case "getNeverSavePasswordOrigins":
+      let profile: String = try arg(0)
+      return await withCheckedContinuation { reply in
+        SolaraCoreServices.neverSaveOrigins(profile: profile) { reply.resume(returning: boxed($0)) }
+      }
+    case "getPassword":
+      let profile: String = try arg(0)
+      let origin: String = try arg(1)
+      let username: String = try arg(2)
+      return await withCheckedContinuation { reply in
+        SolaraCoreServices.password(profile: profile, origin: origin, username: username) { reply.resume(returning: boxed($0)) }
+      }
+    case "getPasswordAutofill":
+      let profile: String = try arg(0)
+      return boxed(SolaraCoreServices.boolPreference("credentials_enable_service", profile: profile))
+    case "getSiteSettings":
+      let profile: String = try arg(0)
+      let origin: String = try arg(1)
+      return await withCheckedContinuation { reply in
+        SolaraCoreServices.siteSettings(profile: profile, origin: origin) { reply.resume(returning: boxed($0)) }
+      }
+    case "getSiteSettingsOrigins":
+      let profile: String = try arg(0)
+      return await withCheckedContinuation { reply in
+        SolaraCoreServices.siteSettingsOrigins(profile: profile) { reply.resume(returning: boxed($0)) }
+      }
+    case "getZoomLevels":
+      let profile: String = try arg(0)
+      return await withCheckedContinuation { reply in
+        SolaraCoreServices.zoomLevels(profile: profile) { reply.resume(returning: boxed($0)) }
+      }
+    case "isContentBlockerAllowed":
+      let host: String = try arg(0)
+      return await withCheckedContinuation { reply in
+        SolaraCoreContentBlocker.isAllowed(host: host) { reply.resume(returning: boxed($0)) }
+      }
+    case "listAddresses":
+      let profile: String = try arg(0)
+      return await withCheckedContinuation { reply in
+        SolaraCoreServices.addresses(profile: profile) { reply.resume(returning: boxed($0)) }
+      }
+    case "listCards":
+      let profile: String = try arg(0)
+      return await withCheckedContinuation { reply in
+        SolaraCoreServices.cards(profile: profile) { reply.resume(returning: boxed($0)) }
+      }
+    case "listPasswords":
+      let profile: String = try arg(0)
+      return await withCheckedContinuation { reply in
+        SolaraCoreServices.listPasswords(profile: profile) { reply.resume(returning: boxed($0)) }
+      }
+    case "listTasks":
+      return await withCheckedContinuation { reply in
+        SolaraCoreServices.tasks { reply.resume(returning: boxed($0)) }
+      }
+    case "notificationDebugDisplayed":
+      let profile: String = try arg(0)
+      let origin: String = try arg(1)
+      return await withCheckedContinuation { reply in
+        MainActor.assumeIsolated { SolaraCoreNotifications.debugDisplayed(profile, origin: origin) { reply.resume(returning: boxed($0)) } }
+      }
+    case "notificationDebugSnapshot":
+      return await withCheckedContinuation { reply in
+        MainActor.assumeIsolated { SolaraCoreNotifications.debugSnapshot { reply.resume(returning: boxed($0)) } }
+      }
+    case "pauseDownload":
+      let id: String = try arg(0)
+      return boxed(SolaraCoreServices.downloadCommand("pause", id: id))
+    case "removeExternalAppAllowance":
+      let profile: String = try arg(0)
+      let origin: String = try arg(1)
+      let scheme: String = try arg(2)
+      return boxed(SolaraCoreServices.removeExternalAppAllowance(profile: profile, origin: origin, scheme: scheme))
+    case "resetSiteSettings":
+      let profile: String = try arg(0)
+      let origin: String = try arg(1)
+      return boxed(SolaraCoreServices.resetSiteSettings(profile: profile, origin: origin))
+    case "resolvePermission":
+      let id: String = try arg(0)
+      let result: String = try arg(1)
+      let remember: Bool? = optional(2)
+      return boxed(SolaraCoreHost.resolvePermission(id, result: result, remember: remember ?? false))
+    case "resumeDownload":
+      let id: String = try arg(0)
+      return boxed(SolaraCoreServices.downloadCommand("resume", id: id))
+    case "revealCardNumber":
+      let profile: String = try arg(0)
+      let id: String = try arg(1)
+      return await withCheckedContinuation { reply in
+        SolaraCoreServices.revealCardNumber(id, profile: profile) { reply.resume(returning: boxed($0)) }
+      }
+    case "saveAddress":
+      let profile: String = try arg(0)
+      let address: [String: Any] = try arg(1)
+      return await withCheckedContinuation { reply in
+        SolaraCoreServices.saveAddress(address, profile: profile) { reply.resume(returning: boxed($0)) }
+      }
+    case "saveCard":
+      let profile: String = try arg(0)
+      let card: [String: Any] = try arg(1)
+      let number: String? = optional(2)
+      return await withCheckedContinuation { reply in
+        SolaraCoreServices.saveCard(card, number: number, profile: profile) { reply.resume(returning: boxed($0)) }
+      }
+    case "savePassword":
+      let profile: String = try arg(0)
+      let origin: String = try arg(1)
+      let username: String = try arg(2)
+      let password: String = try arg(3)
+      return await withCheckedContinuation { reply in
+        SolaraCoreServices.savePassword(profile: profile, origin: origin, username: username, password: password) { reply.resume(returning: boxed($0)) }
+      }
+    case "setAutoPictureInPicture":
+      let enabled: Bool = try arg(0)
+      return boxed(SolaraCoreWebView.setAutoPictureInPictureEnabled(enabled))
+    case "setAutofillSettings":
+      let profile: String = try arg(0)
+      let addresses: Bool? = optional(1)
+      let cards: Bool? = optional(2)
+      if let addresses { SolaraCoreServices.setBoolPreference("autofill.profile_enabled", value: addresses, profile: profile) }
+      if let cards { SolaraCoreServices.setBoolPreference("autofill.credit_card_enabled", value: cards, profile: profile) }
+      return NSNull()
+    case "setContentBlockerAllowed":
+      let host: String = try arg(0)
+      let allowed: Bool = try arg(1)
+      return try await withCheckedThrowingContinuation { reply in
+        SolaraCoreContentBlocker.setAllowed(allowed, host: host) { error in
+          if error != nil { reply.resume(throwing: Failure.rejected) } else { reply.resume(returning: NSNull()) }
+        }
+      }
+    case "setContentBlockerEnabled":
+      let enabled: Bool = try arg(0)
+      return try await withCheckedThrowingContinuation { reply in
+        SolaraCoreContentBlocker.setEnabled(enabled) { error in
+          if error != nil { reply.resume(throwing: Failure.rejected) } else { reply.resume(returning: NSNull()) }
+        }
+      }
+    case "setDisplayMediaPicker":
+      let enabled: Bool = try arg(0)
+      return boxed(SolaraCoreWebView.setDisplayMediaPicker(enabled))
+    case "setFilterListEnabled":
+      let id: String = try arg(0)
+      let enabled: Bool = try arg(1)
+      return try await withCheckedThrowingContinuation { reply in
+        SolaraCoreContentBlocker.setList(id, enabled: enabled) { error in
+          if error != nil { reply.resume(throwing: Failure.rejected) } else { reply.resume(returning: NSNull()) }
+        }
+      }
+    case "setPasswordAutofill":
+      let profile: String = try arg(0)
+      let enabled: Bool = try arg(1)
+      return boxed(SolaraCoreServices.setBoolPreference("credentials_enable_service", value: enabled, profile: profile))
+    case "setSearchEngineName":
+      let name: String = try arg(0)
+      return boxed(SolaraCoreWebView.setSearchEngineName(name))
+    case "setSiteSetting":
+      let profile: String = try arg(0)
+      let origin: String = try arg(1)
+      let type: String = try arg(2)
+      let value: String = try arg(3)
+      return boxed(SolaraCoreServices.setSiteSetting(value, profile: profile, origin: origin, type: type))
+    case "setSleepExceptions":
+      let profile: String = try arg(0)
+      let patterns: [String] = try arg(1)
+      return boxed(SolaraCoreServices.setSleepExceptions(patterns, profile: profile))
+    case "setZoom":
+      let profile: String = try arg(0)
+      let host: String = try arg(1)
+      let zoom: Double = try arg(2)
+      return boxed(SolaraCoreServices.setZoom(zoom, profile: profile, host: host))
+    case "sleepExceptions":
+      let profile: String = try arg(0)
+      return boxed(SolaraCoreServices.sleepExceptions(profile: profile))
+    case "unlockPasswords":
+      let profile: String = try arg(0)
+      return await withCheckedContinuation { reply in
+        SolaraCoreServices.unlockPasswords(profile: profile) { reply.resume(returning: boxed($0)) }
+      }
+    case "updatePassword":
+      let profile: String = try arg(0)
+      let origin: String = try arg(1)
+      let username: String = try arg(2)
+      let newUsername: String? = optional(3)
+      let newPassword: String? = optional(4)
+      return await withCheckedContinuation { reply in
+        SolaraCoreServices.updatePassword(profile: profile, origin: origin, username: username, newUsername: newUsername,
+                                    newPassword: newPassword) { reply.resume(returning: boxed($0)) }
+      }
+    case "webKit.deleteProfileData":
+      let profile: String = try arg(0)
+      return await withCheckedContinuation { reply in
+        WebKitHub.shared.deleteProfileData(profile) { reply.resume(returning: boxed($0)) }
+      }
+    case "webKit.devHoldStore":
+      let profile: String = try arg(0)
+      return boxed(WebKitHub.shared.holdStoreForTest(profile))
+    case "webKit.devStoreExists":
+      let profile: String = try arg(0)
+      return await withCheckedContinuation { reply in
+        WebKitHub.shared.storeExists(profile) { reply.resume(returning: boxed($0)) }
+      }
+    case "webKit.devTouchStore":
+      let profile: String = try arg(0)
+      return await withCheckedContinuation { reply in
+        WebKitHub.shared.touchStore(profile) { reply.resume(returning: boxed($0)) }
+      }
+    default: throw Failure.invalid
+    }
+  }
+}
+#endif

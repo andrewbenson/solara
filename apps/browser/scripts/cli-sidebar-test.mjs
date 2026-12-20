@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { isDeepStrictEqual } from "node:util";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 import { fixturePage } from "../../../scripts/lib/fixture-html.mjs";
 
 const args = process.argv.slice(2);
@@ -57,14 +57,14 @@ const invoke = async (words, { json = true, code = 0 } = {}) => {
   return json ? JSON.parse(result.stdout) : result.stdout;
 };
 const inventory = () => invoke(["sidebar"]);
-const editState = () => app.eval(`
-  const s = ac.store.getState();
+const editState = async () => {
+  const s = await app.probe("settings.workspace", { action: "state" });
   return {
     windows: Object.values(s.windows).map(({ id, profileId, tabIds }) => ({ id, profileId, tabIds })),
     tabs: Object.values(s.tabs).map(({ id, windowId, profileId, customTitle, pinned, pinnedAsRow, tileFolder }) => ({ id, windowId, profileId, customTitle, pinned, pinnedAsRow, tileFolder })),
     groups: s.groups,
   };
-`);
+};
 const tab = (state, id) => state.tabs.find((value) => value.id === id);
 const group = (state, id) => state.groups.find((value) => value.id === id);
 const folder = (state, id) => state.folders.find((value) => value.id === id);
@@ -174,12 +174,7 @@ try {
     ]) await refuse(words, /unknown|not found/i);
   });
   await rep.check("private tabs, profiles and windows are refused and absent from inventory", async () => {
-    const privateState = await app.eval(`
-      const s = ac.store.getState();
-      const windowId = s.createWindow({ incognito: true, profileId: "default", url: ${JSON.stringify(url("private"))} });
-      const w = ac.store.getState().windows[windowId];
-      return { windowId, profileId: w.profileId, tabId: w.tabIds[0] };
-    `);
+    const privateState = await app.probe("driver.b", { action: "privateFixtureWindow", windowId: "w1", url: url("private") });
     assert.ok(privateState.tabId);
     const state = await inventory();
     assert.equal(tab(state, privateState.tabId), undefined);
@@ -199,7 +194,7 @@ try {
     for (const id of ["a", "b", "c"]) assert.equal(tab(state, id), undefined);
   });
   await rep.check("control off prevents sidebar edits", async () => {
-    await app.eval('ac.store.getState().updateSettings({ cliControl: false }); return true;');
+    await app.probe("driver.b", { action: "revokeCLI", windowId: "w1" });
     const deadline = Date.now() + 5000;
     while (existsSync(join(data, "Chromium", "SolaraControl.json")) && Date.now() < deadline) {
       if (!app.alive) throw new Error("sidebar instance exited");
@@ -208,7 +203,7 @@ try {
     assert.equal(existsSync(join(data, "Chromium", "SolaraControl.json")), false, "token control did not stop");
     const stderr = await invoke(["tab", "rename", "h", "No"], { code: 2 });
     assert.match(stderr, /isn't running|control|off/i);
-    assert.notEqual(await app.eval('return ac.store.getState().tabs.h.customTitle;'), "No");
+    assert.notEqual((await app.probe("settings.workspace", { action: "state" })).tabs.h.customTitle, "No");
   });
 } finally {
   await app?.quit();

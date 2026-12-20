@@ -1,14 +1,14 @@
 import { escapeHtml } from "../../../scripts/lib/fixture-html.mjs";
-import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
+import { pageProbe } from "../../../scripts/lib/page-probe.mjs";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appArg, outputArg, ...rest] = process.argv.slice(2);
-assert.ok(appArg && outputArg && rest.every(arg => arg === "--baseline"), "usage: node native-omnibox-actions-test.mjs <Debug app> <fresh output directory>");
-const baseline = rest.includes("--baseline");
+assert.ok(appArg && outputArg && !rest.length, "usage: node native-omnibox-actions-test.mjs <Debug app> <fresh output directory>");
+
 const appPath = resolve(appArg);
 assert.ok(!appPath.startsWith("/Applications/") && !appPath.includes("/build-vista/"), "use a scratch Debug app");
 const output = resolve(outputArg);
@@ -23,7 +23,7 @@ const server = createServer((req, res) => {
 });
 let app;
 let launching;
-let clipboard;
+
 let budget;
 let cleanupPromise;
 let stopped = false;
@@ -32,9 +32,8 @@ const cleanup = () => cleanupPromise ??= (async () => {
   try {
     const owned = app ?? await launching?.catch(() => null);
     if (owned) {
-      if (clipboard !== undefined && owned.stillOwned()) {
-        await owned.eval(`globalThis.nativeModuleProxy.Clipboard.setString(${jsLiteral(clipboard)}); return true;`, { timeout: 1000 }).catch(() => {});
-      }
+      if (owned.stillOwned()) await restorePasteboard().catch(() => {});
+
       await owned.quit({ graceful: false });
     }
     server.closeAllConnections();
@@ -50,10 +49,15 @@ const stop = async (code) => {
   process.exit(code);
 };
 for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) process.once(signal, () => void stop(code));
-const run = (source, timeout = 2000) => {
-  assert.ok(!stopped && app?.stillOwned(), "owned instance exited");
-  return app.eval(source, { timeout });
-};
+const drive = (action, args = {}) => app.probe("driver.b", { action, windowId: "w1", ...args });
+const command = async (name, ...args) => JSON.parse((await drive("commandFixture", { name, arguments: args })).json);
+const workspace = () => app.probe("settings.workspace", { action: "state" });
+const settings = (values) => drive("barSettings", { values });
+const developer = (on) => ({ default: { on: on ? ["127.0.0.1"] : [], off: on ? [] : ["127.0.0.1"], reload: "reload" } });
+const pressAddress = () => drive("keyPress", { press: { key: "l", keyCode: 37, modifiers: ["command"] } });
+const typedKeys = (text) => drive("typeKeys", { text });
+const restorePasteboard = () => drive("omniboxPasteboard", { operation: "restore" });
+
 const until = async (name, read, accept = Boolean, timeout = 6000) => {
   const end = Date.now() + timeout;
   let last;
@@ -71,70 +75,54 @@ const native = async (name, accept) => {
   evidence.push({ name, snapshot: value });
   return value;
 };
-const bar = () => run("return globalThis.__nativeActionBar.driverState().then(JSON.parse);", 1000);
-const setClipboard = (text) => run(`globalThis.nativeModuleProxy.Clipboard.setString(${jsLiteral(text)}); return true;`);
-const getClipboard = () => run("return globalThis.nativeModuleProxy.Clipboard.getString();");
-const chromeTab = (tabId) => run(`return globalThis.expo.modules.SolaraCEF.tabStrips().then((transaction) => transaction.strips.flatMap((strip) => strip.tabs).find((tab) => tab.key === ${jsLiteral(tabId)}) ?? null);`, 1000);
+let hero;
+const actionBar = (operation, args = {}) => drive("bar", { operation, ...(hero ? { tabId: hero } : {}), ...args });
+const bar = () => actionBar("state");
+const setClipboard = async (text) => assert.ok((await drive("omniboxPasteboard", { operation: "seed", text })).ok);
+const chromeTab = async (tabId) => (await drive("tabStrips")).strips.flatMap((strip) => strip.tabs).find((tab) => tab.key === tabId) ?? null;
+
 const acquire = async (variant, tabId, focus = true) => {
-  await until(`${variant} native field attached`, () => run(`
-    if (${jsLiteral(variant)} !== "hero" && typeof ac.omnibox.nativePanel === "function") {
-      const handle = ac.omnibox.nativePanel("w1");
-      if (!handle) return false;
-      return handle.driverState().then(JSON.parse).then((state) => {
-        if (!state.open || state.variant !== ${jsLiteral(variant)} || state.tabId !== ${jsLiteral(tabId)}) return false;
-        globalThis.__nativeActionBar = handle;
-        return true;
-      });
-    }
-    const name = ${jsLiteral(variant)} === "hero" ? "NativeNewTabHero" : "NativeOmniboxBar";
-    const f = acPerf.findFibers(name, 200).find(f => f.memoizedProps.tabId === ${jsLiteral(tabId)}
-      && (${jsLiteral(variant)} === "hero" || f.memoizedProps.variant === ${jsLiteral(variant)} && !f.memoizedProps.idle));
-    if (!f) return false;
-    for (let h = f.memoizedState; h; h = h.next) {
-      const handle = h.memoizedState?.current;
-      if (typeof handle?.driverState === "function") { globalThis.__nativeActionBar = handle; return true; }
-    }
-    return false;
-  `)).catch(async (error) => {
-    const projection = await run(`
-      const state = ac.store.getState();
-      return {
-        panel: state.windowUi.w1?.panel,
-        native: JSON.parse(expo.modules.SolaraWindowShell.layoutPreferences("w1")),
-        bars: acPerf.findFibers("NativeOmniboxBar", 200).map(({ memoizedProps: p }) => ({
-          tabId: p.tabId, variant: p.variant, idle: p.idle, panel: p.panel,
-        })),
-      };
-    `).catch((failure) => ({ error: failure.message }));
+  hero = variant === "hero" ? tabId : null;
+  await until(`${variant} native field attached`, bar, (state) =>
+    state.variant === variant && state.tabId === tabId && (hero || state.open)).catch(async (error) => {
+    const projection = await workspace().catch((failure) => ({ error: failure.message }));
+
     const frame = await snapshot().catch((failure) => ({ error: failure.message }));
     evidence.push({ name: "failed bar attachment", variant, tabId, projection, snapshot: frame });
     throw error;
   });
-  if (focus) await run("return globalThis.__nativeActionBar.focus().then(() => true);");
+  if (focus) await actionBar("focus");
   const value = await until(`${variant} native ownership`, bar, (state) => state.tabId === tabId && state.variant === variant && state.focused && state.fieldAttached && state.nativeActions === true);
   evidence.push({ name: `${variant} ownership`, bar: value });
   return value;
 };
 const open = async (surface) => {
   if (surface === "hero") {
-    const id = await run('const s = ac.store.getState(); s.closePanel("w1"); s.updateSettings({newTabOpens:"page"}); return s.newTab("w1");');
+    await drive("closeCommandPanel");
+    await settings({ newTabOpens: "page" });
+    const { id } = await drive("blankTab");
     await native("hero selected", (_, w) => w?.selectedTabId === id);
     await acquire("hero", id);
     return id;
   }
-  await run(`const s = ac.store.getState(); s.closePanel("w1"); s.activate("a");
-    s.updateSettings({addressBar:${jsLiteral(surface === "sidebar" ? "sidebar" : "toolbar")},newTabOpens:"commandBar",commandBarPlacement:${jsLiteral(surface === "panel" ? "centred" : "field")}});
-    s.openPanel("w1", ""); return true;`);
+  await drive("closeCommandPanel");
+  await pageProbe(app).activate("w1", "a");
+  await settings({ addressBar: surface === "sidebar" ? "sidebar" : "toolbar", newTabOpens: "commandBar",
+    commandBarPlacement: surface === "panel" ? "centred" : "field" });
+  await drive("openPanel");
+
   await acquire(surface === "sidebar" ? "sidebar" : "panel", "a");
   return "a";
 };
 const type = async (text, accept = (value) => value.typed === text) => {
-  await run(`return globalThis.__nativeActionBar.clear().then(() => globalThis.__nativeActionBar.type(${jsLiteral(text)})).then(() => true);`);
+  await actionBar("clear");
+  await actionBar("type", { text });
   return until(`query ${text}`, bar, accept);
 };
-const key = (name, mods = {}) => run(`return globalThis.__nativeActionBar.key(${jsLiteral(name)},${jsLiteral(mods)}).then(() => true);`);
-const menu = (choice) => run(`return globalThis.__nativeActionBar.applyMenu(${jsLiteral(choice)}).then(() => true);`);
-const enter = () => run(`return ac.shell.devTypeKeys("w1", ${jsLiteral("\r")}, 5);`);
+const key = (key, mods = {}) => actionBar("key", { key, mods });
+const menu = (choice) => actionBar("menu", { choice });
+const enter = () => typedKeys("\r");
+
 const commandRow = async (text, command) => {
   const value = await type(text, (state) => state.items.some((row) => row.kind === "action" && row.id === command));
   const index = value.items.findIndex((row) => row.kind === "action" && row.id === command);
@@ -144,24 +132,24 @@ const commandRow = async (text, command) => {
   await enter();
 };
 const clean = async (base) => {
-  await run(`const s = ac.store.getState(); s.closePanel("w1"); s.setDownloadsOpen("w1",false);
-    for (const id of [...s.windowOrder]) if (id !== "w1") s.closeWindow(id);
-    for (const id of [...s.windows.w1.tabIds]) if (id !== "a" && id !== "b") s.closeTab(id);
-    s.navigate("a",${jsLiteral(`${base}/start?utm_source=fixture&keep=yes`)}); s.activate("a"); return true;`);
+  const pages = pageProbe(app);
+  await drive("closeCommandPanel");
+  await command("setDownloadsOpen", "w1", false);
+  const state = await workspace();
+  for (const id of state.windowOrder) if (id !== "w1") await pages.closeWindow(id);
+  for (const id of state.windows.w1.tabIds) if (id !== "a" && id !== "b") await pages.closeTab("w1", id);
+  await pages.navigate("a", `${base}/start?utm_source=fixture&keep=yes`);
+  await pages.activate("w1", "a");
+
   await native("fixture restored", (state, w) => w?.selectedTabId === "a" && w.tabIds.length === 2 && state.windows.length === 1);
 };
 const focusCommand = async (send) => {
-  const before = await run(`const s = ac.commandHandlers.stats(); ac.commandHandlers.setEnabled(${jsLiteral(baseline)}); return s;`);
-  try {
-    await send();
-    const after = await run("return ac.commandHandlers.stats();");
-    assert.equal(after.blocked, before.blocked, "Command Bar never reaches disabled fallback");
-    if (!baseline) assert.equal(after.calls, before.calls, "Swift owns focus without JS command decisions");
-  } finally { await run(`ac.commandHandlers.setEnabled(${jsLiteral(before.enabled)}); return true;`); }
+  await send();
+  await assertNoJS();
 };
 const assertNoJS = async () => {
-  const state = await run("return ac.omnibox.actions.state();");
-  assert.deepEqual(state, { disabled: true, received: {}, executed: {} }, "native actions emit no JavaScript fallback action callbacks");
+  assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false);
+
 };
 const check = async (name, fn) => {
   if (!await rep.check(name, async () => { await fn(); await assertNoJS(); })) throw new Error(`stopping after ${name}`);
@@ -179,19 +167,20 @@ try {
       settings: { developerMode: { default: { on: [], off: ["127.0.0.1"], reload: "reload" } }, searchSuggestions: false, searchEngine: "custom", customSearchUrl: `${base}/search?q=%s`, commandBarPreference: "search", addressBar: "toolbar", newTabOpens: "commandBar",
         warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false, warnBeforeClosingTabs: false } }),
     files: { "bench-offline": "1" },
-    ready: "return !!globalThis.acPerf && !!ac.omnibox?.actions;",
+
   });
   launching = launchFixture("data");
   app = await launching;
-  clipboard = await getClipboard();
-  await run("ac.omnibox.actions.disableJS(true); ac.omnibox.actions.reset(); return true;");
+  await pageProbe(app).waitForWindows("w1");
+  await assertNoJS();
   for (const addressBar of ["toolbar", "sidebar"]) {
     for (const placement of ["field", "centred"]) {
       await check(`native ${addressBar} address press uses ${placement} placement`, async () => {
-        await run(`const s = ac.store.getState(); s.closePanel("w1"); s.activate("a");
-          s.updateSettings({addressBar:${jsLiteral(addressBar)},commandBarPlacement:${jsLiteral(placement)},
-            developerMode:{default:{on:[],off:["127.0.0.1"],reload:"reload"}}}); return true;`);
-        const accepted = await run('return globalThis.expo.modules.SolaraOmniboxBar.devAddressPress("w1","a");');
+        await drive("closeCommandPanel");
+        await pageProbe(app).activate("w1", "a");
+        await settings({ addressBar, commandBarPlacement: placement, developerMode: developer(false) });
+        const { accepted } = await drive("addressPress", { tabId: "a" });
+
         assert.equal(accepted, true, "the real Swift address action accepts the press");
         const variant = addressBar === "sidebar" && placement === "field" ? "sidebar" : "panel";
         const model = await acquire(variant, "a", false);
@@ -253,7 +242,7 @@ try {
       });
     }
     await check(`${surface}: selected suggestion switches without navigation`, async () => {
-      await run('ac.store.getState().activate("b"); return true;');
+      await pageProbe(app).activate("w1", "b");
       await native("switch fixture loaded", (s, w) => w?.selectedTabId === "b" && s.tabs.some((t) => t.id === "b" && t.title === "Omnibox /switch"));
       const loads = requests.get("/switch");
       await open(surface);
@@ -281,24 +270,24 @@ try {
       if (surface !== "hero") {
         await open(surface);
         await menu("copyURL");
-        assert.equal(await getClipboard(), `${base}/start?keep=yes`, "Copy URL strips trackers");
+        assert.ok((await drive("omniboxPasteboard", { operation: "matches", text: `${base}/start?keep=yes` })).matches, "Copy URL strips trackers");
       }
       await open(surface);
       await type("escape fixture words");
       await key("Escape");
       if (surface === "hero") await until("hero Escape clears text", bar, (v) => v.typed === "");
-      else await until("Escape closes panel", () => run('return !ac.store.getState().windowUi.w1.panel.open;'));
+      else await until("Escape closes panel", async () => !(await workspace()).windowUi.w1.panel.open);
       await clean(base);
     });
   }
-  evidence.push({name:"actual native layout", layout:await run('return expo.modules.SolaraWindowShell.nativeLayout("w1");')});
+  evidence.push({ name: "actual native layout", layout: await snapshot() });
   for (const addressBar of ["toolbar", "sidebar"]) {
     await check(`developer ${addressBar}: native URL editor Return and Escape`, async () => {
-      await run(`const s = ac.store.getState(); s.updateSettings({addressBar:${jsLiteral(addressBar)},commandBarPlacement:"field",
-        developerMode:{default:{on:["127.0.0.1"],off:[],reload:"reload"}}}); return true;`);
+      await settings({ addressBar, commandBarPlacement: "field", developerMode: developer(true) });
+
       const focusDeveloper = async () => {
         await focusCommand(async () => {
-          const sent = await run('return ac.shell.devKeyEquivalent("w1", {key:"l",keyCode:37,modifiers:["command"]});');
+          const sent = await pressAddress();
           assert.ok(!sent?.error, JSON.stringify(sent));
         const focused = await until("native developer URL field", () => app.snapshot({ windowId: "w1", shortcuts: true }, { timeout: 1000 }), (state) => {
           const window = state.windows.find((w) => w.id === "w1");
@@ -309,13 +298,13 @@ try {
       };
       await focusDeveloper();
       const url = `${base}/developer-${addressBar}`;
-      await run(`return ac.shell.devTypeKeys("w1", ${jsLiteral(`${url}\r`)}, 5);`);
+      await typedKeys(`${url}\r`);
       await native("developer Return landed", (state, window) => window?.selectedTabId === "a" && state.tabs.some((tab) => tab.id === "a" && tab.url === url));
       await focusDeveloper();
-      await run(`return ac.shell.devTypeKeys("w1", ${jsLiteral("discarded developer text\u001b")}, 5);`);
+      await typedKeys("discarded developer text\u001b");
       await native("developer Escape preserves URL", (state, window) => window?.selectedTabId === "a" && window.panelOpen === false
         && state.tabs.some((tab) => tab.id === "a" && tab.url === url));
-      await run('ac.store.getState().updateSettings({developerMode:{default:{on:[],off:["127.0.0.1"],reload:"reload"}}}); return true;');
+      await settings({ developerMode: developer(false) });
       await clean(base);
     });
   }
@@ -329,7 +318,7 @@ try {
         : w?.selectedTabId !== "a" && s.tabs.some((t) => !before.tabs.some((b) => b.id === t.id)));
       if (command === "newIncognitoWindow") {
         const created = landed.windows.find((window) => !before.windows.some((old) => old.id === window.id));
-        assert.equal(await run(`return ac.store.getState().windows[${jsLiteral(created.id)}]?.incognito;`), true, "private command creates a private store window");
+        assert.equal((await workspace()).windows[created.id]?.incognito, true, "private command creates a private store window");
       }
       await clean(base);
     }
@@ -348,23 +337,23 @@ try {
     await native("Downloads overlay presented", (_, window) => window?.overlays?.some((overlay) => overlay.kind === "downloads"));
     await clean(base);
   });
-  if (!baseline) {
+  {
     await check("Command Bar profile rows follow a rename and switch the window", async () => {
-      const profile = await run('return ac.store.getState().createProfile({name:"Command Fixture"});');
+      const profile = await command("createProfile", { name: "Command Fixture" });
       await open("panel");
-      const command = `switchProfile:${profile}`;
-      await type("Switch to Command Fixture", (value) => value.items.some((row) => row.kind === "action" && row.id === command && row.title === "Switch to Command Fixture"));
-      await run(`ac.store.getState().updateProfile(${jsLiteral(profile)}, {name:"Renamed Fixture"}); return true;`);
-      await commandRow("Switch to Renamed Fixture", command);
-      const current = () => run('return ac.store.getState().windows.w1.profileId;');
+      const rowID = `switchProfile:${profile}`;
+      await type("Switch to Command Fixture", (value) => value.items.some((row) => row.kind === "action" && row.id === rowID && row.title === "Switch to Command Fixture"));
+      await command("updateProfile", profile, { name: "Renamed Fixture" });
+      await commandRow("Switch to Renamed Fixture", rowID);
+      const current = async () => (await workspace()).windows.w1.profileId;
       await until("profile command switched the source window", current, (id) => id === profile);
-      await run('ac.store.getState().switchProfile("w1", "default"); return true;');
+      await command("switchProfile", "w1", "default");
       await until("source profile restored", current, (id) => id === "default");
       await clean(base);
     });
     await check("Command Bar flips and exits a split through native organization commands", async () => {
-      const split = await run('return ac.store.getState().createSplit(["a","b"]);');
-      const panes = () => run(`return ac.store.getState().splits[${jsLiteral(split)}]?.tabIds ?? null;`);
+      const { id: split } = await drive("splitTabs", { ids: ["a", "b"] });
+      const panes = async () => (await workspace()).splits[split]?.tabIds ?? null;
       const initial = await panes();
       assert.deepEqual(initial, ["a", "b"]);
       await open("panel");
@@ -377,13 +366,16 @@ try {
     });
   }
   await check("New Tab Command Bar Return navigates its into target in place", async () => {
-    const id = await run(`const s = ac.store.getState(); s.closePanel("w1"); s.updateSettings({newTabOpens:"commandBar"});
-      const id = s.newTab("w1",{newTabCommand:true}); s.openPanel("w1","",{kind:"into",tabId:id}); return id;`);
+    await drive("closeCommandPanel");
+    await settings({ newTabOpens: "commandBar" });
+    const id = await command("newTab", "w1", { newTabCommand: true });
+    await command("openPanel", "w1", "", { kind: "into", tabId: id });
+
     await native("into target selected", (_, window) => window?.selectedTabId === id);
     const model = await acquire("panel", id);
     assert.equal(model.opensTab, true, "the native bar is opening into a New Tab target");
     const before = await snapshot();
-    const initial = await run(`return ac.store.getState().tabs[${jsLiteral(id)}]?.newTabPlaceholder ?? null;`);
+    const initial = (await workspace()).tabs[id]?.newTabPlaceholder ?? null;
     if (initial !== null) assert.equal(initial, true, "ntph42 provides an untouched placeholder before Return");
     const chromeBefore = await chromeTab(id);
     const url = `${base}/newtab-into-target`;
@@ -393,23 +385,25 @@ try {
       && state.tabs.length === before.tabs.length && state.tabs.some((tab) => tab.id === id && tab.url === url));
     const chromeAfter = await until("into target owns a Chrome tab", () => chromeTab(id), (tab) => !!tab?.browser);
     if (chromeBefore?.browser) assert.equal(chromeAfter.browser, chromeBefore.browser, "Return retains the existing Chrome tab");
-    if (initial === true) assert.notEqual(await run(`return ac.store.getState().tabs[${jsLiteral(id)}]?.newTabPlaceholder ?? null;`), true, "navigation settles the placeholder");
+    if (initial === true) assert.notEqual((await workspace()).tabs[id]?.newTabPlaceholder ?? null, true, "navigation settles the placeholder");
     evidence.push({ name: "New Tab into target identity", id, placeholderBefore: initial, chromeBefore, chromeAfter });
     await clean(base);
   });
   await check("native-layout-only developer retirement blur keeps production routing to outgoing A", async () => {
+    await restorePasteboard();
     await app.quit({ graceful: false });
     launching = launchFixture("retirement-data", { SOLARA_NATIVE_WINDOW_LAYOUT: "1" });
     app = await launching;
-    evidence.push({name:"retirement native layout", layout:await run('return expo.modules.SolaraWindowShell.nativeLayout("w1");')});
-    await run("ac.omnibox.actions.disableJS(true); ac.omnibox.actions.reset(); return true;");
+    await pageProbe(app).waitForWindows("w1");
+    evidence.push({ name: "retirement native layout", layout: await snapshot() });
+  await assertNoJS();
     await clean(base);
-    await run('const s = ac.store.getState(); s.updateSettings({addressBar:"toolbar",commandBarPlacement:"field",developerMode:{default:{on:["127.0.0.1"],off:[],reload:"reload"}}}); return true;');
-    await run('return ac.shell.devKeyEquivalent("w1", {key:"l",keyCode:37,modifiers:["command"]});');
+    await settings({ addressBar: "toolbar", commandBarPlacement: "field", developerMode: developer(true) });
+    await pressAddress();
     await until("developer editor attached for retirement", () => app.snapshot({ windowId: "w1", shortcuts: true }, { timeout: 1000 }),
       (state) => state.consistent && state.windows.find((w) => w.id === "w1")?.shortcutFields?.some((field) => String(field.value).includes(`${base}/`)));
     const draft = "outgoing A field-editor draft";
-    const routed = await run(`return globalThis.expo.modules.SolaraOmniboxBar.devRetireDeveloperURL("w1","a","b",${jsLiteral(draft)}).then(JSON.parse);`);
+    const routed = JSON.parse((await drive("retireDeveloperURL", { tabId: "a", next: "b", text: draft })).json);
     evidence.push({ name: "developer retirement production route", routed });
     assert.equal(routed.accepted, true, JSON.stringify(routed));
     assert.equal(routed.activeBeforeProjection, "b");
@@ -420,7 +414,7 @@ try {
     await native("retirement preserves B selection and both URLs", (state, window) => window?.selectedTabId === "b"
       && state.tabs.some((tab) => tab.id === "a" && tab.url === `${base}/start?utm_source=fixture&keep=yes`)
       && state.tabs.some((tab) => tab.id === "b" && tab.url === `${base}/switch`));
-    await run('ac.store.getState().updateSettings({developerMode:{default:{on:[],off:["127.0.0.1"],reload:"reload"}}}); return true;');
+      await settings({ developerMode: developer(false) });
     await clean(base);
   });
 } catch (error) {

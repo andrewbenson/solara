@@ -60,7 +60,27 @@ final class NativeFindBarView: PanePopoverWrap {
     surface = UUID()
   }
 
+  #if DEBUG && SOLARA_PROBES
+  static var probeDelays: [String: Int] = [:]
+  private var deferredRequest: Int?
+  #endif
+
   func update(_ find: JSONObject, look: NativePageOverlays.Appearance) {
+    #if DEBUG && SOLARA_PROBES
+    if let next = find["focusRequest"]?.int, next != 0 {
+      if deferredRequest == next { return }
+      if let delay = Self.probeDelays.removeValue(forKey: windowId) {
+        deferredRequest = next
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delay)) { [weak self] in
+          guard let self, self.deferredRequest == next else { return }
+          self.deferredRequest = nil
+          guard let (_, current) = self.context(), current["focusRequest"]?.int == next else { return }
+          self.update(current, look: look)
+        }
+        return
+      }
+    }
+    #endif
     func tooltip(_ title: String, command: String) -> String {
       ShortcutsAdapter.hint(command).map { "\(title) (\($0))" } ?? title
     }

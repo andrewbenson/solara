@@ -1,3 +1,5 @@
+import { readFileSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
 import { sleep } from "./instance.mjs";
 import { windowFixture } from "./window-fixture.mjs";
 
@@ -24,4 +26,15 @@ export function driverProbe(app, windowId = "w1") {
       await mouse("moved", x, y);
     },
   };
+}
+
+export async function fixtureProbe(app, args, options) {
+  const large = ["workspaceSnapshot", "workspaceChanges", "bookmarkProjection", "bookmarkMutations", "bookmarkWriter", "bookmarkTree", "libraryViews",
+    "historyQuery", "historyPage", "engineFixture", "fixturePage", "bookmarkFault", "pageDetails"].includes(args.action);
+  const result = await app.probe("driver.b", large ? { ...args, largeResult: true } : args, options);
+  if (!result.resultFile) return result;
+  if (!/^[a-f0-9-]{36}$/i.test(result.resultFile)) throw new Error("Invalid probe response file");
+  const path = join(app.data, `probe-result-${result.resultFile}.json`);
+  try { return JSON.parse(readFileSync(path, "utf8")); }
+  finally { unlinkSync(path); }
 }

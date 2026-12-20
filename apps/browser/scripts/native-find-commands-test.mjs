@@ -3,16 +3,11 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
-const baseline = args.includes("--baseline");
-const [appArg, outputArg] = args.filter((a) => !a.startsWith("--"));
-assert.ok(appArg && outputArg, `usage: node apps/browser/scripts/native-find-commands-test.mjs <Debug app> <fresh output directory> [--baseline]
-
-The find commands decided in Swift, with the JavaScript command handlers turned off: ⌘F then typing at once, ⌘F again,
-⌘G and ⇧⌘G, ⌘E, find and replace, Escape, a find claim that expires, a background window, Little Solara and a Peek.
---baseline runs the same presses on a build where JavaScript still decides them and records what happens.`);
+const [appArg, outputArg] = args;
+assert.ok(appArg && outputArg && args.length === 2, "usage: node native-find-commands-test.mjs <Debug app> <fresh output directory>");
 const appPath = resolve(appArg);
 const output = resolve(outputArg);
 assert.equal(execFileSync("/usr/libexec/PlistBuddy", ["-c", "Print CFBundleIdentifier", join(appPath, "Contents/Info.plist")], { encoding: "utf8", timeout: 5000 }).trim(), "network.benson.solara.dev");
@@ -25,16 +20,11 @@ const server = createServer((req, res) => {
   res.end(`<!doctype html><title>Page ${path}</title><link rel="icon" href="data:,"><body><p id="w">needle</p><p>needle haystack needle</p><input id="f"></body>`);
 });
 let app;
-let handlerBaseline;
-const run = (body, timeout = 4000) => app.eval(body, { timeout });
-const nativeState = async () => (await run(`
-  const module = expo.modules.SolaraStoreAdapter;
-  const status = module.status();
-  if (!status.active || status.frozen !== false) throw new Error("native workspace ownership required");
-  return JSON.parse(module.snapshot());
-`)).data;
-const menu = (windowId, command) =>
-  run(`return expo.modules.SolaraApp.devWorkspaceMenuCommand(${JSON.stringify(windowId)}, ${JSON.stringify(command)}, null);`);
+const drive = (action, args = {}) => app.probe("driver.b", { action, windowId: "w1", ...args });
+const nativeState = () => app.probe("settings.workspace", { action: "state" });
+const menu = (windowId, command) => drive("menuCommand", { windowId, command });
+const post = (presses, args = {}) => drive("postKeys", { presses, ...args });
+const activate = (tabId) => app.probe("page.driver", { action: "activate", windowId: "w1", tabId });
 const keys = {
   f: { key: "f", keyCode: 3, modifiers: ["command"] },
   g: { key: "g", keyCode: 5, modifiers: ["command"] },
@@ -47,25 +37,25 @@ const keys = {
 const letterCodes = { a: 0, b: 11, c: 8, x: 7, n: 45, e: 14, d: 2, l: 37 };
 const letter = (ch) => ({ key: ch, keyCode: letterCodes[ch], modifiers: [] });
 const press = (windowId, keyPress, extra = {}) =>
-  run(`return ac.shell.devKeyEquivalent(${JSON.stringify(windowId)}, ${JSON.stringify({ ...keyPress, send: true, asKey: true, wait: 250, ...extra })});`);
-const responder = async (windowId) =>
-  (await run(`return ac.shell.devKeyEquivalent(${JSON.stringify(windowId)}, { key: "\\u0000", keyCode: 0, modifiers: [], dry: true, wait: 10 });`)).firstResponder;
+  drive("keyPress", { windowId, press: { ...keyPress, send: true, asKey: true, wait: 250, ...extra } });
+const inspect = (windowId, focus) => drive("keyPress", { windowId, press: { key: "\u0000", keyCode: 0, modifiers: [], focus, dry: true, wait: focus ? 50 : 10 } });
+const responder = async (windowId) => (await inspect(windowId)).firstResponder;
 const typeAtOnce = async (windowId, first, text, wait = 700) => {
-  if (first.focus) await run(`return ac.shell.devKeyEquivalent(${JSON.stringify(windowId)}, { key: "\\u0000", keyCode: 0, modifiers: [], focus: ${JSON.stringify(first.focus)}, dry: true, wait: 50 });`);
+  if (first.focus) await inspect(windowId, first.focus);
   const presses = [{ key: first.key, keyCode: first.keyCode, modifiers: first.modifiers, after: 0 }, ...[...text].map((ch) => ({ ...letter(ch), after: 0 }))];
   const before = await responder(windowId);
-  await run(`return expo.modules.SolaraApp.devPostKeys(${JSON.stringify(windowId)}, ${JSON.stringify(presses)});`);
+  await post(presses, { windowId });
   await sleep(wait);
   return { firstResponder: before, firstResponderAfter: await responder(windowId) };
 };
-const pageEval = (tabId, expression) =>
-  run(`return ac.webviews.get(${JSON.stringify(tabId)}).evaluate(${JSON.stringify(`post("result", JSON.stringify(${expression}))`)});`);
-const focusTrace = async () => (await run("return expo.modules.SolaraApp.devFocusHandoffTrace();")).filter((line) => /hold|adopt|release|late begin|begin|claim|replay|drop/.test(line)).slice(-12);
-const focusTimes = async () => {
-  if (baseline) return null;
-  const seam = await run("return expo.modules.SolaraSettings.devPageCommands();");
-  return { delaysMs: seam.findFocusDelays, expiries: seam.findFocusExpiries };
+const pageEval = async (tabId, expression) => {
+  const windowId = (await nativeState()).tabs[tabId].windowId;
+  const { value } = await drive("fixturePage", { windowId, tabId, method: "evaluate", arguments: [`post("result", JSON.stringify(${expression}))`] });
+  return typeof value === "string" ? JSON.parse(value) : value;
 };
+const rawTrace = async () => (await drive("findTiming")).trace;
+const focusTrace = async () => (await rawTrace()).filter((line) => /hold|adopt|release|late begin|begin|claim|replay|drop/.test(line)).slice(-12);
+const focusTimes = () => drive("findTiming");
 const find = (s, id) => s.find?.[id] ?? {};
 const isField = (name) => /TextView|TextField/.test(name);
 const isPage = (name) => /RenderWidgetHostViewCocoa/.test(name);
@@ -84,30 +74,21 @@ async function until(label, accept, ms = 8000) {
   throw new Error(`${label}: deadline exceeded`);
 }
 
-async function typed(label, key, mustKeep = !baseline) {
+async function typed(label, key) {
   try {
     await until(label, (s) => find(s, "a").open && find(s, "a").query === "needle", 4000);
-    return true;
   } catch (error) {
-    if (mustKeep) {
-      observed[key] = { lost: true, find: find(await nativeState(), "a"), times: await focusTimes(), responder: await responder("w1") };
-      writeFileSync(join(output, "evidence.json"), JSON.stringify({ evidence, observed }, null, 2));
-      console.log(`OBSERVED ${label} failed: ${JSON.stringify(observed[key])}`);
-      throw error;
-    }
-    observed[key] = { lost: true, find: find(await nativeState(), "a"), times: await focusTimes() };
-    console.log(`OBSERVED baseline ${label}: ${JSON.stringify(observed[key])}`);
-    return false;
+    observed[key] = { lost: true, find: find(await nativeState(), "a"), times: await focusTimes(), responder: await responder("w1") };
+    writeFileSync(join(output, "evidence.json"), JSON.stringify({ evidence, observed }, null, 2));
+    throw error;
   }
 }
 
 async function handledNatively(label) {
-  if (baseline) return;
   await sleep(200);
-  const stats = await run("return ac.commandHandlers.stats();");
-  assert.equal(stats.enabled, false, `${label}: JS handlers unexpectedly enabled`);
-  assert.equal(stats.calls, handlerBaseline.calls, `${label}: JS handler made a decision`);
-  assert.equal(stats.blocked, handlerBaseline.blocked, `${label}: command fell through to disabled JS`);
+  const status = await drive("workspaceStatus");
+  assert.ok(status.active && !status.frozen, label);
+  assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false, label);
 }
 
 function pass(label, details = {}) {
@@ -121,7 +102,7 @@ async function closeFind(windowId, tabId, viaEscape = true) {
     await press(windowId, keys.escape, { wait: 200 });
     return until(`${tabId}'s find closes`, (s) => !find(s, tabId).open);
   }
-  await run(`ac.store.getState().setFind(${JSON.stringify(tabId)}, { open: false, count: null, active: 0 }); return true;`);
+  await drive("closeFind", { windowId, tabId });
   return until(`${tabId}'s find closes`, (s) => !find(s, tabId).open);
 }
 
@@ -143,7 +124,7 @@ async function jumpSelection(windowId, tabId, via = "menu") {
   })()`);
   assert.equal(await visible(), false, "the selection starts offscreen");
   if (via === "⌘J") await press(windowId, keys.j, { focus: "page" });
-  else if (via === "bridge") await run(`ac.runCommand({ command: "jumpToSelection", windowId: ${JSON.stringify(windowId)}, arg: null }); return true;`);
+  else if (via === "workspace") await drive("workspaceCommand", { windowId, command: "jumpToSelection" });
   else await menu(windowId, "jumpToSelection");
   await until("Jump reveals the selection", async () => await visible() === true, 4000);
   assert.equal(await pageEval(tabId, "String(getSelection())"), selected, "Jump preserves the selection");
@@ -170,35 +151,28 @@ try {
       ],
       settings: { sleepInactiveTabs: false, warnBeforeClosingWindow: false, warnBeforeClosingLastTab: false },
     }),
-    ready: "return !!ac.commandHandlers && !!ac.shell.devKeyEquivalent && !!expo.modules.SolaraApp.devWorkspaceMenuCommand && !!ac.store.getState().windows.w1 && !!ac.store.getState().windows.w2;",
+
   });
+  await app.waitForSnapshot({}, (s) => s.windows.filter((w) => w.chromeWindowNumber).length === 2);
   const probe = await menu("w1", "noSuchCommand");
   assert.equal(probe?.debug, true, "devWorkspaceMenuCommand did nothing: this driver needs a Debug build");
   await until("both pages loaded", (s) => s.tabs.a?.title === "Page /a" && s.tabs.d?.title === "Page /d", 20000);
   await sleep(500);
-  handlerBaseline = await run(baseline
-    ? "return ac.commandHandlers.stats();"
-    : "const b = ac.commandHandlers.stats(); ac.commandHandlers.setEnabled(false); return b;");
-
   await press("w1", { key: "\u0000", keyCode: 0, modifiers: [] }, { focus: "page", send: false, dry: true, wait: 50 });
   const first = await typeAtOnce("w1", { ...keys.f, focus: "page" }, "needle");
-  if (!await typed("⌘F then typing at once: every letter lands in the find field", "coldTyping")) {
-    await run('ac.store.getState().setFind("a", { query: "needle" }); return true;');
-  }
+  await typed("⌘F then typing at once: every letter lands in the find field", "coldTyping");
   assert.ok(isField(await responder("w1")), "the find field is first responder");
   await handledNatively("⌘F then typing");
-  observed.coldTrace = baseline ? null : await focusTrace();
-  if (!baseline) assert.ok(observed.coldTrace.some((line) => /adopt 6 after \d+ ms/.test(line)), `the six letters were held and handed to the find field: ${JSON.stringify(observed.coldTrace)}`);
+  observed.coldTrace = await focusTrace();
+  assert.ok(observed.coldTrace.some((line) => /adopt 6 after \d+ ms/.test(line)), `the six letters were held and handed to the find field: ${JSON.stringify(observed.coldTrace)}`);
   pass("⌘F then typing at once: every letter lands in the find field", { responderAfter: first.firstResponderAfter, trace: observed.coldTrace });
   observed.coldFind = await focusTimes();
 
   await closeFind("w1", "a");
   await press("w1", { key: "\u0000", keyCode: 0, modifiers: [] }, { focus: "page", send: false, dry: true, wait: 50 });
-  await run(`return ac.shell.devKeyEquivalent("w1", { key: "\\u0000", keyCode: 0, modifiers: [], focus: "page", dry: true, wait: 50 });`);
-  await run(`return expo.modules.SolaraApp.devPostKeys("w1", ${JSON.stringify([{ ...keys.f, after: 0 }, { ...keys.f, after: 0 }, ...[..."needle"].map((ch) => ({ ...letter(ch), after: 0 }))])});`);
-  if (!await typed("a double ⌘F then typing: every letter lands in the find field", "doubleTyping")) {
-    await run('ac.store.getState().setFind("a", { query: "needle" }); return true;');
-  }
+  await inspect("w1", "page");
+  await post([{ ...keys.f, after: 0 }, { ...keys.f, after: 0 }, ...[..."needle"].map((ch) => ({ ...letter(ch), after: 0 }))]);
+  await typed("a double ⌘F then typing: every letter lands in the find field", "doubleTyping");
   assert.ok(isField(await responder("w1")), "the find field is first responder after a double ⌘F");
   await handledNatively("double ⌘F then typing");
   pass("a double ⌘F then typing: every letter lands in the find field");
@@ -227,7 +201,7 @@ try {
   assert.ok(isPage(await responder("w1")), "Escape gives the page its focus back");
   pass("Escape closes find and the page takes focus again");
 
-  if (!baseline) {
+  {
     await pageEval("a", `(() => { window.__keys = []; window.__ownFind = (e) => { if (e.metaKey && (e.key === "f" || e.key === "l")) e.preventDefault(); window.__keys.push(e.key); }; document.addEventListener("keydown", window.__ownFind, true); return true; })()`);
     await typeAtOnce("w1", { ...keys.f, focus: "page" }, "needle", 900);
     const keysSeen = await pageEval("a", "window.__keys");
@@ -241,11 +215,9 @@ try {
     assert.ok(ownTrace.some((line) => /release 6 to the page \(cap\) after \d+ ms/.test(line)), `the held letters went back to the page at the cap: ${JSON.stringify(ownTrace)}`);
     pass("a page that takes ⌘F itself gets every letter, in order, after the hold's cap", observed.pageOwnFind);
 
-    await run("ac.commandHandlers.setEnabled(true); return true;");
-    const rawTrace = async () => run("return expo.modules.SolaraApp.devFocusHandoffTrace();");
     const traceBefore = (await rawTrace()).at(-1);
     await pageEval("a", `(() => { window.__keys = []; return true; })()`);
-    await run(`return expo.modules.SolaraApp.devPostKeys("w1", ${JSON.stringify([{ ...keys.f, after: 0 }, { ...letter("a"), after: 0 }, { ...keys.l, after: 0 }, { ...letter("b"), after: 0 }, { ...letter("c"), after: 250 }, { ...letter("d"), after: 30 }])});`);
+    await post([{ ...keys.f, after: 0 }, { ...letter("a"), after: 0 }, { ...keys.l, after: 0 }, { ...letter("b"), after: 0 }, { ...letter("c"), after: 250 }, { ...letter("d"), after: 30 }]);
     await sleep(900);
     const replaySeen = await pageEval("a", "window.__keys");
     const traceAfter = await rawTrace();
@@ -264,32 +236,31 @@ try {
     await press("w1", keys.escape, { wait: 150 });
     await press("w1", keys.escape, { wait: 150 });
     if (find(await nativeState(), "a").open) await closeFind("w1", "a", isField(await responder("w1")));
-    handlerBaseline = await run("ac.commandHandlers.setEnabled(false); return ac.commandHandlers.stats();");
     pass("held keys re-sent at the cap go to the page before ⌘L and to the address field after it", observed.releaseOrder);
 
-    await run('ac.store.getState().activate("b"); return true;');
+    await activate("b");
     await until("tab b is loaded for the switch leg", (s) => s.windows.w1.activeTabIds[s.windows.w1.profileId] === "b" && s.tabs.b?.title === "Page /b");
     await sleep(300);
     await pageEval("b", `(() => { window.__keys = []; document.addEventListener("keydown", (e) => window.__keys.push(e.key), true); return true; })()`);
-    await run('ac.store.getState().activate("a"); return true;');
+    await activate("a");
     await until("tab a is active for the switch leg", (s) => s.windows.w1.activeTabIds[s.windows.w1.profileId] === "a");
     await sleep(400);
-    await run(`return ac.shell.devKeyEquivalent("w1", { key: "\\u0000", keyCode: 0, modifiers: [], focus: "page", dry: true, wait: 50 });`);
+    await inspect("w1", "page");
     await pageEval("a", `(() => { window.__keys = []; return true; })()`);
-    await run(`expo.modules.SolaraApp.devPostKeys("w1", ${JSON.stringify([{ ...keys.f, after: 0 }, { ...letter("n"), after: 0 }, { ...letter("e"), after: 0 }])}); setTimeout(() => ac.store.getState().activate("b"), 30); return true;`);
+    await post([{ ...keys.f, after: 0 }, letter("n"), letter("e")], { switchTo: "b" });
     await sleep(900);
     const onB = await pageEval("b", "window.__keys");
     const onA = await pageEval("a", "window.__keys");
     observed.switchDuringHold = { onA, onB, trace: (await focusTrace()).slice(-4) };
     console.log(`OBSERVED a tab switch during the hold: ${JSON.stringify(observed.switchDuringHold)}`);
-    await run('ac.store.getState().activate("a"); return true;');
+    await activate("a");
     await until("tab a is active again after the switch leg", (s) => s.windows.w1.activeTabIds[s.windows.w1.profileId] === "a");
     await sleep(300);
     assert.deepEqual(onB.filter((k) => k === "n" || k === "e"), [], `keys typed for tab a never reach tab b: ${JSON.stringify(observed.switchDuringHold)}`);
     pass("keys held for one tab never reach another tab that took its place during the hold", observed.switchDuringHold);
-    await run(`return ac.shell.devKeyEquivalent("w1", { key: "\\u0000", keyCode: 0, modifiers: [], focus: "page", dry: true, wait: 50 });`);
+    await inspect("w1", "page");
     await pageEval("a", `(() => { window.__events = []; window.__ownUps = (e) => window.__events.push(e.type + ":" + e.key); document.addEventListener("keydown", window.__ownUps, true); document.addEventListener("keyup", window.__ownUps, true); return true; })()`);
-    await run(`return expo.modules.SolaraApp.devPostKeys("w1", ${JSON.stringify([{ ...keys.f, after: 0 }, { ...letter("a"), phase: "down", after: 0 }, { ...letter("b"), phase: "down", after: 0 }, { ...letter("a"), phase: "up", after: 0 }, { ...letter("b"), phase: "up", after: 0 }])});`);
+    await post([{ ...keys.f, after: 0 }, { ...letter("a"), phase: "down", after: 0 }, { ...letter("b"), phase: "down", after: 0 }, { ...letter("a"), phase: "up", after: 0 }, { ...letter("b"), phase: "up", after: 0 }]);
     await sleep(700);
     const overlap = (await pageEval("a", "window.__events")).filter((e) => !e.endsWith(":f") && !e.endsWith(":Meta"));
     await pageEval("a", `(() => { document.removeEventListener("keydown", window.__ownUps, true); document.removeEventListener("keyup", window.__ownUps, true); return true; })()`);
@@ -328,7 +299,7 @@ try {
 
   await jumpSelection("w1", "a", "⌘J");
   await jumpSelection("w1", "a");
-  await jumpSelection("w1", "a", "bridge");
+  await jumpSelection("w1", "a", "workspace");
   await pageEval("a", `(() => { getSelection().removeAllRanges(); scrollTo(0, 0); return true; })()`);
   await menu("w1", "jumpToSelection");
   assert.equal(await pageEval("a", "scrollY"), 0, "Jump without a selection keeps the scroll position");
@@ -342,7 +313,7 @@ try {
   pass("findAndReplace opens the replace row");
   await closeFind("w1", "a");
 
-  await run('ac.store.getState().activate("b"); return true;');
+  await activate("b");
   await until("tab b is active", (s) => s.windows.w1.activeTabIds[s.windows.w1.profileId] === "b");
   await sleep(400);
   await press("w1", keys.g, { focus: "page" });
@@ -351,7 +322,6 @@ try {
   pass("⌘G with no query only opens the bar");
   await closeFind("w1", "b");
 
-  if (!baseline) await run("ac.commandHandlers.setEnabled(true); return true;");
   await press("w1", { ...keys.l, focus: "page" }, { wait: 400 });
   await press("w1", letter("a"), { asKey: true, wait: 50 });
   await press("w1", letter("b"), { asKey: true, wait: 50 });
@@ -363,40 +333,30 @@ try {
   console.log(`OBSERVED ⌘F while the address field is edited: ${JSON.stringify(observed.omniboxThenFind)}`);
   await press("w1", keys.escape, { wait: 150 });
   await press("w1", keys.escape, { wait: 150 });
-  if (!baseline) handlerBaseline = await run("ac.commandHandlers.setEnabled(false); return ac.commandHandlers.stats();");
-  await run('ac.store.getState().activate("a"); return true;');
+  await activate("a");
   await until("tab a is active again", (s) => s.windows.w1.activeTabIds[s.windows.w1.profileId] === "a");
   await sleep(500);
   if (find(await nativeState(), "a").open) await closeFind("w1", "a");
 
   await press("w1", { key: "\u0000", keyCode: 0, modifiers: [] }, { focus: "page", send: false, dry: true, wait: 50 });
-  await run(`
-    ac.shell.devKeyEquivalent("w1", ${JSON.stringify({ ...keys.f, focus: "page", send: true, asKey: true, wait: 1400 })});
-    const t = Date.now(); while (Date.now() - t < 900) {}
-    return true;
-  `, 6000);
+  await post([keys.f], { findDelay: 900 });
   await until("a late find bar still opens", (s) => find(s, "a").open === true);
   await sleep(1500);
   const late = await responder("w1");
   observed.expiredClaim = { later: late, times: await focusTimes() };
-  if (!baseline) assert.ok(observed.expiredClaim.times.expiries >= 1, "the stalled find bar's claim was logged as expired");
-  if (!baseline) assert.ok(!isField(late), `an expired claim never moves focus later (first responder ${late})`);
+  assert.ok(observed.expiredClaim.times.expiries >= 1, "the stalled find bar's claim was logged as expired");
+  assert.ok(!isField(late), `an expired claim never moves focus later (first responder ${late})`);
   await handledNatively("expired claim");
   pass("an expired claim never moves focus later", { responder: late });
   await closeFind("w1", "a", isField(late));
 
-  await run(`return ac.shell.devKeyEquivalent("w1", { key: "\\u0000", keyCode: 0, modifiers: [], focus: "page", dry: true, wait: 50 });`);
-  await run(`
-    expo.modules.SolaraApp.devPostKeys("w1", ${JSON.stringify([{ ...keys.f, after: 0 }])});
-    ac.shell.devClick("w1", { in: "page", x: 200, y: 200, queued: true, asKey: true, wait: 600 });
-    const t = Date.now(); while (Date.now() - t < 280) {}
-    return true;
-  `, 6000);
+  await inspect("w1", "page");
+  await post([keys.f], { findDelay: 280, clickPage: true });
   await until("the find bar opens after a click ended the focus gate", (s) => find(s, "a").open === true);
   await sleep(1200);
   const clickedAway = await responder("w1");
   observed.gateEndedByClick = { later: clickedAway, times: await focusTimes() };
-  if (!baseline) assert.ok(!isField(clickedAway), `a click that ends the focus gate keeps focus where the click put it (first responder ${clickedAway})`);
+  assert.ok(!isField(clickedAway), `a click that ends the focus gate keeps focus where the click put it (first responder ${clickedAway})`);
   await handledNatively("gate ended by a click");
   pass("a find request never outlives its focus gate: a click before the bar opens keeps the page focused", { responder: clickedAway });
   await closeFind("w1", "a", isField(clickedAway));
@@ -409,7 +369,7 @@ try {
   await handledNatively("background window");
   pass("a background window's ⌘F never takes the front window's focus");
 
-  const small = await run(`return ac.store.getState().createWindow({ url: ${JSON.stringify(`${other}/c`)}, small: true });`);
+  const { id: small } = await app.probe("page.driver", { action: "openLittle", url: `${other}/c` });
   await until("Little Solara window", (s) => s.windows[small]?.kind === "small");
   const smallTab = (s) => s.windows[small].activeTabIds[s.windows[small].profileId];
   await until("Little Solara's page loaded", (s) => s.tabs[smallTab(s)]?.title === "Page /c", 15000);
@@ -418,7 +378,7 @@ try {
   await handledNatively("Little Solara");
   pass("Little Solara finds in its own page");
 
-  await run(`ac.store.getState().openPeek("a", ${JSON.stringify(`${other}/peek`)}); return true;`);
+  await drive("openPeek", { tabId: "a", url: `${other}/peek` });
   const peeked = await until("a Peek opens", (s) => !!s.peeks?.w1?.tabId && s.tabs[s.peeks.w1.tabId]?.title === "Page /peek", 15000);
   const peekTab = peeked.peeks.w1.tabId;
   await menu("w1", "findInPage");
@@ -432,8 +392,8 @@ try {
   await jumpSelection(small, smallTab(await nativeState()));
   await jumpSelection("w2", "d");
 
-  writeFileSync(join(output, "result.json"), JSON.stringify({ passed: true, baseline, checks: evidence.map((e) => e.label), observed }, null, 2));
-  console.log(`${evidence.length}/${evidence.length} passed${baseline ? " (baseline)" : ""}`);
+  writeFileSync(join(output, "result.json"), JSON.stringify({ passed: true, checks: evidence.map((e) => e.label), observed }, null, 2));
+  console.log(`${evidence.length}/${evidence.length} passed`);
 } finally {
   if (app) await app.quit();
   server.closeAllConnections();

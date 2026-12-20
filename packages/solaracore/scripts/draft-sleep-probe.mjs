@@ -1,89 +1,115 @@
 import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { createServer } from "node:http";
-import { execFileSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { attach } from "../../../scripts/lib/instance.mjs";
+import { acceptanceProbe } from "../../../scripts/lib/acceptance-probe.mjs";
+import { pageProbe } from "../../../scripts/lib/page-probe.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { escapeHtml } from "../../../scripts/lib/fixture-html.mjs";
 
 const [data, mode] = process.argv.slice(2);
 assert.ok(data && ["safe", "normal"].includes(mode), "usage: draft-sleep-probe.mjs <data> <safe|normal>");
-const ac = fileURLToPath(new URL("../../../scripts/agent/ac", import.meta.url));
-const evaluate = (body) => JSON.parse(execFileSync(ac, ["eval", data, body, "--timeout", "6000"], { encoding: "utf8", timeout: 9500 }));
+const app = attach(data);
+const driver = acceptanceProbe(() => app);
+const pages = pageProbe(app);
+let uploading = false;
 const server = createServer((request, response) => {
+  if (request.method === "POST" && request.url === "/upload") {
+    request.once("data", () => { uploading = true; request.pause(); });
+    response.on("close", () => { uploading = false; });
+    return;
+  }
   response.writeHead(200, { "Content-Type": "text/html", "Cache-Control": "no-store" });
-  response.end(`<!doctype html><title>${escapeHtml(request.url)}</title><input id="draft" value="old">`);
+  response.end(`<!doctype html><title>${escapeHtml(request.url)}</title><input id="draft" value="old"><input id="file" type="file"><div style="height:5000px"></div>`);
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const base = `http://127.0.0.1:${server.address().port}`;
 try {
-  const capture = (label, expr) => {
-    const value = evaluate(expr);
-    console.log(JSON.stringify({ label, value }));
-    return value;
-  };
-  const waitFor = async (label, expr, max = 14000) => {
-    const until = Date.now() + max;
-    let current;
-    while (Date.now() < until) {
-      current = evaluate(expr);
-      if (current) return current;
-      await sleep(150);
+  const until = async (label, read) => {
+    for (const end = Date.now() + 14000; Date.now() < end; await sleep(150)) {
+      const value = await read();
+      if (value) return value;
     }
-    throw new Error(`${label}: ${JSON.stringify(current)}`);
+    throw new Error(label);
   };
-  await waitFor("a workspace window exists", "return Object.keys(ac.store.getState().windows).length > 0");
-  const ownership = capture("sleep runner and mode", `
-    const dev = expo.modules.SolaraStoreAdapter;
-    return dev.devTabSleep("status").then(raw => ({
-      safeMode: dev.status().safeMode ?? null, native: JSON.parse(raw).running,
-      fallback: !!globalThis.acLifecycle
-    }));
-  `);
-  assert.equal(ownership.safeMode, mode === "safe" ? "option" : null);
-  assert.equal(ownership.native || ownership.fallback, true, "a sleep runner must be available");
-  if (mode === "normal") assert.equal(ownership.native, true);
-  const add = (suffix) => evaluate(`const s = ac.store.getState(); const w = s.ui.focusedWindowId ?? Object.keys(s.windows)[0]; return { id: s.newTab(w, { url: ${JSON.stringify(base + suffix)} }) };`).id;
-  const q = JSON.stringify;
-  const ready = (id) => waitFor("fixture page ready", `const s = ac.store.getState(); return !!ac.webviews.get(${q(id)}) && !!s.live[${q(id)}] && s.live[${q(id)}].isLoading === false;`);
+  const windowId = await until("fixture window", () => driver.windowFor());
+  const drive = (operation, tabId) => driver.drive("sleepFixture", { windowId, operation, tabId }).then(result => result.value);
+  assert.equal((await driver.drive("workspaceStatus", { windowId })).safeMode, mode === "safe");
+  assert.equal(JSON.parse(await drive("status")).running, mode === "normal");
+  const add = async suffix => {
+    const id = await pages.openTab(windowId, base + suffix);
+    await until("fixture page ready", async () => await driver.mounted(id)
+      && await driver.read(state => state.live[id]?.isLoading === false && state.tabs[id]?.url === base + suffix));
+    return id;
+  };
   const auto = await add("/auto-dirty");
-  await ready(auto);
   const manual = await add("/manual-dirty");
-  await ready(manual);
-  const clean = await add("/clean");
-  await ready(clean);
-  await ready(await add("/shown"));
+  const upload = await add("/upload");
+  const file = resolve(data, "upload-fixture.bin");
+  await writeFile(file, Buffer.alloc(8 * 1024 * 1024, 42));
+  const sender = await app.page(base + "/upload");
+  try {
+    const { root } = await sender.send("DOM.getDocument");
+    const { nodeId } = await sender.send("DOM.querySelector", { nodeId: root.nodeId, selector: "#file" });
+    await sender.send("DOM.setFileInputFiles", { nodeId, files: [file] });
+    await sender.eval('void fetch("/upload", { method: "POST", body: document.querySelector("#file").files[0] })');
+    await until("upload started", () => uploading);
+  } finally { sender.close(); }
+  const clean = await add(mode === "safe" ? "/clean" : "/start");
+  if (mode === "normal") {
+    await pages.navigate(clean, base + "/clean");
+    await until("clean navigation", () => driver.read(s => s.tabs[clean]?.url === base + "/clean" && s.live[clean]?.canGoBack && !s.live[clean]?.isLoading));
+  }
+  const control = await app.page(base + "/clean");
+  let history;
+  try {
+    history = await control.eval("scrollTo(0, 850); history.length");
+    assert.equal(await control.eval("scrollY"), 850);
+  } finally { control.close(); }
+  await add("/shown");
   for (const suffix of ["/auto-dirty", "/manual-dirty"]) {
-    const result = execFileSync(ac, ["page", data, base + suffix, 'document.querySelector("#draft").value = "fixture draft"; document.querySelector("#draft").value !== document.querySelector("#draft").defaultValue'], { encoding: "utf8", timeout: 9500 });
-    assert.equal(result.trim(), "true");
+    const page = await app.page(base + suffix);
+    try {
+      assert.equal(await page.eval('document.querySelector("#draft").value = "fixture draft"; document.querySelector("#draft").value !== document.querySelector("#draft").defaultValue'), true);
+    } finally { page.close(); }
   }
   await sleep(900);
-  await waitFor("engine considers the hidden fixture eligible", `
-    return Promise.all([${q(auto)}, ${q(manual)}, ${q(clean)}].map(id => ac.webviews.get(id)?.reasonsNotToSleep()))
-      .then(observations => observations.every(reasons => reasons?.length === 0));
-  `);
-  const manualResult = capture("manual sleep with a scripted input value", `
-    const runner = globalThis.acLifecycle;
-    const dev = expo.modules.SolaraStoreAdapter;
-    const result = runner && !dev.status().nativeTabSleep ? runner.sleepTab(${q(manual)}) : dev.sleepTab(${q(manual)});
-    return result.then(slept => ({ slept }));
-  `);
-  const sweepResult = capture("critical sweep with a scripted input value", `
-    const runner = globalThis.acLifecycle;
-    const dev = expo.modules.SolaraStoreAdapter;
-    const result = slept => ({ plainSlept: slept.includes(${q(clean)}), draftSlept: slept.includes(${q(auto)}), slept });
-    if (runner && !dev.status().nativeTabSleep) {
-      runner.simulate({ memoryPressure: "critical" });
-      return runner.sweep().then(result).finally(() => runner.simulate(null));
-    }
-    return dev.devTabSleep("pressure:critical").then(() => dev.devTabSleep("sweep")).then(raw => result(JSON.parse(raw).slept)).finally(() => dev.devTabSleep("pressure:normal"));
-  `);
-  assert.equal(sweepResult.plainSlept, true, "the clean control should sleep");
-  assert.deepEqual(
-    { manualSlept: manualResult.slept, automaticSlept: sweepResult.draftSlept },
-    { manualSlept: false, automaticSlept: false },
-    "both draft tabs should stay awake",
-  );
-  console.log(`PASS ${mode} mode preserves both drafts and sleeps the clean control`);
+  await until("hidden fixtures eligible", async () => {
+    const observations = await Promise.all([auto, manual, clean].map(id => driver.page(id, "reasonsNotToSleep")));
+    return observations.every(reasons => reasons?.length === 0);
+  });
+  const discarded = id => driver.read(s => !!s.live[id]?.discarded);
+  assert.equal(await discarded(clean), false);
+  assert.equal(await drive("sleep", upload), false);
+  if (mode === "safe") assert.equal(await drive("sleep", clean), false);
+  const manualSlept = await drive("sleep", manual);
+  try {
+    const grace = JSON.parse(await drive("status")).launchGraceMs;
+    if (mode === "normal" && grace > 0) await sleep(grace + 100);
+    await drive("pressure:critical");
+    const { slept } = JSON.parse(await drive("sweep"));
+    if (mode === "safe") assert.deepEqual(slept, []);
+    else assert.ok(slept.includes(clean), "the clean control should sleep");
+    assert.equal(uploading, true);
+    for (const id of [auto, manual, upload]) assert.equal(await discarded(id), false);
+    assert.equal(await discarded(clean), mode === "normal");
+    assert.deepEqual({ manualSlept, automaticSlept: slept.includes(auto) },
+      { manualSlept: false, automaticSlept: false }, "both draft tabs should stay awake");
+  } finally { await drive("pressure:normal"); }
+  if (mode === "normal") {
+    await driver.activate(clean);
+    await until("clean wake", async () => !(await discarded(clean)) && await driver.read(s => !s.live[clean]?.isLoading));
+    const awake = await app.page(base + "/clean");
+    try {
+      await until("restored scroll", async () => await awake.eval("scrollY") === 850);
+      assert.equal(await awake.eval("history.length"), history);
+      assert.equal(await awake.eval("document.title"), "/clean");
+    } finally { awake.close(); }
+    await driver.page(clean, "goBack");
+    await until("restored previous entry", () => driver.read(s => s.tabs[clean]?.url === base + "/start" && s.live[clean]?.canGoForward));
+  }
+  console.log(`PASS ${mode} mode preserves both drafts and the upload. Clean control ${mode === "normal" ? "slept and restored scroll and history" : "stayed awake"}.`);
 } finally {
   server.closeAllConnections();
   await new Promise((done) => server.close(done));

@@ -11,6 +11,10 @@ final class NativePageOverlays {
   private struct PageFacts {
     var identity: PageIdentity
     var blocked = 0
+  #if DEBUG && SOLARA_PROBES
+    var screen = false
+    var crash: String?
+  #endif
     var camera = false
     var microphone = false
   }
@@ -36,6 +40,15 @@ final class NativePageOverlays {
   private var sites: [String: NativeSiteMenu] = [:]
   private var facts: [String: PageFacts] = [:]
 
+  #if DEBUG && SOLARA_PROBES
+  func probeDetails(_ id: String) -> [String: Any] {
+    let state = PageIssuer.shared?.runtimeState(tabId: id)
+    let page = facts[id]
+    return ["blocked": page?.blocked ?? 0, "mediaAccess": ["screen": page?.screen == true], "fullscreen": state?.fullscreen == true,
+      "crashed": state?.crashed == true ? ["reason": page?.crash ?? ""] as Any : NSNull(),
+      "status": NativePageStatus.shared.probeText(id)]
+  }
+  #endif
   func start() {
     guard lifecycle == nil else { return }
     for name in [PaneOverlays.changed, TabSlots.changed, Notification.Name("SolaraMenuShortcutsChanged")] {
@@ -58,12 +71,18 @@ final class NativePageOverlays {
       var page = self.facts[id].flatMap { $0.identity == binding.identity ? $0 : nil } ?? PageFacts(identity: binding.identity)
       switch event {
       case "onMediaAccess":
+  #if DEBUG && SOLARA_PROBES
+        page.screen = value["screen"]?.bool == true
+  #endif
         page.camera = value["camera"]?.bool == true
         page.microphone = value["microphone"]?.bool == true
       case "onContentBlocked":
         page.blocked = value["count"]?.int ?? 0
       case "onDocumentCommitted", "onPagePhysicalReplaced", "onDiscarded", "onCrashed":
         page = PageFacts(identity: binding.identity)
+        #if DEBUG && SOLARA_PROBES
+        if event == "onCrashed" { page.crash = value["reason"]?.string }
+        #endif
       case "onFullscreen", "onReady":
         break
       default:

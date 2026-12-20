@@ -1,27 +1,23 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { frontApp, launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { frontApp, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const appArg = args.find((arg) => !arg.startsWith("--"));
 if (!appArg) {
-  console.error("usage: node cli-commands-test.mjs <Solara.dev app> --scratch=/absolute/path [--python=/path/to/python] [--bundle=/absolute/main.jsbundle] [--keep-data]\n\nExercises terminal inventories, filters, find/history, background open and explicit unsupported-action refusals in a hidden token-control fixture.");
+  console.error("usage: node cli-commands-test.mjs <Solara.dev app> --scratch=/absolute/path [--python=/path/to/python] [--keep-data]\n\nExercises terminal inventories, filters, find/history, background open and explicit unsupported-action refusals in a hidden token-control fixture.");
   process.exit(2);
 }
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const python = args.find((arg) => arg.startsWith("--python="))?.slice(9) || "python3";
 const scratchRoot = args.find((arg) => arg.startsWith("--scratch="))?.slice(10);
 assert.ok(scratchRoot && isAbsolute(scratchRoot), "--scratch must be an absolute path");
-const bundlePath = args.find((arg) => arg.startsWith("--bundle="))?.slice(9);
-assert.ok(bundlePath === undefined || isAbsolute(bundlePath), "--bundle must be an absolute path");
-const bundledJs = bundlePath === undefined ? null : readFileSync(bundlePath);
 assert.equal(execFileSync("/usr/libexec/PlistBuddy", ["-c", "Print CFBundleIdentifier", join(resolve(appArg), "Contents/Info.plist")], { encoding: "utf8", timeout: 5000 }).trim(), "network.benson.solara.dev");
-const release = existsSync(join(resolve(appArg), "Contents/Resources/main.jsbundle"));
 mkdirSync(scratchRoot, { recursive: true });
 const scratch = mkdtempSync(join(scratchRoot, "cli-commands-"));
 const data = join(scratch, "data");
@@ -34,11 +30,6 @@ const deadline = Date.now() + 480_000;
 let app;
 const server = createServer((req, res) => {
   const path = new URL(req.url, "http://fixture.test").pathname;
-  if (bundledJs && ["/status", "/index.bundle"].includes(path)) {
-    res.writeHead(200, { "content-type": path === "/status" ? "text/plain" : "application/javascript" });
-    res.end(path === "/status" ? "packager-status:running" : bundledJs);
-    return;
-  }
   res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
   res.end(`<!doctype html><title>CLI fixture ${path.slice(1)}</title><link rel="icon" href="data:,"><h1>CLI fixture ${path.slice(1)}</h1>`);
 });
@@ -91,9 +82,12 @@ const poll = async (read, accepts, what, milliseconds = 10_000) => {
   }
   throw new Error(`${what} did not settle: ${JSON.stringify(last)}`);
 };
-const state = () => app.eval('const s = ac.store.getState(); return { windows: Object.values(s.windows).map(({ id, profileId, tabIds, activeTabIds }) => ({ id, profileId, tabIds, activeTabIds })), tabs: Object.values(s.tabs).map(({ id, windowId, profileId, url, muted, pinned, customTitle, unloaded }) => ({ id, windowId, profileId, url, muted, pinned, customTitle, unloaded })), groups: s.groups };');
+const state = async () => {
+  const s = await app.probe("settings.workspace", { action: "state" });
+  return { windows: Object.values(s.windows).map(({ id, profileId, tabIds, activeTabIds }) => ({ id, profileId, tabIds, activeTabIds })), tabs: Object.values(s.tabs).map(({ id, windowId, profileId, url, muted, pinned, customTitle, unloaded }) => ({ id, windowId, profileId, url, muted, pinned, customTitle, unloaded })), groups: s.groups };
+};
 try {
-  app = await launch(resolve(appArg), { data, control: true, session: fixture, onboarded: true, keepData: true, probe: true, metroPort: Number(process.env.METRO_PORT ?? 8081), ...(release && !bundledJs ? { js: "none" } : {}), ...(bundledJs ? { js: `127.0.0.1:${server.address().port}` } : {}), env: { TMPDIR: scratch } });
+  app = await launch(resolve(appArg), { data, control: true, session: fixture, onboarded: true, keepData: true, probe: true, env: { TMPDIR: scratch } });
   rep.log(`instance pid ${app.pid}; data ${data}`);
   await rep.check("inventories return canonical sidebar IDs and filter profiles/windows", async () => {
     const profiles = await invoke(["profiles"]);
@@ -133,7 +127,10 @@ try {
     assert.ok(found.length && found.every((row) => row.source === "history" && row.profile === "Work"));
   });
   await rep.check("background open succeeds and unsupported destinations are refused", async () => {
-    const selection = () => app.eval('const s = ac.store.getState(); return { focusedWindowId: s.focusedWindowId, windows: Object.values(s.windows).map(({ id, profileId, activeTabIds }) => ({ id, profileId, activeTabIds })) };');
+    const selection = async () => {
+      const s = await app.probe("settings.workspace", { action: "state" });
+      return { focusedWindowId: s.focusedWindowId, windows: Object.values(s.windows).map(({ id, profileId, activeTabIds }) => ({ id, profileId, activeTabIds })) };
+    };
     const selectedBefore = await selection();
     const opened = await invoke(["open", url("opened")]);
     assert.equal(typeof opened.targetId, "string");
@@ -168,7 +165,7 @@ try {
     assert.deepEqual(await state(), before);
   });
   await rep.check("private profile/window/tab IDs stay absent from convenience listings", async () => {
-    const privateState = await app.eval(`const s = ac.store.getState(); const windowId = s.createWindow({ incognito: true, profileId: "default", url: ${JSON.stringify(url("private"))} }); const w = ac.store.getState().windows[windowId]; return { windowId, profileId: w.profileId, tabId: w.tabIds[0] };`);
+    const privateState = await app.probe("driver.b", { action: "privateFixtureWindow", windowId: "w1", url: url("private") });
     assert.ok(privateState.tabId);
     assert.ok(!(await invoke(["profiles"])).some((row) => row.id === privateState.profileId));
     assert.ok(!(await invoke(["windows"])).some((row) => row.id === privateState.windowId));
@@ -176,7 +173,7 @@ try {
     assert.ok(!(await invoke(["find", "private", "--tabs"])).some((row) => row.url === url("private")));
   });
   await rep.check("Settings revocation prevents all convenience reads and actions", async () => {
-    await app.eval('ac.store.getState().updateSettings({ cliControl: false }); return true;');
+    await app.probe("driver.b", { action: "revokeCLI", windowId: "w1" });
     await poll(async () => existsSync(join(data, "Chromium", "SolaraControl.json")), (exists) => !exists, "control file removal", 5000);
     for (const words of [["profiles"], ["windows"], ["tabs"], ["find", "alpha"], ["history"], ["open", url("forbidden")], ["tab", "close", "a"]]) {
       await invoke(words, { code: 2 });

@@ -802,6 +802,47 @@ enum KeyEquivalents {
     "command": .command, "shift": .shift, "option": .option, "control": .control, "function": .function,
   ]
   #if SOLARA_PROBES
+  static func postFixtureKeys(windowId: String, window: NSWindow, presses: [[String: Any]], done: @escaping ([Double]) -> Void) {
+    let precise = presses.first?["precise"] as? Bool == true
+    let queue = precise ? DispatchQueue(label: "solara.devPostKeys", qos: .userInteractive) : DispatchQueue.main
+    let windowNumber = window.windowNumber
+    let app = NSApp!
+    let names: [String: NSEvent.ModifierFlags] = [
+      "command": .command, "shift": .shift, "option": .option, "control": .control, "function": .function,
+    ]
+    var postedAt: [Double] = []
+    func post(_ index: Int) {
+      guard index < presses.count else {
+        let times = postedAt
+        let finish = {
+          KeyEquivalents.probePostTimes[windowId] = times
+          done(times)
+        }
+        if precise { DispatchQueue.main.async(execute: finish) } else { finish() }
+        return
+      }
+      let press = presses[index]
+      let after = press["after"] as? Int ?? 0
+      let send = {
+        let key = press["key"] as? String ?? ""
+        let mods = NSEvent.ModifierFlags((press["modifiers"] as? [String] ?? []).compactMap { names[$0] })
+        let phase = press["phase"] as? String
+        let types: [NSEvent.EventType] = phase == "down" ? [.keyDown] : phase == "up" ? [.keyUp] : [.keyDown, .keyUp]
+        for type in types {
+          if let event = NSEvent.keyEvent(
+            with: type, location: .zero, modifierFlags: mods, timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key,
+            isARepeat: false, keyCode: UInt16(press["keyCode"] as? Int ?? 0)) {
+            app.postEvent(event, atStart: false)
+          }
+        }
+        postedAt.append(ProcessInfo.processInfo.systemUptime * 1000)
+        post(index + 1)
+      }
+      if after > 0 { queue.asyncAfter(deadline: .now() + .milliseconds(after), execute: send) } else { send() }
+    }
+    if precise { queue.async { post(0) } } else { post(0) }
+  }
   static var probePresses: [String: [String: Any]] = [:]
   static var probeLateBounces: [String] = []
   static var probePostTimes: [String: [Double]] = [:]
@@ -857,6 +898,16 @@ enum KeyEquivalents {
         Self.press(windowId: windowId, next, done)
       }
     }
+    #if DEBUG && SOLARA_PROBES
+    if press["dry"] as? Bool == true && key == "\u{0}" {
+      let responder = { window.firstResponder.map { String(describing: type(of: $0)) } ?? "nil" }
+      let before = responder()
+      DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(press["wait"] as? Int ?? 10)) {
+        done(["firstResponder": before, "firstResponderAtDispatch": before, "firstResponderAfter": responder()])
+      }
+      return
+    }
+    #endif
     guard let event = NSEvent.keyEvent(
       with: .keyDown, location: .zero, modifierFlags: mods, timestamp: ProcessInfo.processInfo.systemUptime,
       windowNumber: window.windowNumber, context: nil, characters: press["characters"] as? String ?? key,

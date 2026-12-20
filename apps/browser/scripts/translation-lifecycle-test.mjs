@@ -1,14 +1,16 @@
+import { pageProbe } from "../../../scripts/lib/page-probe.mjs";
+import { settingsProbe } from "../../../scripts/lib/settings-probe.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appPath, scratchArg, mode = "default"] = process.argv.slice(2);
-if (!appPath || !scratchArg || !["default", "pool-off", "safe"].includes(mode)) {
-  console.error("usage: node translation-lifecycle-test.mjs <Debug app> <scratch> [default|pool-off|safe]");
+if (!appPath || !scratchArg || !["default", "safe"].includes(mode)) {
+  console.error("usage: node translation-lifecycle-test.mjs <Debug app> <scratch> [default|safe]");
   process.exit(2);
 }
 
@@ -24,24 +26,21 @@ const server = createServer((request, response) => {
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const url = `http://127.0.0.1:${server.address().port}/article`;
 const suite = mode === "safe" ? `solara-translation-${randomUUID()}` : null;
-const env = mode === "pool-off" ? { SOLARA_NATIVE_PAGES_POOL: "0", SOLARA_TAB_POOL: "0" } : suite
+const env = suite
   ? { SOLARA_LAUNCH_SWITCHES_DEFAULTS: suite, SOLARA_LAUNCH_SWITCHES_OPTION: "1" } : {};
 const quote = JSON.stringify;
-const helpers = `
-const T = globalThis.expo.modules.SolaraToolbar;
-const S = () => ac.store.getState();
-const state = (id) => T.devTranslationState(id).then(JSON.parse);
-const act = (id, action, target) => T.devTranslationAction(id, action, target || null);
-const words = (id) => ac.webviews.get(id)?.evaluate("post('result', JSON.stringify(document.querySelector('#text')?.textContent))");
-const go = (id, url) => S().navigate(id, url, { userInitiated: true });
-`;
-
 let app;
-const run = (code) => app.eval(`${helpers}\n${code}`);
-const state = (id) => run(`return state(${quote(id)});`);
-const words = (id) => run(`return words(${quote(id)});`);
-const act = (id, name) => run(`return act(${quote(id)}, ${quote(name)}, "en");`);
-const fixture = (delay = 0, fail = false) => run(`return T.devTranslationFixture("TR: ", ${delay}, ${fail});`);
+const drive = (action, args = {}) => app.probe("driver.b", { action, windowId: "w1", ...args });
+const workspace = () => settingsProbe(app).workspace();
+const state = (tabId) => drive("translationState", { tabId });
+const page = async (tabId, method, ...args) => {
+  const windowId = (await workspace()).tabs[tabId].windowId;
+  const { value } = await drive("fixturePage", { tabId, windowId, method, arguments: args });
+  return typeof value === "string" ? JSON.parse(value) : value;
+};
+const words = (id) => page(id, "evaluate", "post('result', JSON.stringify(document.querySelector('#text')?.textContent))");
+const act = (tabId, operation) => drive("translationAction", { tabId, operation });
+const fixture = (delay = 0, fail = false) => drive("translationFixture", { delay, fail });
 const until = async (description, read, matches = Boolean) => {
   const end = Date.now() + 12000;
   let last;
@@ -68,28 +67,30 @@ try {
       tabs: [{ id: "a", url, title: "Übersetzung" }],
       settings: { warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false },
     }),
-    ready: "return !!globalThis.expo.modules.SolaraToolbar && !!ac.store.getState().windows",
   });
-  await fixture();
-  const initial = await until("active tab", () => run("const w = Object.values(S().windows)[0]; return w?.activeTabIds[w.profileId];"));
+  await pageProbe(app).waitForWindows("w1");
+  const startup = await fixture();
+  const initial = await until("active tab", async () => {
+    const w = (await workspace()).windows.w1;
+    return w.activeTabIds[w.profileId];
+  });
   if (suite) {
-    assert.equal(await run("return ac.native.status().safeMode;"), "option");
-    await run(`go(${quote(initial)}, ${quote(url)}); return true;`);
+    assert.equal(startup.safeMode, true);
+    await pageProbe(app).navigate(initial, url);
   }
 
   await report.check("detection, translation, live additions, and exact revert", async () => {
     const offer = await offered(initial);
     assert.ok(offer.rows.some((row) => row.id === "translate:toggle"));
-    await until("native toolbar translation button", () => run(`
-      const id = ${quote(initial)};
-      const toolbars = JSON.parse(T.devToolbarStates(S().tabs[id].windowId));
-      return toolbars.find((bar) => bar.tabId === id)?.url?.trailing?.find((button) => button.id === "translate");
-    `));
+    await until("native toolbar translation button", async () => {
+      const toolbars = JSON.parse((await drive("toolbarStates")).json);
+      return toolbars.find((bar) => bar.tabId === initial)?.url?.trailing?.find((button) => button.id === "translate");
+    });
     const before = await unchanged(initial);
     await act(initial, "translate");
     await phase(initial, "translated");
     assert.match(await words(initial), /^TR: /);
-    const after = await run(`return ac.webviews.get(${quote(initial)}).evaluate("document.querySelector('#text').appendChild(document.createTextNode(' Ein neuer Absatz.')); post('result', 'true');");`);
+    const after = await page(initial, "evaluate", "document.querySelector('#text').appendChild(document.createTextNode(' Ein neuer Absatz.')); post('result', 'true');");
     assert.equal(after, true);
     await until("dynamic text translated", () => words(initial), (text) => text?.includes("TR:") && text.includes("Ein neuer Absatz.") && text.split("TR:").length >= 3);
     await act(initial, "revert");
@@ -111,7 +112,7 @@ try {
     const old = await offered(initial);
     await act(initial, "translate");
     await phase(initial, "translating");
-    await run(`return ac.webviews.get(${quote(initial)}).reload().then(() => true);`);
+    await page(initial, "reload");
     await until("different document at same URL", () => state(initial), (value) => value?.phase === "idle" && value?.document && value.document !== old.document);
     await sleep(1800);
     await unchanged(initial);
@@ -125,15 +126,15 @@ try {
   });
 
   if (mode === "default") {
-    const window = await run(`return S().tabs[${quote(initial)}].windowId;`);
+    const window = (await workspace()).tabs[initial].windowId;
     await report.check("never translate is shared with private windows and is read-only there", async () => {
       await act(initial, "never");
       await until("site translation disabled", () => state(initial), (value) => value?.never && value.source == null);
-      const privateWindow = await run(`return S().createWindow({ incognito: true, profileId: "default", url: ${quote(url)} });`);
-      const privateTab = await until("private page", () => run(`
-        const w = S().windows[${quote(privateWindow)}];
-        return w?.activeTabIds[w.profileId] ?? null;
-      `));
+      const { windowId: privateWindow } = await drive("privateFixtureWindow", { url });
+      const privateTab = await until("private page", async () => {
+        const w = (await workspace()).windows[privateWindow];
+        return w?.activeTabIds[w.profileId];
+      });
       const blocked = await until("private inherited rule", () => state(privateTab), (value) => value?.never);
       assert.deepEqual(blocked.rows, []);
       await act(privateTab, "allow");
@@ -142,18 +143,19 @@ try {
       const offer = await offered(privateTab);
       assert.ok(offer.rows.some((row) => row.id === "translate:toggle"));
       assert.ok(offer.rows.every((row) => row.id !== "translate:never"));
-      await run(`S().closeWindow(S().tabs[${quote(privateTab)}].windowId); return true;`);
+      await pageProbe(app).closeWindow(privateWindow);
     });
 
     await report.check("Peek promotion cannot deliver a pending result into its source or replacement", async () => {
       await fixture(2000);
-      const peek = await run(`S().activate(${quote(initial)}); return S().openPeek(${quote(initial)}, ${quote(url)});`);
+      await pageProbe(app).activate(window, initial);
+      const { id: peek } = await drive("openPeek", { tabId: initial, url });
       assert.ok(peek);
       await offered(peek);
       await act(peek, "translate");
       await phase(peek, "translating");
-      await run(`ac.peek.openPeekAsTab(${quote(window)}); return true;`);
-      await until("Peek promoted", () => run(`return !S().peeks[${quote(window)}] && !!S().tabs[${quote(peek)}];`));
+      assert.ok((await drive("peekAction", { tabId: peek, operation: "expand" })).ok);
+      await until("Peek promoted", async () => { const s = await workspace(); return !s.peeks[window] && !!s.tabs[peek]; });
       await phase(peek, "idle");
       await sleep(2200);
       await unchanged(initial);
@@ -161,7 +163,8 @@ try {
       await offered(peek);
       await act(peek, "translate");
       await phase(peek, "translating");
-      await run(`S().closeTab(${quote(peek)}); S().activate(${quote(initial)}); return true;`);
+      await pageProbe(app).closeTab(window, peek);
+      await pageProbe(app).activate(window, initial);
       await until("closed Peek receipt", () => state(peek), (value) => value && !value.document);
     });
 
@@ -169,14 +172,14 @@ try {
       const prior = await offered(initial);
       await act(initial, "translate");
       await phase(initial, "translating");
-      const profile = await run('return S().createProfile({ name: "Translation Work" });');
-      await run(`S().moveTabToProfile(${quote(initial)}, ${quote(profile)}); return true;`);
+      const { id: profile } = await settingsProbe(app).write("create", { name: "Translation Work" });
+      await drive("moveToProfile", { tabId: initial, profileId: profile });
       await until("replacement in Work", () => state(initial), (value) => value?.profile === profile && value.phase === "idle" && value.document && value.document !== prior.document);
       await sleep(2200);
       await unchanged(initial);
       await act(initial, "never");
       await until("Work site rule", () => state(initial), (value) => value?.never);
-      await run(`S().moveTabToProfile(${quote(initial)}, "default"); return true;`);
+      await drive("moveToProfile", { tabId: initial, profileId: "default" });
       assert.equal((await offered(initial)).never, false);
     });
 
@@ -185,12 +188,8 @@ try {
       const old = await offered(initial);
       await act(initial, "translate");
       await phase(initial, "translating");
-      await run(`
-        const id = ${quote(initial)};
-        S().updateTab(id, { engine: "webkit", navigation: { url: ${quote(url)}, seq: (S().tabs[id].navigation?.seq ?? 0) + 1, fresh: true } });
-        return true;
-      `);
-      await until("WebKit engine", () => run(`return S().tabs[${quote(initial)}]?.engine === "webkit";`));
+      await drive("togglePageEngine", { tabId: initial });
+      await until("WebKit engine", async () => (await workspace()).tabs[initial]?.engine === "webkit");
       await until("WebKit document", () => state(initial), (value) => value?.document && value.document !== old.document && value.phase === "idle");
       await sleep(2200);
       await unchanged(initial);
@@ -198,17 +197,17 @@ try {
 
     await report.check("Little Solara can translate and closing it retires its receipt", async () => {
       await fixture();
-      await run('ac.runCommand({ command: "newLittleSolara" }); return true;');
-      const small = await until("Little Solara page", () => run(`
-        const w = Object.values(S().windows).find((candidate) => candidate.kind === "small");
-        return w?.activeTabIds[w.profileId] ?? null;
-      `));
-      await run(`go(${quote(small)}, ${quote(url)}); return true;`);
+      await drive("newLittleSolara");
+      const small = await until("Little Solara page", async () => {
+        const w = Object.values((await workspace()).windows).find((candidate) => candidate.kind === "small");
+        return w?.activeTabIds[w.profileId];
+      });
+      await pageProbe(app).navigate(small, url);
       await offered(small);
       await act(small, "translate");
       await phase(small, "translated");
       assert.match(await words(small), /^TR: /);
-      await run(`S().closeWindow(S().tabs[${quote(small)}].windowId); return true;`);
+      await pageProbe(app).closeWindow((await workspace()).tabs[small].windowId);
       await until("closed Little Solara receipt", () => state(small), (value) => value && !value.document);
     });
   }

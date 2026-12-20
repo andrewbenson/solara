@@ -31,6 +31,21 @@ final class TabPoolHost {
     DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.placementCallbacks[id] = nil }
   }
 
+  #if DEBUG && SOLARA_PROBES
+  var probeWatch: String? { didSet { probeCreated = 0; probeGone = 0 } }
+  var probeCreated = 0
+  var probeGone = 0
+  private var mounting: Set<String>?
+  func delayNewMounts(_ ms: Int) {
+    mounting = ms == 0 ? nil : activePageWindows
+    if ms == 0 { refresh(); return }
+    Task { @MainActor in
+      try? await Task.sleep(for: .milliseconds(ms))
+      mounting = nil
+      refresh()
+    }
+  }
+  #endif
   private var pool: TabViewPool?
   private var preparingPlacement = false
   private var listener: Int?
@@ -323,6 +338,9 @@ final class TabPoolHost {
     let fresh = TabViewWanted.from(state, windows: shellWindows, isInternal: Self.isInternal, frozen: { _ in false }, newTabShown: newTabShown)
       .map { entry in
         var entry = entry
+        #if DEBUG && SOLARA_PROBES
+        if let mounting, !mounting.contains(entry.windowId) { entry.shown = .none }
+        #endif
         if entry.shown != .none, NativeWindowShell.nativeLayoutActive(entry.windowId), !preparedWindows.contains(entry.windowId) {
           pool.setNeedsReconcile()
           entry.shown = .none
@@ -577,12 +595,18 @@ final class TabPoolHost {
           issuer.retire(binding)
         }
         guard let self, self.pages[tabId]?.token === token else { return }
+  #if DEBUG && SOLARA_PROBES
+        if self.probeWatch == tabId { self.probeGone += 1 }
+  #endif
         self.pages[tabId] = nil
         issuer.afterIngress { [weak self] in
           self?.emitEvent(binding, name: "onPageGone", payload: [:])
         }
       }
       entry.setWarm(warm.contains(tabId), neighbour: Self.neighbour(state, tabId))
+  #if DEBUG && SOLARA_PROBES
+      if probeWatch == tabId { probeCreated += 1 }
+  #endif
       pages[tabId] = entry
       follow(entry)
       return entry

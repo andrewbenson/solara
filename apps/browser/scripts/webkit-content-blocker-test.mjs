@@ -1,5 +1,6 @@
 import { escapeHtml } from "../../../scripts/lib/fixture-html.mjs";
-import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
+import { settingsProbe } from "../../../scripts/lib/settings-probe.mjs";
+import { pageProbe } from "../../../scripts/lib/page-probe.mjs";
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
@@ -12,8 +13,8 @@ import { attach, session } from '../../../scripts/lib/instance.mjs';
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const root = dirname(repo);
 const exec = promisify(execFile);
-const [appArg, metroPort, scratchArg] = process.argv.slice(2);
-assert.ok(appArg && metroPort && scratchArg, 'usage: runtime-test.mjs app metroPort scratch');
+const [appArg, scratchArg] = process.argv.slice(2);
+assert.ok(appArg && scratchArg, 'usage: webkit-content-blocker-test.mjs app scratch');
 const appPath = resolve(appArg);
 const scratch = resolve(scratchArg);
 assert.ok(appPath.startsWith(root + '/'));
@@ -94,7 +95,10 @@ const fixture = session({ windows: [{ id: 'w1', activeTabIds: { default: 'fixtur
 const fixtureFile = join(scratch, 'fixture.json');
 writeFileSync(fixtureFile, JSON.stringify(fixture));
 let app;
-const run = (body) => app.eval(body, { timeout: 15000 });
+const drive = (action, args = {}) => app.probe('driver.b', { action, windowId: 'w1', ...args });
+const live = async () => (await drive('poolPages')).pages;
+const tabs = async () => (await settingsProbe(app).workspace()).tabs;
+const change = (enabled, host) => drive('blockerChange', { enabled, host });
 const poll = async (label, fn, duration = 60000) => {
   const deadline = Date.now() + duration;
   let last;
@@ -106,32 +110,32 @@ const poll = async (label, fn, duration = 60000) => {
   }
   throw new Error(`${label} timeout: ${JSON.stringify(last)}`);
 };
-const status = () => run('return globalThis.expo.modules.SolaraCEF.devWebKitBlockerStatus("127.0.0.1")');
+const status = () => drive('blockerStatus');
 const ready = (after = -1) => poll('WebKit applied revision', async () => {
   const state = await status();
   return state.ready && !state.preparing && state.generation > after ? state : null;
 }, 150000);
 const changed = async (body) => {
   const before = (await status()).generation;
-  await run(body);
+  await body();
   return ready(before);
 };
 const pageState = async () => {
-  const value = await run('return ac.webviews.get("fixture").evaluate("post(\'result\', JSON.stringify({url:location.href,ad:document.documentElement.dataset.adLoaded??null,app:document.documentElement.dataset.appLoaded??null,display:getComputedStyle(document.querySelector(\'#AC_ad\')).display,title:document.title}))")');
+  const value = await page('evaluate', "post('result', JSON.stringify({url:location.href,ad:document.documentElement.dataset.adLoaded??null,app:document.documentElement.dataset.appLoaded??null,display:getComputedStyle(document.querySelector('#AC_ad')).display,title:document.title}))");
   return typeof value === 'string' ? JSON.parse(value) : value;
 };
 const loaded = (tag, url = makeURL(tag)) => poll(`page ${tag}`, async () => {
   const state = await pageState();
   return state?.url === url && state.app === 'yes' ? state : null;
 }, 30000);
-const page = (method, ...args) => run(`return ac.webviews.get("fixture")[${jsLiteral(method)}](...${jsLiteral(args)}).then(()=>true)`);
+const page = async (method, ...args) => (await drive('fixturePage', { tabId: 'fixture', method, arguments: args })).value;
 const lazyAd = async (tag) => {
-  await run(`return ac.webviews.get("fixture").evaluate(${jsLiteral(`(() => { const s = document.createElement('script'); s.src = ${jsLiteral(`/xpopup/xpopup.js?tag=${tag}`)}; document.head.appendChild(s); return true; })()`)})`);
+  await page('evaluate', `(() => { const s = document.createElement('script'); s.src = ${JSON.stringify(`/xpopup/xpopup.js?tag=${tag}`)}; document.head.appendChild(s); return true; })()`);
   await settle();
   return requested(tag);
 };
 const trust = async (host, on) => {
-  await changed(`return globalThis.expo.modules.SolaraCEF.setContentBlockerAllowed(${jsLiteral(host)}, ${jsLiteral(on)}).then(()=>true)`);
+  await changed(() => change(on, host));
 };
 const expectRequest = (name, tag, wanted, extra = {}) => {
   const got = requested(tag);
@@ -139,7 +143,7 @@ const expectRequest = (name, tag, wanted, extra = {}) => {
   record(name, { adRequested: got, ...extra });
 };
 const navigate = async (tag) => {
-  await run(`return ac.webviews.get("fixture").loadUrl(${jsLiteral(makeURL(tag))}).then(()=>true)`);
+  await page('loadUrl', makeURL(tag));
   return loaded(tag);
 };
 const expectBlocked = async (tag, navigatePage = true) => {
@@ -158,28 +162,32 @@ const expectAllowed = async (tag) => {
 };
 const mutate = async (method, args) => {
   const started = Date.now();
-  const applied = await changed(`return globalThis.expo.modules.SolaraCEF[${jsLiteral(method)}](...${jsLiteral(args)}).then(()=>true)`);
+  assert.equal(method, "setContentBlockerEnabled");
+  const applied = await changed(() => change(args[0]));
   record(`apply-${method}-${args.join('-')}`, { applyMs: Date.now() - started, preparationMs: applied.preparationMs, compiled: applied.ruleListCount ? applied.compilations.slice(-applied.ruleListCount).filter((row) => !row.cached).length : 0 });
 };
 const settingsList = async (on) => {
   const command = JSON.stringify({ id: 'easylist', on });
-  await run(`ac.openSettings("privacy"); return true`);
+  await settingsProbe(app).open("privacy");
   await poll('native Settings privacy pane', async () => {
-    const state = JSON.parse(await run('return globalThis.expo.modules.SolaraSettings.devSettings("state", null)'));
+    const state = await settingsProbe(app).ui("state");
     return state.pane === 'privacy' ? state : null;
   }, 10000);
   const before = (await status()).generation;
-  const started = JSON.parse(await run(`return globalThis.expo.modules.SolaraSettings.devSettings("filterList", ${jsLiteral(command)})`));
+  const started = await settingsProbe(app).ui("filterList", command);
   assert.ok(started.pending, JSON.stringify(started));
   const changed = await poll('native Settings filter-list action', async () => {
-    const result = JSON.parse(await run('return globalThis.expo.modules.SolaraSettings.devSettings("filterListResult", null)'));
+    const result = await settingsProbe(app).ui("filterListResult");
     if (result.pending) return null;
     assert.equal(result.applied, true, JSON.stringify(result));
     return result;
   }, 15000);
   await ready(before);
   record('settings-list-action', { ...changed, path: 'Settings privacy model setList, same action as Advanced Ad Block Settings checkbox' });
-  await run('return globalThis.expo.modules.SolaraSettings.devSettings("close", null)');
+  assert.equal((await drive("dismissFilterLists")).dismissed, true);
+  await poll("filter list dismissed", () => app.probe("page.driver", { action: "activate", windowId: "w1", tabId: "fixture" }), 10000);
+  await settingsProbe(app).ui("close");
+  await poll("WebKit fixture restored after Settings", async () => (await live()).some(row => row.tabId === "fixture" && row.engine === "webkit"));
 };
 const rss = () => {
   const rows = execFileSync('/bin/ps', ['-ax', '-o', 'pid=', '-o', 'ppid=', '-o', 'rss=', '-o', 'command='], { encoding: 'utf8', timeout: 20000 }).trim().split('\n').map((line) => /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+)$/.exec(line)).filter(Boolean).map((match) => ({ pid: Number(match[1]), ppid: Number(match[2]), rssBytes: Number(match[3]) * 1024, command: match[4] }));
@@ -196,12 +204,12 @@ const webKitRSS = () => {
 };
 const launch = async (fresh) => {
   webKitBefore = new Set(webKitProcesses().map((row) => row.pid));
-  const command = ['90', join(repo, 'scripts/agent/ac'), 'launch', appPath, '--data', data, '--js', `127.0.0.1:${metroPort}`, '--as', 'ub33', '--onboarded', '--env', 'SOLARA_REACT_NATIVE=1', '--env', 'SOLARA_NATIVE_SHELL=1', '--env', 'SOLARA_SHELL_PANES=1', '--env', 'SOLARA_NATIVE_PAGES_POOL=1', '--env', 'SOLARA_TAB_POOL=1', '--env', 'SOLARA_TEST_SCRIPT_POPUPS=1', '--env', `SOLARA_DOWNLOADS_DIR=${downloads}`, '--switch', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost'];
+  const command = ['90', join(repo, 'scripts/agent/ac'), 'launch', appPath, '--data', data, '--as', 'ub33', '--onboarded', '--env', 'SOLARA_NATIVE_SHELL=1', '--env', 'SOLARA_SHELL_PANES=1', '--env', 'SOLARA_NATIVE_PAGES_POOL=1', '--env', 'SOLARA_TAB_POOL=1', '--env', 'SOLARA_TEST_SCRIPT_POPUPS=1', '--env', `SOLARA_DOWNLOADS_DIR=${downloads}`, '--switch', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost'];
   if (fresh) command.push('--session', typeof fresh === 'string' ? fresh : fixtureFile);
   const start = Date.now();
   await exec('timeout', command, { encoding: 'utf8', timeout: 95000 });
   app = attach(data);
-  return { started: start, harnessReadyMs: Date.now() - start };
+  return { started: start, nativeReadyMs: Date.now() - start };
 };
 const quit = async () => {
   if (!app && existsSync(join(data, 'instance.json'))) {
@@ -219,14 +227,14 @@ try {
   assert.ok(coldWait, `cold launch recorded no first navigation wait: ${JSON.stringify(coldWaits)}`);
   assert.ok(coldWait.ms <= 4000, `cold launch held the first navigation for ${Math.round(coldWait.ms)} ms`);
   assert.ok(coldWaits.every((row) => row.ms <= 4000), `a cold-launch navigation waited too long: ${JSON.stringify(coldWaits)}`);
-  record('cold-first-navigation', { waitMs: coldWait.ms, rulesAppliedInTime: coldWait.applied, adRequested: requested('first'), loadedMsAfterLaunchStart: coldLoadedMs, harnessReadyMs: firstLaunch.harnessReadyMs, state: coldPage });
+  record('cold-first-navigation', { waitMs: coldWait.ms, rulesAppliedInTime: coldWait.applied, adRequested: requested('first'), loadedMsAfterLaunchStart: coldLoadedMs, nativeReadyMs: firstLaunch.nativeReadyMs, state: coldPage });
   await ready();
-  const physical = await poll('physical WebKit page', () => run('return globalThis.expo.modules.SolaraTabPool.livePages().then((pages)=>pages.find((page)=>page.tabId==="fixture"))'), 10000);
+  const physical = await poll('physical WebKit page', async () => (await live()).find((page) => page.tabId === 'fixture'), 10000);
   assert.equal(physical?.engine, 'webkit', 'fixture is not backed by the WebKit page pool');
   record('physical-engine', { page: physical });
   await expectBlocked('first-after-compile');
   assert.ok((await status()).compilations.some((row) => row.cached === false), 'fresh scratch did not compile any rules');
-  record('first-launch', { compiledDiskBytes: folderBytes(join(data, 'WebKitContentRules')), launchMs: Date.now() - firstLaunch.started, harnessReadyMs: firstLaunch.harnessReadyMs, processFamilyRSS: rss(), webKitRSS: webKitRSS(), blocker: await status(), firstDocumentAt: requests.find((r) => r.url.startsWith('/page?tag=first'))?.time });
+  record('first-launch', { compiledDiskBytes: folderBytes(join(data, 'WebKitContentRules')), launchMs: Date.now() - firstLaunch.started, nativeReadyMs: firstLaunch.nativeReadyMs, processFamilyRSS: rss(), webKitRSS: webKitRSS(), blocker: await status(), firstDocumentAt: requests.find((r) => r.url.startsWith('/page?tag=first'))?.time });
   await expectBlocked('restored-first');
   const before = await status();
   await quit();
@@ -238,10 +246,10 @@ try {
   const cached = await status();
   assert.ok(Array.isArray(cached.compilations) && cached.compilations.length > 0, 'cached launch returned no compilation evidence');
   assert.ok(cached.compilations.every((row) => row.cached === true), `cached launch recompiled: ${JSON.stringify(cached.compilations)}`);
-  record('cached-launch', { compiledDiskBytes: folderBytes(join(data, 'WebKitContentRules')), launchMs: Date.now() - cachedLaunch.started, harnessReadyMs: cachedLaunch.harnessReadyMs, processFamilyRSS: rss(), before, blocker: cached });
+  record('cached-launch', { compiledDiskBytes: folderBytes(join(data, 'WebKitContentRules')), launchMs: Date.now() - cachedLaunch.started, nativeReadyMs: cachedLaunch.nativeReadyMs, processFamilyRSS: rss(), before, blocker: cached });
   for (const [on, tag] of [[true, 'trusted'], [false, 'untrusted']]) {
     const started = Date.now();
-    await run(`return globalThis.expo.modules.SolaraCEF.setContentBlockerAllowed("127.0.0.1", ${jsLiteral(on)}).then(()=>true)`);
+    await change(on, "127.0.0.1");
     await (on ? expectAllowed : expectBlocked)(tag);
     record(`reload-right-after-${tag}`, { msUntilLoaded: Date.now() - started, ruleListCount: (await status()).ruleListCount });
   }
@@ -262,24 +270,25 @@ try {
 
   await trust('localhost', true);
   await navigate('popup-opener');
-  const tabsBefore = await run('return Object.keys(ac.store.getState().tabs)');
-  await run(`return ac.webviews.get("fixture").evaluate(${jsLiteral(`window.open(${jsLiteral(otherURL('popup-trusted'))}) ? true : false`)})`);
+  const tabsBefore = Object.keys(await tabs());
+  await page('evaluate', `window.open(${JSON.stringify(otherURL('popup-trusted'))}) ? true : false`);
   await poll('trusted popup page', async () => requests.some((r) => r.url === '/page?tag=popup-trusted') || null, 30000);
   await settle();
   expectRequest('popup-trusted-from-untrusted-opener', 'popup-trusted', true);
   assert.equal(await lazyAd('popup-opener-lazy'), false, 'opening a trusted popup unblocked the untrusted opener');
-  record('popup-opener-stays-blocked', { tabsBefore: tabsBefore.length, tabsAfter: (await run('return Object.keys(ac.store.getState().tabs)')).length });
+  record('popup-opener-stays-blocked', { tabsBefore: tabsBefore.length, tabsAfter: (Object.keys(await tabs())).length });
 
   await page('loadUrl', otherURL('trusted-opener'));
   await loaded('trusted-opener', otherURL('trusted-opener'));
   expectRequest('trusted-opener', 'trusted-opener', true);
-  await run(`return ac.webviews.get("fixture").evaluate(${jsLiteral(`window.open(${jsLiteral(makeURL('popup-untrusted'))}) ? true : false`)})`);
+  await page('evaluate', `window.open(${JSON.stringify(makeURL('popup-untrusted'))}) ? true : false`);
   await poll('untrusted popup page', async () => requests.some((r) => r.url === '/page?tag=popup-untrusted') || null, 30000);
   await settle();
   expectRequest('popup-untrusted-from-trusted-opener', 'popup-untrusted', false);
   assert.equal(await lazyAd('trusted-opener-lazy'), true, 'opening an untrusted popup blocked the trusted opener');
   record('trusted-opener-stays-trusted', {});
-  await run(`const s = ac.store.getState(); for (const id of Object.keys(s.tabs)) if (id !== "fixture") s.closeTab(id); s.activate?.("fixture"); return true`);
+  for (const tab of Object.values(await tabs())) if (tab.id !== 'fixture') await pageProbe(app).closeTab(tab.windowId, tab.id);
+  await pageProbe(app).activate('w1', 'fixture');
 
   await page('loadUrl', `${origin}/frame?tag=frame-untrusted-top&inner=${encodeURIComponent(otherURL('frame-trusted-inner'))}`);
   await poll('inner frame', async () => requests.some((r) => r.url === '/page?tag=frame-trusted-inner') || null, 30000);
@@ -316,7 +325,7 @@ try {
   assert.equal((await pageState()).url, makeURL('history-untrusted'), 'the download replaced the page');
   assert.equal(await lazyAd('download-lazy'), false, 'a download from a trusted host unblocked the untrusted page');
   record('download-navigation', {});
-  await run(`return ac.webviews.get("fixture").evaluate(${jsLiteral(`(() => { const a = document.createElement('a'); a.href = ${jsLiteral(`${otherOrigin}/download?tag=dl-attr`)}; a.download = 'fixture.bin'; document.body.appendChild(a); a.click(); return true; })()`)})`);
+  await page('evaluate', `(() => { const a = document.createElement('a'); a.href = ${JSON.stringify(`${otherOrigin}/download?tag=dl-attr`)}; a.download = 'fixture.bin'; document.body.appendChild(a); a.click(); return true; })()`);
   await poll('download-attribute request', async () => requests.some((r) => r.url === '/download?tag=dl-attr') || null, 30000);
   await settle();
   assert.equal((await pageState()).url, makeURL('history-untrusted'), 'the download link replaced the page');
@@ -347,7 +356,7 @@ try {
   const withoutLaunch = await launch(false);
   await ready();
   await expectAllowed('without-lists-second');
-  record('without-lists-launch', { launchMs: Date.now() - withoutLaunch.started, harnessReadyMs: withoutLaunch.harnessReadyMs, processFamilyRSS: rss(), webKitRSS: webKitRSS(), blocker: await status() });
+  record('without-lists-launch', { launchMs: Date.now() - withoutLaunch.started, nativeReadyMs: withoutLaunch.nativeReadyMs, processFamilyRSS: rss(), webKitRSS: webKitRSS(), blocker: await status() });
   await mutate('setContentBlockerEnabled', [true]);
   await quit();
   const chromiumFile = join(scratch, 'chromium-fixture.json');
@@ -377,13 +386,13 @@ try {
     record(`chromium-${base}`, { state, attempts: attempt, cosmetic });
   };
   await chromiumExpect('blocked', true);
-  await run('return globalThis.expo.modules.SolaraCEF.setContentBlockerAllowed("127.0.0.1", true).then(()=>true)');
+  await change(true, "127.0.0.1");
   await chromiumExpect('trusted', false);
-  await run('return globalThis.expo.modules.SolaraCEF.setContentBlockerAllowed("127.0.0.1", false).then(()=>true)');
+  await change(false, "127.0.0.1");
   await chromiumExpect('untrusted', true);
-  await run('return globalThis.expo.modules.SolaraCEF.setContentBlockerEnabled(false).then(()=>true)');
+  await change(false);
   await chromiumExpect('blocking-off', false);
-  await run('return globalThis.expo.modules.SolaraCEF.setContentBlockerEnabled(true).then(()=>true)');
+  await change(true);
   await chromiumExpect('blocking-on', true);
   chromiumPage.close();
   await settle();
@@ -398,7 +407,7 @@ try {
     const state = await status();
     return state.generation > 0 && state.ready ? state : null;
   }, 30000);
-  const livePages = await run('return globalThis.expo.modules.SolaraTabPool.livePages()');
+  const livePages = await live();
   const backgroundTabHasPage = Array.isArray(livePages) && livePages.some((page) => page.tabId === 'background-webkit');
   assert.equal(backgroundTabHasPage, false, 'the background WebKit tab had a page, so this does not show the launch warm-up');
   record('restored-webkit-tab-starts-blocker', { msAfterLaunchStart: Date.now() - warmLaunch.started, generation: warmed.generation, preparationMs: warmed.preparationMs, backgroundTabHasPage, backgroundDocumentRequested: requests.some((r) => r.url === '/page?tag=background-webkit') });

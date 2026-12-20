@@ -20,6 +20,9 @@ final class NativePageStatus {
   private var texts: [String: Text] = [:]
   private var bubbles: [String: StatusBubbleHost] = [:]
 
+  #if DEBUG && SOLARA_PROBES
+  func probeText(_ id: String) -> String { texts[id]?.text ?? "" }
+  #endif
   func start() {
     guard lifecycle == nil else { return }
     for name in [PaneOverlays.changed, TabSlots.changed] {

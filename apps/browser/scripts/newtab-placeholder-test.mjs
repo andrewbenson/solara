@@ -1,11 +1,12 @@
-import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
+import { fixtureProbe } from "../../../scripts/lib/driver-b-probe.mjs";
+import { pageProbe } from "../../../scripts/lib/page-probe.mjs";
 import { escapeHtml } from "../../../scripts/lib/fixture-html.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { crashReportsForInstance, launchWithReactNative as launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { crashReportsForInstance, launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appArg, outputArg] = process.argv.slice(2);
 assert.ok(appArg && outputArg, "usage: node apps/browser/scripts/newtab-placeholder-test.mjs <Debug app> <fresh output directory>");
@@ -24,52 +25,36 @@ const server = createServer((request, response) => {
 await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
 const pageUrl = (name) => `http://127.0.0.1:${server.address().port}/${name}`;
 const save = () => writeFileSync(join(output, "evidence.json"), JSON.stringify(evidence, null, 2));
-const run = (body, timeout = 2000) => app.eval(body, { timeout });
-const nativeState = async () => (await run(`
-  const module = expo.modules.SolaraStoreAdapter;
-  const status = module.status();
-  if (!status.active || status.frozen !== false) throw new Error("native workspace ownership required");
-  return JSON.parse(module.snapshot());
-`)).data;
+const drive = (action, args = {}) => fixtureProbe(app, { windowId: "w1", action, ...args }, { timeout: 12000 });
+const nativeState = async () => (await drive("workspaceSnapshot")).data;
+const menu = (windowId, command, argument = null) => drive("menuCommand", { windowId, command, argument });
+const activate = (tabId, windowId = "w1") => pageProbe(app).activate(windowId, tabId);
+const closePanel = () => drive("closeCommandPanel");
+const mode = (newTabOpens) => drive("barSettings", { values: { newTabOpens } });
+const send = (key, keyCode) => drive("keyPress", { press: { key, keyCode, modifiers: [], send: true, asKey: true, wait: 30 } });
+const windows = async () => {
+  const [windowId] = (await nativeState()).windowOrder;
+  if (!windowId) return [];
+  return (await drive("windowInventory", { windowId })).windows.map(({ id }) => id);
+};
+
 const active = (state, id = "w1") => state.windows[id]?.activeTabIds[state.windows[id].profileId];
-const pageIds = () => run("return expo.modules.SolaraTabPool.devPageIds();");
-const engineKeys = async () => (await run("return expo.modules.SolaraCEF.tabStrips();")).strips.flatMap((strip) => strip.tabs.map((tab) => tab.key));
-const watchPagesAround = (action, ms) => run(`
-  const pool = expo.modules.SolaraTabPool;
-  const seen = new Set();
-  const started = Date.now();
-  const firstSeen = {};
-  return new Promise((done) => {
-    const tick = () => pool.devPageIds().then((ids) => {
-      ids.forEach((id) => {
-        if (!seen.has(id)) firstSeen[id] = Date.now() - started;
-        seen.add(id);
-      });
-      if (Date.now() - started < ${ms}) setTimeout(tick, 10);
-      else done({ seen: [...seen], firstSeen });
-    });
-    tick().then(() => ${action});
-  });
-`, ms + 4000);
+const pageIds = async () => (await drive("pageIds")).ids;
+const engineKeys = async () => (await drive("tabStrips")).strips.flatMap((strip) => strip.tabs.map((tab) => tab.key));
+
 const key = (key, keyCode, after = 0, modifiers = ["command"]) => ({ key, keyCode, modifiers, after });
-const postKeys = (windowId, presses) => run(`return expo.modules.SolaraApp.devPostKeys(${jsLiteral(windowId)}, ${jsLiteral(presses)});`);
+const postKeys = (windowId, presses) => drive("postKeys", { windowId, presses });
 const placeholders = (state, windowId = "w1") => state.windows[windowId]?.tabIds.filter((id) => state.tabs[id]?.newTabPlaceholder === true) ?? [];
 async function closePlaceholders(windowId = "w1") {
   for (const id of placeholders(await nativeState(), windowId)) {
-    await run(`ac.store.getState().activate(${jsLiteral(id)}); return true;`);
-    await run(`return expo.modules.SolaraApp.devWorkspaceMenuCommand(${jsLiteral(windowId)}, "closeTab", null);`);
+    await activate(id, windowId);
+    await menu(windowId, "closeTab");
     await until(`${id} closed`, async () => !(await nativeState()).tabs[id]);
   }
 }
 const firstResponder = async (windowId = "w1") => (await app.snapshot({ windowId }, { timeout: 2000 })).windows.find((window) => window.id === windowId)?.firstResponder ?? "";
-const heroState = (tabId, windowId = "w1") => run(`
-  const fiber = acPerf.findFibers("NativeNewTabHero", 50).find(fiber => fiber.memoizedProps?.windowId === ${jsLiteral(windowId)} && fiber.memoizedProps?.tabId === ${jsLiteral(tabId)});
-  for (let hook = fiber?.memoizedState; hook; hook = hook.next) {
-    const ref = hook.memoizedState?.current;
-    if (ref && typeof ref.driverState === "function") return ref.driverState().then(JSON.parse);
-  }
-  return null;
-`);
+const heroState = (tabId, windowId = "w1") => drive("bar", { operation: "state", tabId, windowId });
+
 async function until(label, accept, ms = 12000) {
   const deadline = Date.now() + ms;
   let last;
@@ -109,12 +94,16 @@ const fixture = session({
   ],
   settings: { warnBeforeClosingWindow: false, warnBeforeClosingLastTab: false, newTabOpens: "page", newTabPosition: "bottom", shareTabsAcrossWindows: false, searchSuggestions: false },
 });
-const ready = (fresh) => `return !!ac.store && !!globalThis.acPerf && !!expo.modules.SolaraApp.devPostKeys && !!expo.modules.SolaraTabPool.devPageIds && ${fresh ? "!!ac.store.getState().windows.w2" : "ac.store.getState().windowOrder.length > 0"};`;
-const start = (fresh) => launch(appPath, { data, fresh, onboarded: true, probe: true, keepData: true, env: { SOLARA_NATIVE_WINDOW_LAYOUT: "1" }, ...(fresh ? { session: fixture } : {}), ready: { timeout: 40000, test: ready(fresh) } });
+const start = async (fresh) => {
+  const instance = await launch(appPath, { data, fresh, onboarded: true, probe: true, keepData: true,
+    env: { SOLARA_NATIVE_WINDOW_LAYOUT: "1" }, ...(fresh ? { session: fixture } : {}) });
+  await instance.waitForSnapshot({}, ({ windows }) => windows.some((w) => w.chromeWindowNumber && (!fresh || w.id === "w2")));
+  return instance;
+};
 
 try {
   app = await start(true);
-  await run('return ac.shell.focusWindow("w1");');
+  await drive("focusWindow", { windowId: "w1" });
   await until("fixture pages", async () => {
     const ids = await pageIds();
     return ids.includes("a") && ids.includes("z");
@@ -124,7 +113,7 @@ try {
     const before = await nativeState();
     const pagesBefore = await pageIds();
     const engineBefore = await engineKeys();
-    const watched = await watchPagesAround(`expo.modules.SolaraApp.devPostKeys("w1", ${jsLiteral([key("t", 17), key("w", 13, 5)])})`, 1500);
+    const watched = await drive("watchPlaceholder", { mode: "close" });
     const seen = watched.seen;
     const posted = watched.firstSeen;
     const after = await until("placeholder closed", async () => {
@@ -144,28 +133,8 @@ try {
 
   await check("Typing within 50 ms of Command T settles the tab, makes its page at once and keeps every key", async () => {
     const before = await nativeState();
-    const timeline = await run(`
-      const pool = expo.modules.SolaraTabPool;
-      const store = expo.modules.SolaraStoreAdapter;
-      const known = new Set(${jsLiteral(before.windows.w1.tabIds)});
-      const started = Date.now();
-      return new Promise((done) => {
-        let tabId = null;
-        let madeAt = null;
-        let settledAt = null;
-        const tick = () => pool.devPageIds().then((ids) => {
-          const data = JSON.parse(store.snapshot()).data;
-          tabId = tabId ?? data.windows.w1.tabIds.find((id) => !known.has(id)) ?? null;
-          const now = Date.now() - started;
-          if (tabId && madeAt === null) madeAt = now;
-          if (tabId && settledAt === null && data.tabs[tabId] && data.tabs[tabId].newTabPlaceholder !== true) settledAt = now;
-          const pageAt = tabId && ids.includes(tabId) ? now : null;
-          if ((pageAt !== null && settledAt !== null) || now > 4000) done({ tabId, madeAt, settledAt, pageAt });
-          else setTimeout(tick, 10);
-        });
-        tick().then(() => expo.modules.SolaraApp.devPostKeys("w1", ${jsLiteral([key("t", 17), key("h", 4, 20, []), key("i", 34, 10, [])])}));
-      });
-    `, 8000);
+    const timeline = await drive("watchPlaceholder", { mode: "type" });
+
     Object.assign(partial, timeline);
     const { tabId } = timeline;
     assert.ok(tabId, "Command T made a tab");
@@ -196,11 +165,11 @@ try {
   };
   const canGoBack = async (tabId) => {
     await sleep(300);
-    return (await run(`return !!ac.store.getState().live[${jsLiteral(tabId)}]?.canGoBack;`)) === true;
+    return (await nativeState()).live[tabId]?.canGoBack === true;
   };
   const openWithCommandT = async () => {
     await closePlaceholders();
-    await run('ac.store.getState().activate("a"); return true;');
+    await activate("a");
     await until("a active", async () => active(await nativeState()) === "a");
     const before = (await nativeState()).windows.w1.tabIds;
     await postKeys("w1", [key("t", 17)]);
@@ -212,11 +181,11 @@ try {
     await sleep(1500);
     partial.pageBefore = (await pageIds()).includes(tabId);
     const url = pageUrl("first?from-new-tab");
-    await run(`ac.store.getState().navigate(${jsLiteral(tabId)}, ${jsLiteral(url)}); return true;`);
+    await pageProbe(app).navigate(tabId, url);
     const entries = await firstPageHistory(tabId, url);
     const back = await canGoBack(tabId);
     Object.assign(partial, { tabId, entries, back });
-    await run(`ac.store.getState().closeTab(${jsLiteral(tabId)}); return true;`);
+    await pageProbe(app).closeTab("w1", tabId);
     assert.deepEqual(entries, [url], `only the first page is in the history (${JSON.stringify(entries)})`);
     assert.equal(back, false, "Back is off");
     return partial;
@@ -226,49 +195,28 @@ try {
     const tabId = await openWithCommandT();
     const url = pageUrl("typed?from-new-tab");
     await until("the New Tab field has focus", async () => /NSTextView|FieldEditor/.test(await firstResponder()) ? true : null, 4000);
-    await run(`return ac.shell.devTypeKeys("w1", ${jsLiteral(url)}, 5);`);
+    await drive("typeKeys", { text: url });
     await sleep(200);
-    await run('return ac.shell.devKeyEquivalent("w1", { key: "\\r", keyCode: 36, modifiers: [], send: true, asKey: true, wait: 30 });');
+    await send("\r", 36);
     const entries = await firstPageHistory(tabId, url);
     const back = await canGoBack(tabId);
     Object.assign(partial, { tabId, entries, back });
-    await run(`ac.store.getState().closeTab(${jsLiteral(tabId)}); return true;`);
+    await pageProbe(app).closeTab("w1", tabId);
     assert.deepEqual(entries, [url], `only the typed page is in the history (${JSON.stringify(entries)})`);
     assert.equal(back, false, "Back is off");
     return partial;
   });
 
   await check("Command Bar mode: the page starts at once, without the 0.5 s fallback, and closing the bar leaves no stray page", async () => {
-    await run('ac.store.getState().updateSettings({ newTabOpens: "commandBar" }); return true;');
+    await mode("commandBar");
     const outcomes = [];
     partial.outcomes = outcomes;
     try {
       for (const dismiss of [false, false, false, true, true]) {
         const before = await nativeState();
         const pagesBefore = await pageIds();
-        const timeline = run(`
-          const pool = expo.modules.SolaraTabPool;
-          const store = expo.modules.SolaraStoreAdapter;
-          const known = new Set(${jsLiteral(before.windows.w1.tabIds)});
-          const started = Date.now();
-          return new Promise((done) => {
-            let tabId = null;
-            let madeAt = null;
-            let goneAt = null;
-            const tick = () => pool.devPageIds().then((ids) => {
-              const data = JSON.parse(store.snapshot()).data;
-              tabId = tabId ?? data.windows.w1.tabIds.find((id) => !known.has(id)) ?? null;
-              if (tabId && !data.tabs[tabId] && goneAt === null) goneAt = Date.now() - started;
-              const pageAt = tabId && ids.includes(tabId) ? Date.now() - started : null;
-              if (tabId && madeAt === null && data.tabs[tabId]) madeAt = Date.now() - started;
-              if (pageAt !== null || Date.now() - started > 4000) done({ tabId, madeAt, pageAt, goneAt, extra: ids.filter((id) => !${jsLiteral(pagesBefore)}.includes(id)) });
-              else setTimeout(tick, 10);
-            });
-            tick().then(() => expo.modules.SolaraApp.devWorkspaceMenuCommand("w1", "newTab", "create"))
-              .then(() => ${dismiss ? 'new Promise((wait) => setTimeout(wait, 50)).then(() => ac.store.getState().closePanel("w1"))' : "null"});
-          });
-        `, 8000);
-        const seen = await timeline;
+        const seen = await drive("watchPlaceholder", { mode: "create", dismiss });
+
         assert.ok(seen.tabId, `the create path made a tab (${JSON.stringify(seen)})`);
         const state = await nativeState();
         const tab = seen.tabId ? state.tabs[seen.tabId] : undefined;
@@ -276,25 +224,25 @@ try {
         outcomes.push(outcome);
         if (outcome.kept) assert.ok(outcome.pageAt !== null && outcome.pageAt - outcome.madeAt < 400, `a kept tab has its page without waiting for the fallback (${JSON.stringify(outcome)})`);
         else assert.equal(outcome.pageAt, null, `a discarded tab never got a page (${JSON.stringify(outcome)})`);
-        await run('ac.store.getState().closePanel("w1"); return true;');
+        await closePanel("w1");
         if (outcome.kept) {
-          await run(`return expo.modules.SolaraApp.devWorkspaceMenuCommand("w1", "closeTab", null);`);
+          await menu("w1", "closeTab", null);
           await until("cleanup", async () => !(await nativeState()).tabs[seen.tabId]);
         }
-        await run('ac.store.getState().activate("a"); return true;');
+        await activate("a");
         await until("base tab active", async () => active(await nativeState()) === "a");
       }
     } finally {
-      await run('ac.store.getState().closePanel("w1"); ac.store.getState().updateSettings({ newTabOpens: "page" }); return true;');
+      await closePanel("w1"); await mode("page");
     }
     return outcomes;
   });
 
   await check("Command Bar mode: the sidebar + toggles the bar like main and leaves no blank rows", async () => {
     await closePlaceholders();
-    await run('ac.store.getState().activate("a"); ac.store.getState().updateSettings({ newTabOpens: "commandBar" }); return true;');
+    await activate("a"); await mode("commandBar");
     await until("a active", async () => active(await nativeState()) === "a");
-    const plus = () => run(`expo.modules.SolaraSettings.emit("onSettingsCall", { id: 2147483001, name: "sidebar.action", args: ${jsLiteral(JSON.stringify(["w1", "newTab", "", {}]))} }); return true;`);
+    const plus = () => drive("workspaceCommand", { command: "newTab" });
     const panelOpen = async () => (await nativeState()).windowUi?.w1?.panel?.newTab != null && (await nativeState()).windowUi?.w1?.panel?.open === true;
     const before = await nativeState();
     try {
@@ -305,7 +253,7 @@ try {
       await until("second + closes the bar", async () => !(await panelOpen()));
       await plus();
       await until("third + opens it again", panelOpen);
-      await run('ac.store.getState().closePanel("w1"); return true;');
+      await closePanel("w1");
       await until("bar closed", async () => !(await panelOpen()));
       const state = await nativeState();
       const added = state.windows.w1.tabIds.filter((id) => !before.windows.w1.tabIds.includes(id));
@@ -314,17 +262,17 @@ try {
       assert.equal(active(state), "a", "closing the bar goes back to the tab you were on");
       return partial;
     } finally {
-      await run('ac.store.getState().closePanel("w1"); ac.store.getState().updateSettings({ newTabOpens: "page" }); return true;');
+      await closePanel("w1"); await mode("page");
       await closePlaceholders();
       const left = (await nativeState()).windows.w1.tabIds.filter((id) => !before.windows.w1.tabIds.includes(id));
-      for (const id of left) await run(`ac.store.getState().closeTab(${jsLiteral(id)}); return true;`);
-      await run('ac.store.getState().activate("a"); return true;');
+      for (const id of left) await pageProbe(app).closeTab("w1", id);
+      await activate("a");
     }
   });
 
   await check("Command Bar mode: typing in the bar over a placeholder made by the bar's New Tab, then Esc, ⌘W or switching to a tab, leaves no blank row", async () => {
     await closePlaceholders();
-    await run('ac.store.getState().activate("a"); ac.store.getState().updateSettings({ newTabOpens: "commandBar" }); return true;');
+    await activate("a"); await mode("commandBar");
     await until("a active", async () => active(await nativeState()) === "a");
     const bar = async () => (await app.snapshot({ windowId: "w1" }, { timeout: 1000 })).windows.find((window) => window.id === "w1")?.omnibox;
     const outcomes = [];
@@ -332,12 +280,12 @@ try {
     Object.assign(partial, { outcomes, problems });
     const leaves = {
       escape: null,
-      closeKey: 'return expo.modules.SolaraApp.devWorkspaceMenuCommand("w1", "closeTab", null);',
-      switchTo: 'ac.store.getState().closePanel("w1"); ac.store.getState().activate("b"); return true;',
+      closeKey: () => menu("w1", "closeTab"),
+      switchTo: async () => { await closePanel(); await activate("b"); },
     };
-    const rows = async () => (await run('return expo.modules.SolaraHosted.sidebarRealization("w1").then(JSON.parse);')).pages
+    const rows = async () => (await drive("sidebarRows")).pages
       .flatMap((page) => page.realization.logical.map((item) => item.key)).filter((key) => key.startsWith("t:"));
-    const escape = 'return ac.shell.devKeyEquivalent("w1", { key: "\\u001b", keyCode: 53, modifiers: [], send: true, asKey: true, wait: 30 });';
+    const escape = () => send("\u001b", 53);
     const barFocused = async () => {
       const b = await bar();
       return b?.open && b.focused ? b : null;
@@ -346,9 +294,9 @@ try {
       typedNewTabUrl: async (leave, known) => {
         await postKeys("w1", [key("t", 17)]);
         await until(`${leave}: ⌘T opens the bar`, barFocused);
-        await run('return ac.shell.devTypeKeys("w1", "solara://newtab", 5);');
+        await drive("typeKeys", { text: "solara://newtab" });
         await until(`${leave}: the address reached the bar`, async () => (await bar())?.typed === "solara://newtab");
-        await run('return ac.shell.devKeyEquivalent("w1", { key: "\\r", keyCode: 36, modifiers: [], send: true, asKey: true, wait: 30 });');
+        await send("\r", 36);
         const tabId = await until(`${leave}: placeholder made`, async () => (await nativeState()).windows.w1.tabIds.find((id) => !known.includes(id)) ?? null);
         const reopened = await until(`${leave}: bar over the placeholder`, barFocused, 2500).then(() => false, async () => {
           await postKeys("w1", [key("t", 17)]);
@@ -358,7 +306,7 @@ try {
         return { tabId, reopened };
       },
       create: async (leave, known) => {
-        await run('return expo.modules.SolaraApp.devWorkspaceMenuCommand("w1", "newTab", "create");');
+        await menu("w1", "newTab", "create");
         await until(`${leave}: bar focused`, barFocused);
         const tabId = await until(`${leave}: placeholder made`, async () => (await nativeState()).windows.w1.tabIds.find((id) => !known.includes(id)) ?? null);
         return { tabId, reopened: false };
@@ -370,14 +318,14 @@ try {
         const known = (await nativeState()).windows.w1.tabIds;
         const visibleBefore = await rows();
         const { tabId, reopened } = await begin(`${start}/${leave}`, known);
-        await run('return ac.shell.devTypeKeys("w1", "x", 5);');
+        await drive("typeKeys", { text: "x" });
         await until(`${leave}: the key reached the bar`, async () => (await bar())?.typed === "x");
         const typed = (await nativeState()).tabs[tabId];
         let escapes = 0;
-        if (script) await run(script);
+        if (script) await script();
         else {
           for (; escapes < 3 && (await bar())?.open; escapes++) {
-            await run(escape);
+            await escape();
             await until(`${leave}: Esc handled`, async () => !(await bar())?.open || (await bar())?.typed === "", 1500).catch(() => null);
           }
         }
@@ -386,7 +334,7 @@ try {
         await sleep(300);
         const right = await nativeState();
         const afterLeave = { kept: !!right.tabs[tabId], active: active(right) === tabId ? "itself" : active(right) };
-        if (leave !== "switchTo") await run('ac.store.getState().activate("a"); return true;');
+        if (leave !== "switchTo") await activate("a");
         await sleep(600);
         const state = await nativeState();
         const tab = state.tabs[tabId];
@@ -400,7 +348,7 @@ try {
         if (!outcome.baseTabs) problems.push(`${leave} closed another tab (${JSON.stringify(outcome)})`);
         if (outcome.blankRowShown || (outcome.left && !outcome.placeholder)) problems.push(`${start}/${leave} left a blank row behind (${JSON.stringify(outcome)})`);
         await closePlaceholders();
-        await run('ac.store.getState().activate("a"); return true;');
+        await activate("a");
         await until(`${leave}: a active`, async () => active(await nativeState()) === "a");
       }
       for (const start of Object.keys(starts)) {
@@ -410,26 +358,26 @@ try {
       assert.deepEqual(problems, []);
       return outcomes;
     } finally {
-      await run('ac.store.getState().closePanel("w1"); ac.store.getState().updateSettings({ newTabOpens: "page" }); return true;');
+      await closePanel("w1"); await mode("page");
       await closePlaceholders();
       const left = (await nativeState()).windows.w1.tabIds.filter((id) => !before.windows.w1.tabIds.includes(id));
-      for (const id of left) await run(`ac.store.getState().closeTab(${jsLiteral(id)}); return true;`);
-      await run('ac.store.getState().activate("a"); return true;');
+      for (const id of left) await pageProbe(app).closeTab("w1", id);
+      await activate("a");
     }
   });
 
   await check("A link opened in a new tab doesn't pull focus back from the Command Bar you moved to", async () => {
     await closePlaceholders();
-    await run('ac.store.getState().activate("a"); return true;');
+    await activate("a");
     await until("a active", async () => active(await nativeState()) === "a");
     const before = await nativeState();
-    await run('ac.store.getState().newTab("w1", { url: "about:blank#linked" }); return true;');
+    await drive("commandFixture", { name: "newTab", arguments: ["w1", { url: "about:blank#linked" }] });
     const tabId = await until("link tab active", async () => {
       const state = await nativeState();
       const id = state.windows.w1.tabIds.find((id) => !before.windows.w1.tabIds.includes(id));
       return id && active(state) === id ? id : null;
     });
-    await run('return ac.shell.devKeyEquivalent("w1", { key: "l", keyCode: 37, modifiers: ["command"], focus: "page" });');
+    await drive("keyPress", { press: { key: "l", keyCode: 37, modifiers: ["command"], focus: "page" } });
     const samples = [];
     for (let i = 0; i < 12; i++) {
       const snapshot = await app.snapshot({ windowId: "w1" }, { timeout: 1000 });
@@ -440,34 +388,16 @@ try {
     Object.assign(partial, { tabId, samples });
     const settled = samples.slice(3);
     assert.ok(settled.every((sample) => sample.bar === true && /NSTextView|FieldEditor/.test(sample.responder ?? "")), `the Command Bar keeps focus: ${JSON.stringify(samples)}`);
-    await run('ac.store.getState().closePanel("w1"); return true;');
-    await run(`ac.store.getState().closeTab(${jsLiteral(tabId)}); return true;`);
+    await closePanel("w1");
+    await pageProbe(app).closeTab("w1", tabId);
     await until("link tab closed", async () => !(await nativeState()).tabs[tabId]);
     return partial;
   });
 
   await check("Tab sleep never meets a page-less placeholder", async () => {
     const before = await nativeState();
-    const raced = await run(`
-      const store = expo.modules.SolaraStoreAdapter;
-      const pool = expo.modules.SolaraTabPool;
-      const known = new Set(${jsLiteral(before.windows.w1.tabIds)});
-      const findPlaceholder = () => new Promise((done) => {
-        const deadline = Date.now() + 3000;
-        const look = () => {
-          const data = JSON.parse(store.snapshot()).data;
-          const tabId = data.windows.w1.tabIds.find((id) => !known.has(id) && data.tabs[id]?.newTabPlaceholder === true);
-          if (tabId || Date.now() > deadline) done(tabId ?? null);
-          else setTimeout(look, 2);
-        };
-        look();
-      });
-      const sweep = (tabId, hadPage) => store.devTabSleep("sweep")
-        .then((native) => pool.devPageIds().then((after) => ({ tabId, hadPage, nativeSweep: JSON.parse(native), pageAfterSweep: after.includes(tabId) })));
-      return expo.modules.SolaraApp.devPostKeys("w1", [{ key: "t", keyCode: 17, modifiers: ["command"] }])
-        .then(findPlaceholder)
-        .then((tabId) => tabId ? pool.devPageIds().then((ids) => sweep(tabId, ids.includes(tabId))) : { tabId });
-    `, 12000);
+    const raced = await drive("watchPlaceholder", { mode: "sleep" });
+
     Object.assign(partial, raced);
     const { tabId, hadPage, nativeSweep } = raced;
     assert.ok(tabId, "placeholder made");
@@ -484,15 +414,15 @@ try {
 
   await check("A placeholder's hero mounting under the Command Bar never takes the bar's focus", async () => {
     await closePlaceholders();
-    await run('ac.store.getState().updateSettings({ newTabOpens: "commandBar" }); return true;');
+    await mode("commandBar");
     try {
       const before = await nativeState();
-      await run('return expo.modules.SolaraApp.devWorkspaceMenuCommand("w1", "newTab", "create");');
+      await menu("w1", "newTab", "create");
       await until("bar focused", async () => {
         const bar = (await app.snapshot({ windowId: "w1" }, { timeout: 1000 })).windows.find((window) => window.id === "w1")?.omnibox;
         return bar?.open && bar.focused ? bar : null;
       });
-      await run('return ac.shell.devTypeKeys("w1", "kept", 5);');
+      await drive("typeKeys", { text: "kept" });
       const state = await nativeState();
       const tabId = state.windows.w1.tabIds.find((id) => !before.windows.w1.tabIds.includes(id));
       partial.tabId = tabId;
@@ -506,20 +436,20 @@ try {
       assert.notEqual(hero?.focused, true, "the hero did not take focus");
       return partial;
     } finally {
-      await run('ac.store.getState().closePanel("w1"); ac.store.getState().updateSettings({ newTabOpens: "page" }); return true;');
+      await closePanel("w1"); await mode("page");
       await closePlaceholders();
-      await run('ac.store.getState().activate("a"); return true;');
+      await activate("a");
     }
   });
 
   await check("A hero mounting in a window that isn't key leaves the key window's focus alone", async () => {
-    await run('return ac.shell.focusWindow("w1");');
+    await drive("focusWindow", { windowId: "w1" });
     const responderBefore = await until("w1 page focus", async () => {
       const responder = await firstResponder("w1");
       return /RenderWidgetHostViewCocoa|SolaraCoreWebView/.test(responder) ? responder : null;
     });
     const before = await nativeState();
-    await run('return expo.modules.SolaraApp.devWorkspaceMenuCommand("w2", "newTab", null);');
+    await menu("w2", "newTab", null);
     const tabId = await until("w2 placeholder", async () => {
       const state = await nativeState();
       return state.windows.w2.tabIds.find((id) => !before.windows.w2.tabIds.includes(id));
@@ -540,15 +470,15 @@ try {
 
   await check("Closing a window during the deferral leaves none of its pages behind", async () => {
     await closePlaceholders();
-    await run('return ac.shell.focusWindow("w2");');
+    await drive("focusWindow", { windowId: "w2" });
     const pagesBefore = await pageIds();
     const w1Before = (await nativeState()).windows.w1.tabIds;
-    const watched = await watchPagesAround(`expo.modules.SolaraApp.devWorkspaceMenuCommand("w2", "newTab", null).then(() => expo.modules.SolaraApp.devWorkspaceMenuCommand("w2", "closeWindow", null))`, 1500);
+    const watched = await drive("watchPlaceholder", { windowId: "w2", mode: "window" });
     const seen = watched.seen;
     const posted = watched.firstSeen;
     const closing = await nativeState();
     Object.assign(partial, { posted, seen, windows: Object.keys(closing.windows), w2: closing.windows.w2?.tabIds ?? null });
-    await until("w2 closed", async () => !(await nativeState()).windows.w2 && !(await run("return ac.shell.windowIds();")).includes("w2"));
+    await until("w2 closed", async () => !(await nativeState()).windows.w2 && !(await windows()).includes("w2"));
     const w1After = (await nativeState()).windows.w1.tabIds;
     assert.deepEqual(w1After, w1Before, "the new tab went to w2, not w1");
     const created = seen.filter((id) => !pagesBefore.includes(id) && id !== "z");
@@ -562,9 +492,9 @@ try {
   });
 
   await check("Quitting during the deferral exits cleanly and relaunches on the tab that was active", async () => {
-    await run('return ac.shell.focusWindow("w1");');
+    await drive("focusWindow", { windowId: "w1" });
     await closePlaceholders();
-    await run('ac.store.getState().activate("a"); return true;');
+    await activate("a");
     await until("a active", async () => active(await nativeState()) === "a");
     const before = await nativeState();
     await postKeys("w1", [key("t", 17)]);
@@ -596,11 +526,11 @@ try {
   });
 
   await check("A window holding only an untouched placeholder still gives a window after relaunch", async () => {
-    await run('return ac.shell.focusWindow("w1");');
+    await drive("focusWindow", { windowId: "w1" });
     const before = await nativeState();
     await postKeys("w1", [key("t", 17)]);
     const tabId = await until("placeholder", async () => placeholders(await nativeState())[0]);
-    for (const id of before.windows.w1.tabIds) await run(`ac.store.getState().closeTab(${jsLiteral(id)}); return true;`);
+    for (const id of before.windows.w1.tabIds) await pageProbe(app).closeTab("w1", id);
     const only = await until("only the placeholder left", async () => {
       const state = await nativeState();
       return JSON.stringify(state.windows.w1?.tabIds) === JSON.stringify([tabId]) && state.tabs[tabId]?.newTabPlaceholder === true ? state : null;
@@ -611,7 +541,7 @@ try {
     app = await start(false);
     const state = await until("a window after relaunch", async () => {
       const state = await nativeState();
-      const shown = await run("return ac.shell.windowIds();");
+      const shown = await windows();
       return state.windowOrder.length > 0 && shown.length > 0 ? { state, shown } : null;
     }, 20000);
     const windowId = state.state.windowOrder[0];

@@ -73,6 +73,9 @@ public enum SolaraCoreLaunch {
     SystemState.shared.start()
     let extensions = extensions
     SolaraCoreServices.extensionsHandler = { name, payload in
+      #if DEBUG && SOLARA_PROBES
+      if name == "changed" { SolaraCoreEventTaps.send("extensionChanged", payload) }
+      #endif
       if name == "changed" { extensions.send("onChanged", payload) }
     }
     let chromeUI = chromeUI

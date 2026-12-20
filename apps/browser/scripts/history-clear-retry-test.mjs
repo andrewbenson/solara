@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, realpathSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
-import { launchWithReactNative as launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
+import { historyProbe } from "../../../scripts/lib/history-probe.mjs";
+import { launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appPath, mode, sizeArgument = "50000"] = process.argv.slice(2);
 assert.ok(appPath && ["reimport", "hooks", "large-import"].includes(mode) && !resolve(appPath).startsWith("/Applications/") &&
@@ -20,7 +20,6 @@ writeFileSync(join(config, "hooks.json"), JSON.stringify({ version: 1, hooks: []
 const rep = reporter(join(scratch, "history-clear-retry-test.log"), { name: "history-clear-retry-test" });
 const start = () => launch(resolve(appPath), { data, onboarded: true, keepData: true, env: { SOLARA_CONFIG_DIR: config } });
 let app;
-const evaluate = (body, timeout = 12_000) => app.eval(body, { timeout });
 async function until(description, check) {
   const deadline = Date.now() + 18_000;
   while (Date.now() < deadline) {
@@ -34,20 +33,23 @@ async function until(description, check) {
 
 try {
   app = await start();
-  await app.ready({ test: "return !!globalThis.expo?.modules?.SolaraSettings?.devImport" });
-  const native = await evaluate("return typeof expo.modules.SolaraPages.devHistoryMutation === 'function'");
+  let driver = await historyProbe(app);
   const profilesClear = async () => {
-    await evaluate('ac.openSettings("profiles", "default"); return true;');
+    await driver.settings.open("profiles", "default");
     await until("Profiles Settings did not open", async () => {
-      const state = await evaluate('return expo.modules.SolaraSettings.devSettings("state", null).then(JSON.parse)');
+      const state = await driver.settings.ui("state");
       return state.window && state.pane === "profiles";
     });
-    const args = JSON.stringify({ id: "default", engine: "", kinds: ["history"] });
-    return evaluate(`return expo.modules.SolaraSettings.devSettingsWrites("clear", ${jsLiteral(args)}).then(JSON.parse)`);
+    return driver.settings.write("clear", { id: "default", engine: "", kinds: ["history"] });
+  };
+  const archive = join(realpathSync(data), "Safari Export.zip");
+  const beginImport = async () => {
+    await driver.settings.write("openImport");
+    await until("import window did not open", async () => (await driver.settings.imports("state")).step === "choose");
+    await driver.settings.imports("target", "default");
   };
 
   if (mode === "large-import") {
-    const archive = join(scratch, "Safari Export.zip");
     const folder = join(scratch, "Safari Export");
     mkdirSync(folder);
     const size = Number(sizeArgument);
@@ -62,34 +64,23 @@ try {
     const metadata = { browser_name: "Safari", browser_version: "26.0", data_type: "history", export_time_usec: Date.now() * 1000, schema_version: 1 };
     writeFileSync(join(folder, "History.json"), JSON.stringify({ metadata, history }));
     execFileSync("/usr/bin/zip", ["-q", "-0", archive, "Safari Export/History.json"], { cwd: scratch, timeout: 15_000 });
-    await evaluate('ac.runCommand({ command: "importBrowserData", arg: null, windowId: null }); return true;');
-    await until("import window did not open", async () =>
-      (await evaluate('return expo.modules.SolaraSettings.devImport("state", null)')).step === "choose");
-    await evaluate('return expo.modules.SolaraSettings.devImport("target", "default")');
-    assert.equal(await evaluate('return expo.modules.SolaraCEF.ensureProfile("")'), true);
-    const canonical = await evaluate(`return expo.modules.SolaraCEF.devCanonicalBookmarkURL(${jsLiteral(JSON.stringify(history[0].url))})`);
+    await beginImport();
+    assert.equal(await driver.ensure(""), true);
+    const canonical = await driver.call("historyCanonical", { url: history[0].url });
     assert.equal(canonical.url, history[0].url);
-    const seeded = await evaluate(`const rows = Array.from({ length: ${size} }, (_, index) => ({
-      u: "https://preexisting-safari.fixture.test/" + index, t: "Existing visit", n: 1, l: ${startTime} + index,
-    }));
-      return expo.modules.SolaraCEF.engineCall("ac_history_import", "", JSON.stringify({ rows }))
-        .then(written => {
-          const result = JSON.parse(written);
-          if (result.error) throw new Error(result.error);
-          return expo.modules.SolaraPages.devHistoryPage("", "", null, 1);
-        })
-        .then(result => JSON.parse(result).rows.length);`, 60_000);
-    assert.equal(seeded, 1);
+    for (let start = 0; start < size; start += 400) {
+      const rows = Array.from({ length: Math.min(400, size - start) }, (_, i) => ({
+        u: "https://preexisting-safari.fixture.test/" + (start + i), t: "Existing visit", n: 1, l: startTime + start + i,
+      }));
+      assert.equal((await driver.seed(rows)).error, undefined);
+    }
+    assert.equal((await driver.page("", null, 1)).rows.length, 1);
     async function load(expected) {
       const started = Date.now();
-      const receipt = await evaluate(`return expo.modules.SolaraSettings.devImport("safariExport", ${jsLiteral(archive)})`, 180_000);
+      const receipt = await app.probe("settings.import", { action: "safariExport", argument: archive }, { timeout: 180_000 });
       const elapsed = Date.now() - started;
       rep.say(`Safari returned ${receipt.counts.history} in ${elapsed} ms at step ${receipt.step} with failures ${JSON.stringify(receipt.failures)} and trace ${JSON.stringify(receipt.trace)}.`);
-      const engine = await evaluate(`return expo.modules.SolaraCEF.engineCall("ac_history_query", "",
-        JSON.stringify({ maxUrls: ${size * 2 + 10}, maxVisits: 2 })).then(result => {
-          const rows = JSON.parse(result).entries.filter(row => row.u.startsWith(${jsLiteral(origin)}));
-          return { count: rows.length, duplicates: rows.filter(row => row.v.length > 1).length };
-        });`, 60_000);
+      const engine = await driver.call("historyQuery", { payload: { maxUrls: size * 2 + 10, maxVisits: 2 }, countPrefix: origin });
       rep.say(`Engine has ${engine.count} URLs and ${engine.duplicates} duplicates.`);
       assert.deepEqual(engine, { count: size, duplicates: 0 });
       assert.equal(receipt.step, "done");
@@ -101,19 +92,15 @@ try {
     }
   } else if (mode === "reimport") {
     await rep.check("Safari import restores both engine URLs after Profiles All time clear and relaunch", async () => {
-      const archive = fileURLToPath(new URL("../../../packages/import/fixtures/safari/Safari Export.zip", import.meta.url));
+      copyFileSync(fileURLToPath(new URL("../../../packages/import/fixtures/safari/Safari Export.zip", import.meta.url)), archive);
       const load = async () => {
-        await evaluate('ac.runCommand({ command: "importBrowserData", arg: null, windowId: null }); return true;');
-        await until("import window did not open", async () =>
-          (await evaluate('return expo.modules.SolaraSettings.devImport("state", null)')).step === "choose");
-        await evaluate('return expo.modules.SolaraSettings.devImport("target", "default")');
-        const receipt = await evaluate(`return expo.modules.SolaraSettings.devImport("safariExport", ${jsLiteral(archive)})`, 25_000);
+        await beginImport();
+        const receipt = await driver.settings.imports("safariExport", archive);
         assert.equal(receipt.step, "done");
         return receipt.counts.history;
       };
       const imported = async () => {
-        const result = await evaluate('return expo.modules.SolaraCEF.engineCall("ac_history_query", "", "{}")');
-        return JSON.parse(result).entries.filter((row) => ["https://newest.safari.example/", "https://www.apple.example/maps/"].includes(row.u))
+        return (await driver.entries()).filter((row) => ["https://newest.safari.example/", "https://www.apple.example/maps/"].includes(row.u))
           .map((row) => [row.u, row.n, row.v]).sort();
       };
       assert.equal(await load(), 2);
@@ -123,15 +110,15 @@ try {
       await until("Profiles All time did not clear the two visits", async () => (await imported()).length === 0);
       await app.quit();
       app = await start();
-      await app.ready({ test: "return !!globalThis.expo?.modules?.SolaraSettings?.devImport" });
+      driver = await historyProbe(app);
       const count = await load();
       assert.deepEqual(await imported(), original, `Safari import reported ${count} history items`);
       assert.equal(count, 2);
     });
   } else {
-    const win = await evaluate("return Object.keys(ac.store.getState().windows)[0]");
+    const win = driver.windowId;
     await until("the hidden instance did not load its hooks config", async () => {
-      const status = await evaluate('return expo.modules.SolaraSettings.devHooks("status", null).then(JSON.parse)');
+      const status = await driver.call("hooks", { operation: "status" });
       return status.present && status.path === join(config, "hooks.json") && status.error === null;
     });
     const seed = () => {
@@ -148,7 +135,7 @@ try {
     const verify = async (files) => {
       const cleared = ["hooks.log", "hooks.1.log", `launch-picture-${win}.png`];
       await until("history clear left private artifacts", () => cleared.every((name) => !existsSync(join(data, name))));
-      if (native) for (const name of ["launch-picture-other-profile.png", "launch-look.json"]) {
+      for (const name of ["launch-picture-other-profile.png", "launch-look.json"]) {
         assert.equal(readFileSync(join(data, name), "utf8"), files[name]);
       }
     };
@@ -158,22 +145,10 @@ try {
       await verify(files);
     });
     await rep.check("History clear purges both hook logs and the cleared profile picture", async () => {
-      await evaluate(`ac.store.getState().setFocusedWindow(${jsLiteral(win)}); ac.pages.openInternalPage("history", ${jsLiteral(win)}); return true;`);
-      const action = (name) => evaluate(`return expo.modules.SolaraPages.devHistoryMutation(${jsLiteral(win)}, ${jsLiteral(name)}, null)`);
-      const dev = (command) => evaluate(`const cef = expo.modules.SolaraCEF;
-        return cef.chromeWindows().then((windows) => cef.devWindow(windows.find((window) => window.hasRoot).window, ${jsLiteral(command)}));`);
-      const frame = (label) => evaluate(`return expo.modules.SolaraPages.devPages().then(JSON.parse)
-        .then(({ pages }) => pages.find((page) => page.kind === "history")?.frames.find((frame) => frame.label === ${jsLiteral(label)}));`);
-      const click = ({ x, y, width, height }) => dev(`click:${x + width / 2},${y + height / 2}`);
-      if (native) {
-        await until("native History clear dialog did not open", () => action("openClear"));
-      } else {
-        await dev("fakeActiveClicks");
-        await click(await until("History clear button did not appear", () => frame("Clear Browsing Data…")));
-      }
+      await driver.open();
+      await until("native History clear dialog did not open", () => driver.mutate("openClear"));
       const files = seed();
-      if (native) assert.equal(await action("clearHistory"), true);
-      else await click(await until("Clear Data did not appear", () => frame("Clear Data")));
+      assert.equal(await driver.mutate("clearHistory"), true);
       await verify(files);
     });
   }

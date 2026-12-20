@@ -657,10 +657,10 @@ public enum SyncFixtureProbe {
 
 @MainActor
 public enum SettingsDriverProbe {
-  public static let uiActions: Set<String> = ["open", "navigate", "switch", "state", "close", "type", "search",
+  public static let uiActions: Set<String> = ["filterList", "filterListResult", "open", "navigate", "switch", "state", "close", "type", "search",
     "focusSearch", "timings", "configFiles", "profileStats", "liveControl", "pairingStatus", "pairingFixture", "capture", "bundledSiteIcons"]
   public static let writeActions: Set<String> = ["snapshot", "state", "create", "update", "delete", "reorder", "arcThemeChoices",
-    "layout", "openURLs", "openInNewTab", "openInBrowser", "openInternalPage", "openImport", "installCli", "cliStatus", "manageExtensions"]
+    "layout", "openURLs", "openInNewTab", "openInBrowser", "openInternalPage", "openImport", "clear", "installCli", "cliStatus", "manageExtensions"]
   public static let importActions: Set<String> = ["state", "select", "next", "unlock", "target", "restoreArc",
     "ackRelease", "cancelRun", "cancelRestoreArc", "kinds", "close", "traceReset", "profiles", "spaces", "html", "safariExport", "safariDirect"]
 

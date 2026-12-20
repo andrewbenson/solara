@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fixtureProbe } from "../../../scripts/lib/driver-b-probe.mjs";
 import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -11,7 +12,7 @@ import { fileURLToPath } from "node:url";
 
 const CHECKS = {
   "delete-loaded": "Loaded Chromium stays queued until restart; WebKit removed now; two relaunches keep A gone and survivors intact",
-  "delete-unloaded": "Materialize A, quit, pre-JS production delete without loading A: queue drains in-session; relaunch keeps A gone",
+  "delete-unloaded": "Materialize A, quit, startup production delete without loading A: queue drains in-session; relaunch keeps A gone",
   "crash-before-relaunch": "Crash with loaded Chromium pending restart; first unarmed launch drains the durable orphan and preserves survivors",
   "crash-after-tombstone": "Crash after reserve, recover the durable orphan on an unarmed launch",
   default: "Shared Default remains live; its final reference durably clears a 513-deep bookmark tree and retains Chromium/Default",
@@ -131,9 +132,12 @@ export class Run {
   }
   time(cap = 3000) { return remaining(this.deadline, cap); }
   alive = () => !!this.app?.alive;
-  eval(body, timeout = 3000) {
-    assert.ok(this.alive(), "app exited before eval");
-    return this.app.eval(`const S = () => ac.store.getState(); const N = globalThis.expo.modules.SolaraStoreAdapter; ${body}`, { timeout: this.time(timeout) });
+  drive(action, args = {}, timeout = 3000) {
+    assert.ok(this.alive(), "app exited before probe");
+    return fixtureProbe(this.app, { windowId: this.window, action, ...args }, { timeout: this.time(timeout) });
+  }
+  workspace(action = "state", args = {}) {
+    return this.app.probe("settings.workspace", { action, ...args }, { timeout: this.time(4000) });
   }
   wait(what, read, timeout = 10000) {
     return waitFor(what, read, { timeout: this.time(timeout), alive: this.alive });
@@ -141,44 +145,48 @@ export class Run {
   async start(crashPoint = "", fresh = false, deleteUnloaded = "") {
     this.app = await this.launch(this.appPath, {
       data: this.data, keepData: true, onboarded: true, probe: true, ready: false,
-      startTimeout: this.time(20000), js: "live",
+      startTimeout: this.time(20000),
       switches: "--enable-features=EncryptBookmarks:stage/write_both_read_prefer_encrypted",
       ...(fresh ? { session: this.session({ windows: [{ id: "w1" }], settings: { loadAllProfilesAtLaunch: false, warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false } }) } : {}),
       env: { HOME: this.home, CFFIXED_USER_HOME: this.home, SOLARA_NATIVE_BOOKMARKS: "1", SOLARA_NATIVE_SHELL: "1", SOLARA_SHELL_PANES: "1", SOLARA_NATIVE_PAGES_POOL: "1", SOLARA_TAB_POOL: "1", SOLARA_TEST_KEYCHAIN: "file", SOLARA_TEST_REKEY: "1", SOLARA_TEST_PROFILE_DELETE_CRASH: crashPoint, SOLARA_TEST_PROFILE_DELETE_UNLOADED: deleteUnloaded, SOLARA_TEST_REKEY_CRASH: "", SOLARA_TEST_REKEY_FAIL_AFTER_KEY: "", SOLARA_TEST_KEYCHAIN_FAIL: "" },
     });
     this.data = realpathSync(this.data);
-    await this.wait("native workspace and UI harness", (timeout) => this.eval(`return typeof ac !== "undefined" && !!ac.store && !!N;`, timeout), 20000);
-    const status = await this.eval(`return N.status();`);
+    this.window = await this.wait("main window", async () => {
+      const s = await this.workspace();
+      return Object.keys(s.windows).find((id) => !s.windows[id].incognito);
+    }, 20000);
+    const status = await this.wait("native workspace", () => this.drive("workspaceStatus"));
     assert.ok(status.active && status.frozen === false && !status.safeMode, `native workspace required: ${jsLiteral(status)}`);
-    const info = await this.eval(`return globalThis.expo.modules.SolaraApp.systemInfo();`);
-    assert.equal(info.configuration, "Debug", "pass a Debug app");
-    this.bundleId = info.bundleId;
+    this.bundleId = status.bundleId;
+    assert.equal(this.bundleId, "network.benson.solara.dev", "pass a Debug dev app");
     await this.native();
-    assert.equal(await this.eval(`return globalThis.expo.modules.SolaraTabPool.available();`), true, "native pool serves both engines");
-    this.window = await this.wait("main window", (timeout) => this.eval(`return Object.keys(S().windows).find((id) => !S().windows[id].incognito) ?? false;`, timeout));
+    assert.equal(status.pool, true, "native pool serves both engines");
   }
   async bookmarkSnapshot(profileId) {
-    return this.eval(`const snapshot = globalThis.expo.modules.SolaraSettings.bookmarkWriterSnapshot(${jsLiteral(profileId)});
-      return { ...snapshot, document: JSON.parse(snapshot.document) };`);
+    const { snapshot } = await this.drive("bookmarkWriter", { profileId });
+    return { ...snapshot, document: JSON.parse(snapshot.document) };
   }
   async applyBookmarks(profileId, ops) {
-    await this.wait(`${profileId} native bookmark writer ready`, (timeout) => this.eval(`const B = globalThis.expo.modules.SolaraSettings;
-      if (B.bookmarkWriterState().state !== "owned") return false;
-      const snapshot = B.bookmarkWriterSnapshot(${jsLiteral(profileId)}); return snapshot.readyForSync ?? snapshot.ready;`, timeout), 20000);
-    const mutations = [{ method: "applyBookmarkOperations", args: [ops] }];
-    return this.eval(`const B = globalThis.expo.modules.SolaraSettings;
-      const binding = B.bookmarkWriterSnapshot(${jsLiteral(profileId)});
-      return B.submitBookmarkMutations(${jsLiteral(profileId)}, ${jsLiteral(json(mutations))}, binding.engine, binding.generation, ${jsLiteral(`profile-delete-${randomUUID()}`)})
-        .then((receipt) => JSON.parse(receipt.results)[0]);`, 10000);
+    await this.wait(`${profileId} native bookmark writer ready`, async (timeout) => {
+      const { state, snapshot } = await this.drive("bookmarkWriter", { profileId }, timeout);
+      return state.state === "owned" && (snapshot.readyForSync ?? snapshot.ready) && snapshot;
+    }, 20000);
+    const { snapshot: { engine, generation } } = await this.drive("bookmarkWriter", { profileId });
+    const requestId = randomUUID();
+    writeFileSync(join(this.data, `mutations-${requestId}.json`), json([{ method: "applyBookmarkOperations", args: [ops] }]), { flag: "wx" });
+    const receipt = await this.drive("bookmarkMutations", { profileId, requestId, engine, generation }, 10000);
+    return JSON.parse(receipt.results)[0];
   }
-  bookmarkTree(engine) {
-    return this.eval(`return globalThis.expo.modules.SolaraSettings.devBookmarkFault(${jsLiteral(json({ operation: "tree", engine }))}).then(JSON.parse);`);
+  async bookmarkTree(engine) {
+    const result = await this.drive("bookmarkTree", { engine });
+    if (result.error) throw new Error(result.error);
+    return JSON.parse(result.tree);
   }
   persistedBookmarks(record) {
     return JSON.parse(readFileSync(join(record.dirs.chromium, "Bookmarks"), "utf8"));
   }
   async native() {
-    const snapshot = await this.eval(`return JSON.parse(N.snapshot());`);
+    const snapshot = { data: await this.workspace() };
     assert.ok(snapshot?.data?.profiles && Array.isArray(snapshot.data.orphanedProfileData), "native snapshot lacks workspace data");
     if (this.bundleId) for (const profile of Object.values(snapshot.data.profiles)) this.directories(profile);
     return snapshot.data;
@@ -194,7 +202,7 @@ export class Run {
     return native;
   }
   async create(name, shareWith) {
-    const id = await this.eval(`return S().createProfile(${jsLiteral({ name, ...(shareWith ? { shareWith } : {}) })});`);
+    const { id } = await this.app.probe("settings.write", { action: "create", arguments: { name, ...(shareWith ? { shareWith } : {}) } });
     const state = await this.profilesMatch();
     assert.equal(state.profiles[id]?.name, name);
     return state.profiles[id];
@@ -208,14 +216,18 @@ export class Run {
     return { engine, chromium: join(this.data, "Chromium", engine ? `Profile ${engine}` : "Default"), webkit };
   }
   async page(profile, engine, suffix) {
-    return this.eval(`const id = S().newTab(${jsLiteral(this.window)}, { profileId: ${jsLiteral(profile.id)}, url: "solara://newtab" });
-      S().updateTab(id, { engine: ${jsLiteral(engine)}, navigation: { url: ${jsLiteral(`${this.origin}/${suffix}`)}, seq: 1, fresh: true } });
-      S().switchProfile(${jsLiteral(this.window)}, ${jsLiteral(profile.id)}); S().activate(id); return id;`);
+    return (await this.drive("profilePage", { profileId: profile.id, engine, url: `${this.origin}/${suffix}` })).id;
   }
   async readPage(tab, expression, suffix) {
-    await this.eval(`S().switchProfile(${jsLiteral(this.window)}, S().tabs[${jsLiteral(tab)}].profileId); S().activate(${jsLiteral(tab)}); return true;`);
-    await this.wait(`page ${suffix}`, (timeout) => this.eval(`const p = ac.webviews.get(${jsLiteral(tab)}); return p ? p.evaluate(${jsLiteral(`post('result', JSON.stringify(location.href === ${jsLiteral(`${this.origin}/${suffix}`)} && document.readyState === 'complete'))`)}) : false;`, timeout));
-    return this.eval(`return ac.webviews.get(${jsLiteral(tab)}).evaluate(${jsLiteral(`post('result', JSON.stringify(${expression}))`)});`);
+    const profileId = (await this.workspace()).tabs[tab].profileId;
+    await this.workspace("switchProfile", { windowId: this.window, profileId });
+    await this.app.probe("page.driver", { action: "activate", windowId: this.window, tabId: tab });
+    const read = async (code, timeout) => {
+      const { value } = await this.drive("fixturePage", { tabId: tab, method: "evaluate", arguments: [`post('result', JSON.stringify(${code}))`] }, timeout);
+      return typeof value === "string" ? JSON.parse(value) : value;
+    };
+    await this.wait(`page ${suffix}`, (timeout) => read(`location.href === ${jsLiteral(`${this.origin}/${suffix}`)} && document.readyState === 'complete'`, timeout));
+    return read(expression);
   }
   receiptFiles(engine) {
     const digest = createHash("sha256").update(engine).digest("hex");
@@ -229,7 +241,7 @@ export class Run {
       const tab = await this.page(profile, engine, suffix);
       const value = `${name}:${engine}`;
       const planted = await this.readPage(tab, `(() => { document.cookie = 'g6=${value}; Path=/; Max-Age=86400; SameSite=Lax'; localStorage.setItem('g6', '${value}'); return { cookie: document.cookie, storage: localStorage.getItem('g6') }; })()`, suffix);
-      const live = await this.eval(`return globalThis.expo.modules.SolaraTabPool.livePages();`);
+      const live = (await this.drive("poolPages")).pages;
       assert.equal(live.find((page) => page.tabId === tab)?.engine, engine, `${suffix} uses its requested native engine`);
       assert.equal(planted.storage, value);
       assert.ok(planted.cookie.split("; ").includes(`g6=${value}`));
@@ -253,8 +265,32 @@ export class Run {
     }
   }
   ledger() { return retiredEngines(JSON.parse(readFileSync(join(this.data, "profile-data-tombstones.json"), "utf8"))); }
-  async flush() { assert.equal(await this.eval(`return N.flush(2);`, 4000), "saved", "native store durably flushed"); }
-  async remove(profile) { await this.eval(`S().deleteProfile(${jsLiteral(profile.id)}); return true;`); }
+  async flush() { assert.equal((await this.workspace("flush")).result, "saved", "native store durably flushed"); }
+  async remove(profile) { await this.drive("retireProfile", { profileId: profile.id }); }
+  async selector(record) {
+    const file = join(record.dirs.chromium, "Preferences");
+    return this.wait("persisted Touch ID selector", async () =>
+      existsSync(file) && JSON.parse(readFileSync(file, "utf8")).webauthn?.touchid?.metadata_secret);
+  }
+  async refused(record, selector) {
+    const engine = record.dirs.engine;
+    const prefix = `[store] couldn't delete profile data (${engine}): `;
+    const failures = await this.wait("profile cleanup refusal", async () => {
+      const line = this.app.output().split("\n").findLast(line => line.includes(`Solara[${this.app.pid}:`) && line.includes(prefix));
+      return line && line.split(prefix)[1].trim().split(", ");
+    }, 15000);
+    assert.deepEqual(failures, ["Chromium Touch ID passkeys"]);
+    assert.ok(await this.selector(record) === selector, "selector preserved after cleanup refusal");
+    await this.queued(record);
+    await this.webkitGone(record);
+    await this.flush();
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(join(this.data, "solara.sqlite"), { readOnly: true });
+    try {
+      const queue = JSON.parse(db.prepare("SELECT value FROM workspace WHERE key = 'orphanedProfileData'").get().value);
+      assert.ok(queue.includes(engine), "cleanup obligation survives a durable flush");
+    } finally { db.close(); }
+  }
   async drained(engine) {
     await this.wait(`orphan ${engine || "Default"} acknowledged by native cleanup`, async () => {
       const state = await this.native();
@@ -264,7 +300,7 @@ export class Run {
   }
   async loaded(record) {
     await this.intact(record);
-    const pages = await this.eval(`return globalThis.expo.modules.SolaraTabPool.livePages();`);
+    const pages = (await this.drive("poolPages")).pages;
     for (const [engine, { tab }] of Object.entries(record.pages)) {
       assert.equal(pages.find((page) => page.tabId === tab)?.engine, engine, `A has a live ${engine} page before deletion`);
     }
@@ -277,7 +313,7 @@ export class Run {
   }
   async webkitGone(record) {
     for (const path of record.dirs.webkit) assert.ok(!existsSync(path), `deleted WebKit directory absent: ${path}`);
-    assert.equal(await this.eval(`return globalThis.expo.modules.SolaraWebKit.devStoreExists(${jsLiteral(record.dirs.engine)});`), false, "WebKit identifier removed");
+    assert.equal((await this.drive("webKitStore", { engine: record.dirs.engine })).exists, false, "WebKit identifier removed");
   }
   async pendingLoaded(record) {
     await this.wait("loaded Chromium cleanup completed pending restart", async () => pendingRestartLogged(this.app.output(), record.dirs.engine), 15000);
@@ -285,14 +321,12 @@ export class Run {
     await this.webkitGone(record);
   }
   async startupDeleted(record) {
-    assert.ok(this.app.output().split("\n").some((line) => line.trim().endsWith(`[profile-delete] point delete-unloaded ${record.profile.id}`)), "unloaded profile deleted by production command before JS startup services");
+    assert.ok(this.app.output().split("\n").some((line) => line.trim().endsWith(`[profile-delete] point delete-unloaded ${record.profile.id}`)), "unloaded profile deleted by production command before startup services");
     assertRetired(await this.native(), record);
     assert.ok(this.ledger().includes(record.dirs.engine), "unloaded profile identity retired");
   }
   async closePages(record, fallback) {
-    await this.eval(`S().reorderProfiles([${jsLiteral(record.profile.id)}, ...S().profileOrder.filter(id => id !== ${jsLiteral(record.profile.id)})]);
-      S().switchProfile(${jsLiteral(this.window)}, ${jsLiteral(fallback.profile.id)});
-      S().closeTabs(Object.values(S().tabs).filter(t => t.profileId === ${jsLiteral(record.profile.id)}).map(t => t.id), { lastClosesWindow: false }); return true;`);
+    await this.drive("unloadProfile", { profileId: record.profile.id, fallback: fallback.profile.id });
     await this.pagesClosed(record);
   }
   async pagesClosed(record) {
@@ -301,7 +335,7 @@ export class Run {
     assert.ok(!Object.values(state.windows).some((window) => window.profileId === record.profile.id), "A is not selected");
     assert.equal(state.profileOrder.indexOf(record.profile.id), 0, "A is outside the selected profile's prepared neighbour");
     await this.wait("A has no live pooled pages", async () => {
-      const pages = await this.eval(`return globalThis.expo.modules.SolaraTabPool.livePages();`);
+      const pages = (await this.drive("poolPages")).pages;
       return !pages.some((page) => Object.values(record.pages).some(({ tab }) => tab === page.tabId));
     });
     assert.ok(existsSync(record.dirs.chromium), "A's materialized Chromium directory exists before quitting");
@@ -356,7 +390,7 @@ async function setup(run) {
   await run.start("", true);
   const A = await run.create("A");
   const B = await run.create("B");
-  const loaded = await run.eval("return globalThis.expo.modules.SolaraCEF.loadedProfiles();");
+  const loaded = (await run.drive("workspaceStatus")).loaded;
   assert.ok(!loaded.includes(engineOf(A)) && !loaded.includes(engineOf(B)), "creating lazy profiles does not load them");
   const state = await run.native();
   return {
@@ -430,6 +464,47 @@ export async function crashBeforeRelaunch(run, fixture) {
 
 async function check(run, name) {
   const fixture = await setup(run);
+  if (!run.passkeyCleanup && !name.startsWith("default")) {
+    const record = fixture.A;
+    const selector = await run.selector(record);
+    if (name === "delete-unloaded") {
+      await run.closePages(record, fixture.B);
+      await run.flush();
+      await run.quit();
+      const path = join(record.dirs.chromium, "Preferences");
+      const prefs = JSON.parse(readFileSync(path, "utf8"));
+      delete prefs.webauthn.touchid.metadata_secret;
+      writeFileSync(path, json(prefs));
+      await run.start("", false, record.profile.id);
+      await run.startupDeleted(record);
+      await run.drained(record.dirs.engine);
+      await run.gone(record);
+      await preserved(run, fixture);
+      await run.unused(record);
+      await relaunched(run, fixture, run.ledger());
+      return { withoutSelector: true };
+    }
+    if (name !== "delete-loaded") {
+      await run.flush();
+      await run.quit();
+      await run.start(name === "crash-after-tombstone" ? "after-ledger" : "pending-restart");
+    }
+    await run.loaded(record);
+    await run.remove(record.profile).catch(error => {
+      if (name !== "crash-after-tombstone" || (!error.appDied && !run.app.exited)) throw error;
+    });
+    if (name === "crash-after-tombstone") await run.crashed(record, "after-ledger");
+    else {
+      await run.refused(record, selector);
+      await preserved(run, fixture);
+    }
+    await run.quit();
+    await run.start();
+    await run.refused(record, selector);
+    await preserved(run, fixture);
+    await run.unused(record);
+    return { pending: record.dirs.engine };
+  }
   if (name === "delete-loaded" || name === "delete-unloaded") {
     await deletionScenario(run, fixture, name === "delete-loaded");
   } else if (name === "crash-before-relaunch") {
@@ -452,6 +527,7 @@ async function check(run, name) {
     await run.intact(fixture.Default);
     await run.unused(fixture.A);
   } else {
+    const selector = await run.selector(fixture.Default);
     const bookmarkIds = [randomUUID(), randomUUID(), randomUUID()];
     const seeded = await run.applyBookmarks("default", [
       { op: "add", id: bookmarkIds[0], parent: "bar", index: 0, k: "u", t: "Default bar", u: `${run.origin}/default-bookmark` },
@@ -509,7 +585,8 @@ async function check(run, name) {
       await run.flush();
       await run.quit();
       await run.start();
-      await run.drained("");
+      if (run.passkeyCleanup) await run.drained("");
+      else await run.refused(fixture.Default, selector);
       const persisted = JSON.parse(readFileSync(bookmarkFiles[0], "utf8"));
       for (const root of Object.values(persisted.roots)) assert.deepEqual(root.children, [], "recovered Default cleanup persists empty bookmark roots");
       assert.notDeepEqual(readFileSync(bookmarkFiles[1]), encryptedBefore, "recovery replaces the encrypted primary file before acknowledgement");
@@ -535,7 +612,16 @@ async function check(run, name) {
     await assert.rejects(run.bookmarkTree(""), /bookmarks nested too deep/, "fixture exceeds the tree serializer depth limit");
     const before = statSync(fixture.Default.dirs.chromium);
     await run.remove(fixture.Default.profile);
-    await run.drained("");
+    if (run.passkeyCleanup) await run.drained("");
+    else {
+      await run.queued(fixture.Default);
+      await run.wait("first Default cleanup attempt", () => run.app.output().split("\n").some(line =>
+        line.includes(`Solara[${run.app.pid}:`) && line.includes("[store] couldn't delete profile data (): ") && line.includes("Chromium Touch ID passkeys")), 15000);
+      await run.flush();
+      await run.quit();
+      await run.start();
+      await run.refused(fixture.Default, selector);
+    }
     const state = await run.profilesMatch();
     assert.ok(!state.profiles.default, "last Default-backed profile deleted");
     assert.ok(!Object.values(state.profiles).some((p) => engineOf(p) === ""));
@@ -550,7 +636,7 @@ async function check(run, name) {
     assert.equal(after.ino, before.ino, "deleteDefault clears Chromium data in place");
     assert.equal(after.dev, before.dev, "Default directory retained");
     for (const path of fixture.Default.dirs.webkit) assert.ok(!existsSync(path), `Default WebKit removed: ${path}`);
-    assert.equal(await run.eval(`return globalThis.expo.modules.SolaraWebKit.devStoreExists("");`), false);
+    assert.equal((await run.drive("webKitStore", { engine: "" })).exists, false);
     const { DatabaseSync } = await import("node:sqlite");
     const cookiesFile = [join(fixture.Default.dirs.chromium, "Cookies"), join(fixture.Default.dirs.chromium, "Network", "Cookies")].find(existsSync);
     assert.ok(cookiesFile, "materialized Default cookie database remains inspectable");
@@ -559,7 +645,7 @@ async function check(run, name) {
     finally { db.close(); }
     await run.intact(fixture.B);
     await run.intact(fixture.A);
-    assert.deepEqual(state.orphanedProfileData, []);
+    assert.deepEqual(state.orphanedProfileData, run.passkeyCleanup ? [] : [""]);
     await run.flush();
     await run.quit();
     await run.start();
@@ -580,8 +666,9 @@ async function main(args) {
     return;
   }
   const [appArg, ...selected] = args;
-  assert.ok(appArg && !appArg.startsWith("--"), "usage: node profile-delete-e2e.mjs <Debug app> [check...] (--list)");
-  const names = parseChecks(selected);
+  assert.ok(appArg && !appArg.startsWith("--"), "usage: node profile-delete-e2e.mjs <Debug app> [--passkey-cleanup] [check...] (--list)");
+  const passkeyCleanup = selected.includes("--passkey-cleanup");
+  const names = parseChecks(selected.filter(arg => arg !== "--passkey-cleanup"));
   const appPath = realpathSync(resolve(appArg));
   assert.ok(!appPath.startsWith("/Applications/") && !appPath.includes("/apps/browser/build-vista/"), "pass an isolated Debug build");
   const { launch, reporter, session, holdUiGate, uiGateKey } = await import("../../../scripts/lib/instance.mjs");
@@ -599,9 +686,10 @@ async function main(args) {
     ]);
     const origin = `http://127.0.0.1:${server.address().port}`;
     for (const name of names) {
-      const run = new Run({ appPath, origin, launch, reporter, rep, session }, join(scratch, name));
+      if (!passkeyCleanup) rep.say(`SKIP ${name} with successful Touch ID cleanup (scratch mock keychain cannot remove passkeys, use --passkey-cleanup on a supported build)`);
+      const run = new Run({ passkeyCleanup, appPath, origin, launch, reporter, rep, session }, join(scratch, name));
       let leftovers = [];
-      const passed = await rep.check(name, async () => {
+      const passed = await rep.check(passkeyCleanup ? name : name + (name === "delete-unloaded" ? " without selector" : " mock refusal"), async () => {
         try { return await check(run, name); }
         finally {
           try { await run.quit(); }

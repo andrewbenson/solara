@@ -965,7 +965,8 @@ static __weak NSWindow *gSwipeMomentum;
   };
   auto rounded = [=] {
     CALayer *layer = window.contentView.layer;
-    return layer.cornerRadius == kCornerRadius && layer.masksToBounds && !window.opaque && window.hasShadow &&
+    const CGFloat expected = self.overlay.chrome ? SolaraPictureInPictureChrome.videoCornerRadius : kCornerRadius;
+    return layer.cornerRadius == expected && layer.masksToBounds && !window.opaque && window.hasShadow &&
            self.overlay.layer.borderWidth == 1;
   };
   auto dragTo = [=](CGFloat x) {

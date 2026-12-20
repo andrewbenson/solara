@@ -1,12 +1,15 @@
 #!/usr/bin/env node
-import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
+import { fixtureProbe } from "../../../scripts/lib/driver-b-probe.mjs";
+import { bookmarkProbe } from "../../../scripts/lib/bookmark-probe.mjs";
+import { pageProbe } from "../../../scripts/lib/page-probe.mjs";
+import { historyProbe } from "../../../scripts/lib/history-probe.mjs";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { devtools, launchWithReactNative as launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
+import { devtools, launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const appArg = args.find((a) => !a.startsWith("--"));
@@ -47,8 +50,25 @@ const download = (id, filename, state, extra = {}) => ({
 const downloads = [download("d1", "report.pdf", "finished"), download("d2", "photo.png", "finished"), download("d3", "big.zip", "downloading")];
 let app = null;
 let nativePrompts = null;
-const dev = (action) =>
-  app.eval(`const C = globalThis.expo.modules.SolaraCEF; return C.chromeWindows().then((ws) => C.devWindow(ws.find((w) => w.hasRoot).window, ${jsLiteral(action)}))`);
+const windows = new WeakMap();
+async function connect(instance) {
+  const { windowId } = await historyProbe(instance);
+  windows.set(instance, windowId);
+}
+const drive = (action, args = {}, instance = app) => fixtureProbe(instance, { action, windowId: windows.get(instance), ...args });
+const views = instance => drive("libraryViews", {}, instance);
+const state = async instance => (await drive("workspaceSnapshot", {}, instance)).data;
+const command = async (name, ...args) => JSON.parse((await drive("commandFixture", { name, arguments: args })).json);
+const openLibrary = page => drive("workspaceCommand", { command: "openLibraryPage", argument: JSON.stringify({ page }) });
+const windowAction = async (instance, command) => command === "fakeActiveClicks" ? drive("fakeActiveClicks", {}, instance)
+  : (await drive("fixtureWindow", { command }, instance)).result;
+const dev = command => windowAction(app, command);
+const downloadIds = async () => (await state()).downloads.map(d => d.id).join(",");
+const active = async id => {
+  const w = (await state()).windows[id];
+  return w.activeTabIds[w.profileId];
+};
+const nativeOnly = async () => assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false);
 const untilSnapshot = async (instance, what, accept, ms = 3000, args = {}) => {
   const end = Date.now() + ms;
   let last;
@@ -88,12 +108,12 @@ const pageValues = (page, sanitize = true, dataPath = "") => Object.fromEntries(
   ["kind", "query", "shown", "selected", "clearOpen", "folder", "undo", "name", "url", "valid"].includes(key))
   .map(([key, value]) => [key, !sanitize ? value : key === "url" ? safePageURL(value, dataPath)
     : page.kind === "history" && ["shown", "selected"].includes(key) ? value.map((url) => safePageURL(url, dataPath)) : value]));
-const matchesRows = (native, js, match) => {
-  if (!Array.isArray(native) || !Array.isArray(js) || native.length !== js.length) return false;
+const matchesRows = (native, owner, match) => {
+  if (!Array.isArray(native) || !Array.isArray(owner) || native.length !== owner.length) return false;
   const assigned = new Map();
   const assign = (index, seen) => {
     for (let i = 0; i < native.length; i++) {
-      if (seen.has(i) || !match(native[i], js[index])) continue;
+      if (seen.has(i) || !match(native[i], owner[index])) continue;
       seen.add(i);
       if (!assigned.has(i) || assign(assigned.get(i), seen)) {
         assigned.set(i, index);
@@ -102,28 +122,28 @@ const matchesRows = (native, js, match) => {
     }
     return false;
   };
-  return js.every((_, index) => assign(index, new Set()));
+  return owner.every((_, index) => assign(index, new Set()));
 };
-const pagesMatch = (native, js, dataPath = "") => matchesRows(native, js, (row, page) =>
+const pagesMatch = (native, owner, dataPath = "") => matchesRows(native, owner, (row, page) =>
   same(pageValues(row, false), pageValues(page, true, dataPath)) && matchesRows(row.frames, page.frames, (other, frame) =>
     other.label === (frame.label.startsWith("row:") ? `row:${safePageURL(frame.label.slice(4), dataPath) ?? ""}` : frame.label.slice(0, 512)) && nearFrame(other, frame)));
 const readPages = async (instance) => {
-  let js;
+  let owner;
   await untilSnapshot(instance, "native page models and frames", async (snapshot, remaining) => {
-    js = JSON.parse(await instance.eval(`return globalThis.expo.modules.SolaraPages.devPages()`, { timeout: remaining() })).pages;
-    return pagesMatch(snapshot.pages.map((page) => ({ ...page, frames: snapshot.pageFrames })), js, instance.data);
+    owner = JSON.parse((await views(instance)).pages).pages;
+    return pagesMatch(snapshot.pages.map((page) => ({ ...page, frames: snapshot.pageFrames })), owner, instance.data);
   }, 3000, { fields: ["root.pages", "root.pageFrames"] });
-  return js;
+  return owner;
 };
 const page = async () => (await readPages(app))[0];
 const readFrame = async (instance, windowNumber, needle) => {
-  let js;
+  let owner;
   await untilSnapshot(instance, `${needle} frame`, async (snapshot, remaining) => {
-    js = JSON.parse(await instance.eval(`return globalThis.expo.modules.SolaraPages.devViewFrame(${jsLiteral(windowNumber)}, ${jsLiteral(needle)})`, { timeout: remaining() }));
+    owner = JSON.parse((await views(instance)).meeting);
     const row = snapshot.windows.find((window) => window.chromeWindowNumber === windowNumber)?.viewFrames?.[needle];
-    return row?.found === js.found && (!js.found || row.class === js.class && row.alpha === js.alpha && row.transformed === js.transformed && nearFrame(row, js));
+    return row?.found === owner.found && (!owner.found || row.class === owner.class && row.alpha === owner.alpha && row.transformed === owner.transformed && nearFrame(row, owner));
   }, 3000, { viewFrames: [needle], fields: ["windows.chromeWindowNumber", "windows.viewFrames"] });
-  return js;
+  return owner;
 };
 const canonicalURL = (url) => (typeof url === "string" ? new URL(url).href : url ?? null);
 const crossValue = async (instance, what, read, value, args = {}) => {
@@ -139,15 +159,15 @@ const crossRead = async (instance, what, read, current, args = {}) => {
   return value;
 };
 const crossPane = async (instance, tabId, key, current) => {
-  let js;
+  let owner;
   await untilSnapshot(instance, `${key} pane`, async (snapshot, remaining) => {
-    js = await current(remaining());
+    owner = await current(remaining());
     const entry = snapshot.windows.flatMap((window) => [window.paneOverlays?.tabs?.[tabId]?.[key]]).find(Boolean);
-    if (!js) return !entry || entry.hidden || !entry.card;
-    return !!entry && entry.hidden === js.hidden && entry.opacity === js.opacity &&
-      same(entry.card, js.card) && same(entry.controls, js.controls);
+    if (!owner) return !entry || entry.hidden || !entry.card;
+    return !!entry && entry.hidden === owner.hidden && entry.opacity === owner.opacity &&
+      same(entry.card, owner.card) && same(entry.controls, owner.controls);
   }, 3000, { fields: ["windows.paneOverlays"] });
-  return js;
+  return owner;
 };
 const until = async (test, ms = 3000) => {
   const end = Date.now() + ms;
@@ -170,15 +190,15 @@ const PROMPT_FIELDS = {
 };
 const PROMPT_NAMES = ["permission", ...Object.keys(PROMPT_FIELDS), "engine", "chooser", "popups"];
 const PAGE_EVENTS = { password: ["onPasswordPrompt", { state: "saved" }], autofill: ["onAutofillPrompt", { id: 7, receipt: "a0.7", closed: true }], externalApp: ["onExternalApp", null] };
-const POOL_PROMPTS = new Set(["onPasswordPrompt", "onAutofillPrompt"]);
+
 const PANE_KEYS = { permission: "permission", password: "password", autofill: "autofill", externalApp: "externalApp", engine: "engineOffer", chooser: "deviceChooser", popups: "popups" };
 const panePromptsHosted = async (instance) => {
   const hosted = await crossRead(instance, "pane prompts hosting", (snapshot) => snapshot.hostedKinds.includes("panePrompts"),
-    (timeout) => instance.eval(`return Promise.resolve(globalThis.expo.modules.SolaraHosted?.kinds?.() ?? []).then((k) => k.includes("panePrompts"))`, { timeout }));
+    async () => (await views(instance)).kinds.includes("panePrompts"));
   assert.equal(hosted, true, "pane prompts are hosted natively");
 };
 const paneEntry = (instance, tabId, key) => crossPane(instance, tabId, key, async (timeout) => {
-  const described = JSON.parse(await instance.eval(`const M = globalThis.expo.modules.SolaraMedia; const w = Object.keys(ac.store.getState().windows)[0]; return M?.describePaneOverlays ? M.describePaneOverlays(w) : "null"`, { timeout }));
+  const described = JSON.parse((await views(instance)).overlays);
   const entry = described?.tabs?.[tabId]?.[key] ?? null;
   return entry && !entry.hidden && entry.card ? entry : null;
 });
@@ -199,42 +219,34 @@ const askFromPage = async (instance, url, expression) => {
 const POPUPS = JSON.stringify([1, 2, 3].map((n) => ({ id: `pop${n}`, url: `https://example.com/pop${n}`, origin: "https://example.com" })));
 
 async function promptOutcomes(instance) {
-  const run = (action) =>
-    instance.eval(`const C = globalThis.expo.modules.SolaraCEF; return C.chromeWindows().then((ws) => C.devWindow(ws.find((w) => w.hasRoot).window, ${jsLiteral(action)}))`);
-  const ids = JSON.parse(await instance.eval(`const C = globalThis.expo.modules.SolaraCEF; const s = ac.store.getState(); const w = Object.keys(s.windows)[0];
-    const tab = s.newTab(w, { url: ${jsLiteral(`${base}/prompts`)} });
-    return C.chromeWindows().then((ws) => JSON.stringify({ tab, win: ws.find((x) => x.hasRoot).window }))`));
+  const run = action => windowAction(instance, action);
+  const ids = { tab: await pageProbe(instance).openTab(windows.get(instance), `${base}/prompts`), win: (await views(instance)).number };
   await run("fakeActiveClicks");
   await sleep(2000);
-  const tab = jsLiteral(ids.tab);
+  const tab = ids.tab;
   await panePromptsHosted(instance);
   let visit = 0;
   let externalId = 0;
   const pageEvent = async (name, payload) => {
-    const accepted = await instance.eval(`const M = globalThis.expo.modules;
-      return ${jsLiteral(POOL_PROMPTS.has(name))}
-        ? M.SolaraTabPool.devPageEvent(${tab}, ${jsLiteral(name)}, ${jsLiteral(payload)})
-        : M.SolaraMedia.devPromptFixture(${tab}, ${jsLiteral(name)}, ${jsLiteral(payload)})`);
+    const accepted = (await drive("promptFixture", { tabId: tab, name, payload: typeof payload === "string" ? JSON.parse(payload) : payload }, instance)).ok;
     assert.equal(accepted, true, `${name}: the current page accepts the fixture event`);
   };
   const plant = async (name) => {
     if (name === "engine") return pageEvent("onPageMessage", { kind: "drm", data: { keySystem: "com.widevine.alpha" } });
     if (name === "popups") {
       for (const popup of JSON.parse(POPUPS)) await pageEvent("onPopupBlocked", popup);
-      return instance.eval(`globalThis.expo.modules.SolaraSettings.setPanePopover(${tab}, "popups"); return true`);
+      return pageEvent("showPopups", {});
     }
     return false;
   };
   const unplant = (name) => name === "engine"
     ? pageEvent("onDocumentCommitted", {})
     : name === "popups" ? pageEvent("onDocumentCommitted", {}) : true;
-  const present = (name, timeout) =>
-    instance.eval(
-      name === "engine" ? `return globalThis.expo.modules.SolaraMedia.devPromptState(${tab}).then((data) => !!JSON.parse(data).engineOffer)`
-      : name === "popups" ? `return globalThis.expo.modules.SolaraMedia.devPromptState(${tab}).then((data) => ac.pageState.getState().popover[${tab}] === "popups" ? JSON.parse(data).popups.map((p) => p.id).join(",") : false)`
-      : `return globalThis.expo.modules.SolaraMedia.devPromptState(${tab}).then((data) => !!JSON.parse(data)[${jsLiteral(PANE_KEYS[name])}])`,
-      { timeout },
-    );
+  const present = async name => {
+    const prompt = await drive("promptState", { tabId: tab }, instance);
+    if (name !== "popups") return !!prompt[PANE_KEYS[name]];
+    return (await drive("promptPopover", { tabId: tab }, instance)).popups ? prompt.popups.map(p => p.id).join(",") : false;
+  };
   const show = async (name) => {
     if (name === "permission") {
       if (await present(name)) return true;
@@ -248,7 +260,7 @@ async function promptOutcomes(instance) {
   };
   const clear = async (name) => {
     if (name === "permission") {
-      await instance.eval(`ac.store.getState().navigate(${tab}, ${jsLiteral(`${base}/prompts?visit=`)} + ${jsLiteral(++visit)}, { userInitiated: true }); return true`);
+      await command("navigate", tab, `${base}/prompts?visit=${++visit}`, { userInitiated: true });
       for (let i = 0; i < 25 && (await present(name)); i++) await sleep(200);
       await sleep(800);
       return true;
@@ -312,11 +324,13 @@ async function promptOutcomes(instance) {
 }
 
 pages: try {
-  app = await launch(resolve(appArg), { data, onboarded: true, files: { "calendar-fixture.json": calendarFixture }, env: { SOLARA_CALENDAR_FIXTURE: "1" } });
-  await app.ready({ test: "return !!globalThis.expo?.modules?.SolaraPages?.devPages" });
+  app = await launch(resolve(appArg), { data, onboarded: true, probe: true, files: { "calendar-fixture.json": calendarFixture }, env: { SOLARA_CALENDAR_FIXTURE: "1" } });
+  await connect(app);
   await sleep(5000);
   if (!historyOnly) {
-    await app.eval(`const s = ac.store.getState(); const w = Object.keys(s.windows)[0]; for (const d of ${jsLiteral(downloads)}) s.upsertDownload(d); s.setDownloadsOpen(w, false); ac.pages.openInternalPage("downloads", w); return true`);
+    for (const item of downloads) await command("upsertDownload", item);
+    await command("setDownloadsOpen", windows.get(app), false);
+    await openLibrary("downloads");
     await dev("fakeActiveClicks");
 
     await rep.check("Downloads lists the window's downloads, newest first", async () => {
@@ -350,24 +364,24 @@ pages: try {
       const p = await page();
       await click(frameOf(p, "remove:d2"));
       const after = await until(async () => {
-        const ids = await app.eval(`return ac.store.getState().downloads.map((d) => d.id).join(",")`);
+        const ids = await downloadIds();
         return { ok: ids === "d3,d1", ids };
       });
       assert.equal(after.ids, "d3,d1");
       assert.equal(await crossRead(app, "removed download ids", (snapshot) => snapshot.downloads.ids.join(","),
-        (timeout) => app.eval(`return ac.store.getState().downloads.map((d) => d.id).join(",")`, { timeout })), after.ids);
+        (timeout) => downloadIds()), after.ids);
     });
 
     await rep.check("Clear All keeps only the running download", async () => {
       const p = await page();
       await click(frameOf(p, "Clear All"));
       const after = await until(async () => {
-        const ids = await app.eval(`return ac.store.getState().downloads.map((d) => d.id).join(",")`);
+        const ids = await downloadIds();
         return { ok: ids === "d3", ids };
       });
       assert.equal(after.ids, "d3");
       assert.equal(await crossRead(app, "remaining download ids", (snapshot) => snapshot.downloads.ids.join(","),
-        (timeout) => app.eval(`return ac.store.getState().downloads.map((d) => d.id).join(",")`, { timeout })), after.ids);
+        (timeout) => downloadIds()), after.ids);
     });
   } else {
     await dev("fakeActiveClicks");
@@ -375,7 +389,10 @@ pages: try {
   const now = Date.now();
   const sites = ["https://news.example.com/", "https://github.com/solara", "https://en.wikipedia.org/wiki/Sun", "https://apple.example.net/mac"];
   const history = Array.from({ length: 8 }, (_, i) => ({ url: `${sites[i % 4]}?p=${i}`, title: `Page ${i}`, visits: 1, lastVisit: now - i * 5 * 3600_000 }));
-  await app.eval(`const s = ac.store.getState(); const w = Object.keys(s.windows)[0]; return Promise.resolve(s.importHistory(s.windows[w].profileId, ${jsLiteral(history)})).then(() => { ac.pages.openInternalPage("history", w); return true; })`);
+  const seeded = await (await historyProbe(app)).seed(history.map(({ url, title, visits, lastVisit }) =>
+    ({ u: url, t: title, n: visits, l: lastVisit })));
+  assert.equal(seeded.error, undefined);
+  await openLibrary("history");
 
   await rep.check("History lists every visit, newest first", async () => {
     const shown = await until(async () => {
@@ -394,7 +411,7 @@ pages: try {
     assert.ok(ready.ok, `row frames: ${ready.now.frames.map((f) => f.label).join(" | ")}`);
     let p = ready.now;
     const first = rowFrame(p, history[1].url);
-    await app.eval(`return globalThis.expo.modules.SolaraPages.devPageHover(${jsLiteral(history[1].url)})`);
+    await drive("libraryHover", { url: history[1].url });
     const hovered = await until(async () => {
       const now = await page();
       return { ok: now.frames.some((f) => f.label === "Select" && Math.abs(f.y + f.height / 2 - (first.y + first.height / 2)) < 4), now };
@@ -404,24 +421,24 @@ pages: try {
     let one;
     let hit;
     try {
-      hit = await postClick(box);
+      hit = await click(box);
       one = await until(async () => {
         const now = await page();
         return { ok: now.selected.length === 1 && !!frameOf(now, "Cancel"), now };
       });
     } finally {
-      await app.eval("return globalThis.expo.modules.SolaraPages.devPageHover(null)");
+      await drive("libraryHover");
     }
     assert.deepEqual(one.now.selected, [history[1].url], `checkbox click hit ${hit}`);
     p = one.now;
     const third = rowFrame(p, history[3].url);
-    await dev(`postClick:${third.x + 200},${third.y + third.height / 2},${0x20000}`);
+    await drive("libraryClick", { x: third.x + 200, y: third.y + third.height / 2, modifier: "shift" });
     const range = await until(async () => {
       const now = await page();
       return { ok: now.selected.length === 3, now };
     });
     assert.deepEqual(range.now.selected, [history[1].url, history[2].url, history[3].url].sort());
-    await postClick(frameOf(range.now, "Cancel"));
+    await click(frameOf(range.now, "Cancel"));
     const none = await until(async () => {
       const now = await page();
       return { ok: now.selected.length === 0, now };
@@ -435,7 +452,7 @@ pages: try {
       return { ok: !!frameOf(now, "Clear Browsing Data…"), now };
     });
     assert.ok(ready.ok, "clear control is visible");
-    await postClick(frameOf(ready.now, "Clear Browsing Data…"));
+    await click(frameOf(ready.now, "Clear Browsing Data…"));
     const open = await until(async () => {
       const now = await page();
       return { ok: now.clearOpen && !!frameOf(now, "Clear Data"), now };
@@ -448,7 +465,7 @@ pages: try {
       last = now;
       return { ok, now };
     });
-    await postClick(still.now);
+    await click(still.now);
     const cleared = await until(async () => {
       const now = await page();
       return { ok: !now.clearOpen && same(now.shown, history.slice(1).map((row) => row.url)), now };
@@ -473,17 +490,19 @@ pages: try {
   });
   if (historyOnly) break pages;
 
-  const seeded = await app.eval(`const s = ac.store.getState(); const w = Object.keys(s.windows)[0]; const profileId = s.windows[w].profileId; const bar = s.bookmarks.roots[profileId].bar;
-    const add = (t) => ac.bookmarks.addBookmark({ profileId, url: "https://" + t + ".example.com/", title: t[0].toUpperCase() + t.slice(1), parentId: bar });
-    return ac.bookmarks.addBookmarkFolder({ profileId, title: "Work", parentId: bar }).then((work) =>
-      ["alpha", "beta", "gamma", "delta"].reduce((done, t) => done.then((ids) => add(t).then((id) => [...ids, id])), Promise.resolve([])).then((ids) =>
-        ac.bookmarks.addBookmark({ profileId, url: "https://reports.example.org/q4", title: "Q4 Report", parentId: work }).then((inner) => {
-          ac.pages.openInternalPage("bookmarks", w);
-          return JSON.stringify({ bar, work, ids, inner });
-        })));`);
-  const marks = JSON.parse(seeded);
+  const profileId = (await state()).windows[windows.get(app)].profileId;
+  const bookmarks = bookmarkProbe(app, profileId, windows.get(app));
+  const { bar } = (await bookmarks.ready()).document.roots[profileId];
+  const work = await bookmarks.mutate("addBookmarkFolder", { profileId, title: "Work", parentId: bar });
+  const ids = [];
+  for (const title of ["Alpha", "Beta", "Gamma", "Delta"]) {
+    ids.push(await bookmarks.mutate("addBookmark", { profileId, title, url: `https://${title.toLowerCase()}.example.com/`, parentId: bar }));
+  }
+  const inner = await bookmarks.mutate("addBookmark", { profileId, url: "https://reports.example.org/q4", title: "Q4 Report", parentId: work });
+  await openLibrary("bookmarks");
+  const marks = { bar, work, ids, inner };
   const barIds = () => crossRead(app, "bookmark bar order", (snapshot) => snapshot.windows.flatMap((window) => window.bookmarks).find((node) => node.id === marks.bar)?.children.join(",") ?? null,
-    (timeout) => app.eval(`const s = ac.store.getState(); return s.bookmarks.nodes[${jsLiteral(marks.bar)}].children.join(",")`, { timeout }));
+    async () => (await bookmarks.document()).nodes[marks.bar].children.join(","));
 
   await rep.check("Bookmarks lists the bar's bookmarks and folders", async () => {
     const shown = await until(async () => {
@@ -523,30 +542,34 @@ pages: try {
       const now = await page();
       return { ok: marks.ids.every((id) => frameOf(now, `bookmark:${id}`)), now };
     });
-    const at = (id) => { const f = frameOf(p.now, `bookmark:${id}`); return `${f.x + 120},${f.y + f.height / 2}`; };
-    await dev(`postClick:${at(marks.ids[0])}`);
+    const select = (id, modifier) => {
+      const frame = frameOf(p.now, `bookmark:${id}`);
+      const x = frame.x + 120, y = frame.y + frame.height / 2;
+      return modifier ? drive("libraryClick", { x, y, modifier }) : dev(`click:${x},${y}`);
+    };
+    await select(marks.ids[0]);
     const one = await until(async () => {
       const now = await page();
       return { ok: now?.selected.length === 1, now };
     });
-    assert.deepEqual(one.now?.selected, [marks.ids[0]], `tabs: ${await app.eval("return JSON.stringify(Object.values(ac.store.getState().tabs).map((t) => t.url))")}`);
+    assert.deepEqual(one.now?.selected, [marks.ids[0]], `tabs: ${JSON.stringify(Object.values((await state(app)).tabs).map((t) => t.url))}`);
     await sleep(600);
-    await dev(`postClick:${at(marks.ids[2])},${0x100000}`);
+    await select(marks.ids[2], "command");
     const two = await until(async () => {
       const now = await page();
       return { ok: now.selected.length === 2, now };
     });
     assert.deepEqual(two.now.selected, [marks.ids[0], marks.ids[2]]);
     await sleep(600);
-    await dev(`postClick:${at(marks.ids[0])}`);
+    await select(marks.ids[0]);
     await sleep(600);
-    await dev(`postClick:${at(marks.ids[3])},${0x20000}`);
+    await select(marks.ids[3], "shift");
     const range = await until(async () => {
       const now = await page();
       return { ok: now.selected.length === 4, now };
     });
     assert.deepEqual(range.now.selected, marks.ids);
-    await postClick(frameOf(range.now, "Delete"));
+    await click(frameOf(range.now, "Delete"));
     const gone = await until(async () => {
       const now = await page();
       return { ok: now.undo === 4 && now.shown.length === 1, now };
@@ -557,7 +580,7 @@ pages: try {
       const now = await page();
       return { ok: !!frameOf(now, "Undo"), now };
     });
-    await postClick(frameOf(toast.now, "Undo"));
+    await click(frameOf(toast.now, "Undo"));
     const back = await until(async () => ({ ok: (await barIds()) === [marks.work, ...marks.ids].join(","), now: await page() }));
     assert.ok(back.ok, `bar after undo: ${await barIds()}`);
   });
@@ -575,11 +598,11 @@ pages: try {
   });
   const formPage = async () => (await readPages(app)).find((p) => p.kind === "bookmarkForm") ?? null;
   const bookmarkTitle = (id) => crossRead(app, "bookmark title", (snapshot) => snapshot.windows.flatMap((window) => window.bookmarks).find((node) => node.id === id)?.title ?? null,
-    (timeout) => app.eval(`return ac.store.getState().bookmarks.nodes[${jsLiteral(id)}]?.title ?? null`, { timeout }));
+    async () => (await bookmarks.document()).nodes[id]?.title ?? null);
   const bookmarkParent = (id) => crossRead(app, "bookmark parent", (snapshot) => snapshot.windows.flatMap((window) => window.bookmarks).find((node) => node.id === id)?.parentId ?? null,
-    (timeout) => app.eval(`return ac.store.getState().bookmarks.nodes[${jsLiteral(id)}]?.parentId ?? null`, { timeout }));
+    async () => (await bookmarks.document()).nodes[id]?.parentId ?? null);
   const openPopover = async (id) => {
-    const shown = await app.eval(`const s = ac.store.getState(); return expo.modules.SolaraPages.devBookmarkForm(Object.keys(s.windows)[0], ${jsLiteral(id)}, true)`);
+    const shown = (await drive("bookmarkForm", { id, popover: true })).result;
     assert.equal(shown, "shown", "bookmark popover admission");
     return until(async () => {
       const now = await formPage();
@@ -587,7 +610,7 @@ pages: try {
     });
   };
   const dialogOpen = () => crossRead(app, "bookmark form visibility", (snapshot) => snapshot.pages.some((page) => page.kind === "bookmarkForm"),
-    (timeout) => app.eval(`return expo.modules.SolaraPages.devPages().then((json) => JSON.parse(json).pages.some((page) => page.kind === "bookmarkForm"))`, { timeout }), { fields: ["root.pages"] });
+    async () => JSON.parse((await views(app)).pages).pages.some(page => page.kind === "bookmarkForm"), { fields: ["root.pages"] });
   const closed = () => until(async () => ({ ok: !(await dialogOpen()) }));
 
   await rep.check("the ⌘D popover renames with Return and moves to the picked folder with Done", async () => {
@@ -615,11 +638,11 @@ pages: try {
     assert.equal(await bookmarkTitle(id), "Gamma Esc");
     await openPopover(id);
     await dev("type:Gamma Outside");
-    await dev("postClick:40,700");
+    await dev("click:40,450");
     assert.ok((await closed()).ok, "closed after a click outside");
     assert.equal(await bookmarkTitle(id), "Gamma Outside");
     const shown = await openPopover(id);
-    await postClick(frameOf(shown.now, "Remove"));
+    await click(frameOf(shown.now, "Remove"));
     assert.ok((await closed()).ok, "closed after Remove");
     assert.equal(await bookmarkTitle(id), null);
   });
@@ -627,7 +650,7 @@ pages: try {
   await rep.check("the editor needs a URL, saves with Return, and Esc or a click outside cancels", async () => {
     const id = marks.ids[3];
     const openEditor = async () => {
-      const shown = await app.eval(`const s = ac.store.getState(); const w = Object.keys(s.windows)[0]; return expo.modules.SolaraPages.devBookmarkForm(w, ${jsLiteral(id)}, false)`);
+      const shown = (await drive("bookmarkForm", { id, popover: false })).result;
       assert.equal(shown, "shown", "bookmark editor admission");
       return until(async () => {
         const now = await formPage();
@@ -648,9 +671,9 @@ pages: try {
     await dev("type:delta.example.net");
     await dev("keys:0:\r:36");
     assert.ok((await closed()).ok, "closed after Return");
-    assert.equal(await app.eval(`return ac.store.getState().bookmarks.nodes[${jsLiteral(id)}]?.url`), "https://delta.example.net/");
+    assert.equal((await bookmarks.document()).nodes[id]?.url, "https://delta.example.net/");
     const savedURL = await crossRead(app, "saved bookmark URL", (snapshot) => canonicalURL(snapshot.windows.flatMap((window) => window.bookmarks).find((node) => node.id === id)?.url),
-      async (timeout) => canonicalURL(await app.eval(`return ac.store.getState().bookmarks.nodes[${jsLiteral(id)}]?.url`, { timeout })));
+      async () => canonicalURL((await bookmarks.document()).nodes[id]?.url));
     assert.equal(savedURL, "https://delta.example.net/");
     shown = await openEditor();
     await dev("type:Delta Esc");
@@ -659,57 +682,59 @@ pages: try {
     assert.notEqual(await bookmarkTitle(id), "Delta Esc");
     shown = await openEditor();
     await dev("type:Delta Outside");
-    await dev("postClick:40,700");
+    await dev("click:40,450");
     assert.ok((await closed()).ok, "closed after a click outside");
     assert.notEqual(await bookmarkTitle(id), "Delta Outside");
   });
   await rep.check("Create a Profile: Return creates it, a preset shares data, Esc and a click outside create nothing", async () => {
-    const count = () => crossRead(app, "profile count", (snapshot) => snapshot.profiles.length, (timeout) => app.eval(`return ac.store.getState().profileOrder.length`, { timeout }));
+    const count = () => crossRead(app, "profile count", snapshot => snapshot.profiles.length, async () => (await state()).profileOrder.length);
     const open = async (preset) => {
-      const pending = app.eval(`const s = ac.store.getState(); globalThis.__created = undefined; ac.actions.createProfile(Object.keys(s.windows)[0], ${jsLiteral(preset ?? {})}).then((id) => { globalThis.__created = id; }); return true`);
-      await pending;
+      await drive("profileForm", { open: true, ...preset });
       return until(async () => {
         const responder = await dev("type:");
         return { ok: /NSTextView|NSTextField|FieldEditor|TextField/.test(responder) };
       });
     };
-    const created = () => until(async () => ({ ok: (await app.eval(`return globalThis.__created !== undefined`)) }));
+    const press = (key, keyCode) => drive("keyPress", { press: { key, keyCode, asKey: true, send: true, wait: 200 } });
+    const created = () => until(async () => ({ ok: "id" in await drive("profileForm") }));
     const before = await count();
     assert.ok((await open()).ok, "sheet shown");
     await sleep(300);
     await dev("type:Travel");
-    await dev("keys:0:\r:36");
+    await press("\r", 36);
     assert.ok((await created()).ok, "resolved after Return");
     let travel;
     const travelName = await crossRead(app, "created profile name", (snapshot) => snapshot.profiles.find((profile) => profile.id === JSON.parse(travel)?.id)?.name ?? null,
       async (timeout) => {
-        travel = await app.eval(`const s = ac.store.getState(); return JSON.stringify(s.profiles[globalThis.__created] ?? null)`, { timeout });
+        travel = JSON.stringify((await state()).profiles[(await drive("profileForm")).id] ?? null);
         return JSON.parse(travel)?.name ?? null;
       });
     assert.equal(travelName, "Travel");
     assert.equal(await count(), before + 1);
     await open();
     await sleep(300);
-    await dev("keys:0:\u001b:53");
+    await press("\u001b", 53);
     assert.ok((await created()).ok, "resolved after Esc");
-    assert.equal(await app.eval(`return globalThis.__created`), null);
+    assert.equal((await drive("profileForm")).id, null);
     await open();
     await sleep(300);
-    await dev("postClick:40,700");
+    await dev("click:40,450");
     assert.ok((await created()).ok, "resolved after a click outside");
-    assert.equal(await app.eval(`return globalThis.__created`), null);
+    assert.equal((await drive("profileForm")).id, null);
     assert.equal(await count(), before + 1, "nothing made by Esc or the outside click");
-    const head = await app.eval(`const s = ac.store.getState(); return s.windows[Object.keys(s.windows)[0]].profileId`);
+    const head = (await state()).windows[windows.get(app)].profileId;
     await open({ name: "Shared", shareWith: head });
     await sleep(300);
-    await dev("keys:0:\r:36");
+    await press("\r", 36);
     assert.ok((await created()).ok, "resolved after Return");
     let shared;
     await crossRead(app, "shared profile", (snapshot) => {
       const profile = snapshot.profiles.find((profile) => profile.name === shared.name);
       return { name: profile?.name ?? null, data: profile?.dataId ?? null, head: snapshot.profiles.find((profile) => profile.id === head)?.dataId ?? null };
     }, async (timeout) => {
-      shared = JSON.parse(await app.eval(`const s = ac.store.getState(); const p = s.profiles[globalThis.__created]; return JSON.stringify({ name: p?.name, data: p?.dataId ?? p?.id, head: s.profiles[${jsLiteral(head)}]?.dataId ?? ${jsLiteral(head)} })`, { timeout }));
+      const { profiles } = await state();
+      const p = profiles[(await drive("profileForm")).id];
+      shared = { name: p?.name, data: p?.dataId ?? p?.id, head: profiles[head]?.dataId ?? head };
       return { name: shared.name ?? null, data: shared.data ?? null, head: shared.head ?? null };
     });
     assert.equal(shared.name, "Shared");
@@ -721,33 +746,36 @@ pages: try {
       const hover = snapshot.windows.find((window) => window.id === windowId)?.hoverCard;
       return hover?.kind === "calendar" ? hover.events : null;
     }, async (timeout) => {
-      card = JSON.parse(await app.eval(`return globalThis.expo.modules.SolaraHosted?.sidebarHoverCard?.(${jsLiteral(windowId)}) ?? "null"`, { timeout }));
+      card = JSON.parse((await views(app)).hover);
       return card?.kind === "calendar" ? card.events : null;
     });
     if (card?.kind === "calendar") return Object.entries(card.events ?? {}).map(([label, [x, y, width, height]]) => ({ label, x, y, width, height }));
     return null;
   };
   const alertButtons = async () => {
-    const win = await app.eval(`return globalThis.expo.modules.SolaraCEF.chromeWindows().then((ws) => ws.find((w) => w.hasRoot).window)`);
+    const win = (await views(app)).number;
     const f = await readFrame(app, win, "MeetingAlertFrameView");
     if (!f.found || f.height <= 100) return null;
-    return { join: { x: f.x + 150 - 50, y: f.y + f.height - 27 - 10, width: 100, height: 20 }, ignore: { x: f.x + 283 - 6, y: f.y + 19 - 6, width: 12, height: 12 } };
+    const pageFrames = (await views(app)).meetingControls;
+    const join = pageFrames.find(frame => frame.label === "Join");
+    const ignore = pageFrames.find(frame => frame.label === "Ignore");
+    return join && ignore ? { join, ignore } : null;
   };
 
   await rep.check("the calendar preview lists today's events and a click shows the calendar tab", async () => {
-    const ids = JSON.parse(await app.eval(`const s = ac.store.getState(); const w = Object.keys(s.windows)[0];
-      const before = s.windows[w].activeTabIds[s.windows[w].profileId];
-      const tab = s.newTab(w, { url: "https://calendar.google.com/calendar/u/0/r", pinned: true, background: true });
-      return JSON.stringify({ w, tab, before })`));
+    const w = windows.get(app);
+    const before = await active(w);
+    const tab = await command("newTab", w, { url: "https://calendar.google.com/calendar/u/0/r", pinned: true, background: true });
+    const ids = { w, tab, before };
     await untilSnapshot(app, "native calendar event count", (snapshot) => snapshot.calendar.count >= 2, 5000,
       { fields: ["root.calendar"] });
     const target = await until(async () => {
-      const frame = await app.eval(`return ac.sidebarRows.measureRow(${jsLiteral(ids.w)}, ${jsLiteral(ids.tab)})`);
+      const frame = (await drive("sidebarFrame", { tabId: ids.tab })).frame;
       return { ok: !!frame, frame };
     });
     assert.ok(target.ok, "the native calendar tab row has a frame");
     const point = { x: target.frame.x + Math.min(60, target.frame.width / 2), y: target.frame.y + target.frame.height / 2 };
-    assert.equal(await app.eval(`return ac.shell.devSetPointer(${jsLiteral(ids.w)}, ${jsLiteral(point)})`), true);
+    assert.equal((await drive("sidebarPointer", point)).ok, true);
     const shown = await until(async () => {
       const now = await calendarRows(ids.w);
       return { ok: !!now && now.some((f) => f.label.startsWith("event:standup")), now };
@@ -756,11 +784,11 @@ pages: try {
     await sleep(800);
     const row = shown.now.find((f) => f.label.startsWith("event:review"));
     const hit = await click(row);
-    const active = await until(async () => ({ ok: (await app.eval(`const s = ac.store.getState(); const w = s.windows[${jsLiteral(ids.w)}]; return w.activeTabIds[w.profileId]`)) === ids.tab }));
-    assert.ok(active.ok, `the calendar tab is shown (clicked ${JSON.stringify(row)} on ${hit})`);
+    const selected = await until(async () => ({ ok: await active(ids.w) === ids.tab }));
+    assert.ok(selected.ok, `the calendar tab is shown (clicked ${JSON.stringify(row)} on ${hit})`);
     assert.equal(await crossRead(app, "calendar tab selection", (snapshot) => snapshot.windows.find((window) => window.id === ids.w)?.selectedTabId,
-      (timeout) => app.eval(`const s = ac.store.getState(); const w = s.windows[${jsLiteral(ids.w)}]; return w.activeTabIds[w.profileId]`, { timeout })), ids.tab);
-    await app.eval(`return ac.shell.devSetPointer(${jsLiteral(ids.w)}, null)`);
+      () => active(ids.w)), ids.tab);
+    await drive("sidebarPointer");
   });
 
   await rep.check("the meeting alert's Join opens the meeting and Ignore dismisses it", async () => {
@@ -771,22 +799,23 @@ pages: try {
       const now = await alertButtons();
       return { ok: !!now?.join, now };
     });
-    assert.ok(shown.ok, `alert with Join (focused: ${await app.eval("return ac.store.getState().ui.focusedWindowId")})`);
-    const tabsBefore = await app.eval(`return Object.keys(ac.store.getState().tabs).length`);
+    assert.ok(shown.ok, `alert with Join (focused: ${(await state(app)).ui.focusedWindowId})`);
+    const tabsBefore = Object.keys((await state(app)).tabs).length;
     await sleep(800);
     const beforeJoin = await crossRead(app, "meeting tabs before Join", (snapshot) => snapshot.tabs.map((tab) => tab.id).sort(),
-      async (timeout) => (await app.eval(`return Object.keys(ac.store.getState().tabs)`, { timeout })).sort(), { fields: ["tabs.url"] });
-    await postClick(shown.now.join);
-    const opened = await until(async () => ({ ok: (await app.eval(`return Object.values(ac.store.getState().tabs).some((t) => (t.url || "").includes("zoom.us"))`)) }), 4000);
-    assert.ok(opened.ok, `a zoom tab (tabs ${tabsBefore} → ${await app.eval("return Object.keys(ac.store.getState().tabs).length")})`);
-    await untilSnapshot(app, "fresh meeting tab URL", async (snapshot, remaining) => freshMeetingTab(snapshot, beforeJoin, await app.eval(`return Object.values(ac.store.getState().tabs).map(({ id, url }) => ({ id, url }))`, { timeout: remaining() })), 3000, { fields: ["tabs.url"] });
+      async (timeout) => (Object.keys((await state(app)).tabs)).sort(), { fields: ["tabs.url"] });
+    await click(shown.now.join);
+    const opened = await until(async () => ({ ok: (Object.values((await state(app)).tabs).some((t) => (t.url || "").includes("zoom.us"))) }), 4000);
+    assert.ok(opened.ok, `a zoom tab (tabs ${tabsBefore} → ${Object.keys((await state(app)).tabs).length})`);
+    await untilSnapshot(app, "fresh meeting tab URL", async (snapshot, remaining) => freshMeetingTab(snapshot, beforeJoin, Object.values((await state(app)).tabs).map(({ id, url }) => ({ id, url }))), 3000, { fields: ["tabs.url"] });
     assert.ok((await show()).ok, "fixture event returns for Ignore");
     shown = await until(async () => {
       const now = await alertButtons();
       return { ok: !!now?.ignore, now };
     });
     await sleep(800);
-    await postClick(shown.now.ignore);
+    const { x, y, width, height } = shown.now.ignore;
+    await drive("meetingPress", { x: x + width / 2, y: y + height / 2 });
     await untilSnapshot(app, "meeting alert dismissed", (snapshot) => snapshot.calendar.alertPresented === false,
       3000, { fields: ["root.calendar"] });
     assert.equal(await alertButtons(), null, "the native frame went away");
@@ -812,13 +841,10 @@ pages: try {
   });
 
   await rep.check("a click on the native frame's Allow within 0.5 s of the prompt is ignored, and 0.8 s later it answers", async () => {
-    const ids = JSON.parse(await app.eval(`const C = globalThis.expo.modules.SolaraCEF; const s = ac.store.getState(); const w = Object.keys(s.windows)[0];
-      const tab = s.newTab(w, { url: ${jsLiteral(`${base}/guard`)} });
-      return C.chromeWindows().then((ws) => JSON.stringify({ tab, win: ws.find((x) => x.hasRoot).window }))`));
+    const ids = { tab: await pageProbe(app).openTab(windows.get(app), `${base}/guard`) };
     await sleep(2000);
     await panePromptsHosted(app);
-    const tab = jsLiteral(ids.tab);
-    const asked = (timeout) => app.eval(`return globalThis.expo.modules.SolaraMedia.devPromptState(${tab}).then((data) => !!JSON.parse(data).permission)`, { timeout });
+    const asked = async () => !!(await drive("promptState", { tabId: ids.tab })).permission;
     const shownPermission = (snapshot) => snapshot.windows.map((window) => window.paneOverlays?.tabs?.[ids.tab]?.permission)
       .find((entry) => entry && !entry.hidden && entry.card) ?? null;
     const choices = (entry) => Object.entries(entry?.controls ?? {}).filter(([label]) => label === "Allow" || label === "Don't Allow")
@@ -849,65 +875,42 @@ pages: try {
     return snapshot.haptics;
   });
   await rep.check("Bookmark This Page and Bookmark All Tabs use native commands", async () => {
-    const windowId = await app.eval(`const s = ac.store.getState(); const w = Object.keys(s.windows)[0];
-      s.newTab(w, { url: ${jsLiteral(base)} + "/bookmark-command" }); return w;`);
-    const result = await app.eval(`const menu = (command) => expo.modules.SolaraApp.devWorkspaceMenuCommand(${jsLiteral(windowId)}, command, null);
-      const before = ac.commandHandlers.stats();
-      ac.commandHandlers.setEnabled(false);
-      return menu("bookmarkPage").then(() => before).finally(() => ac.commandHandlers.setEnabled(before.enabled));`);
+    await pageProbe(app).openTab(windows.get(app), base + "/bookmark-command");
+    await nativeOnly();
+    await drive("menuCommand", { command: "bookmarkPage" });
     assert.ok((await until(async () => ({ ok: !!(await formPage())?.frames.find((frame) => frame.label === "Done") }))).ok);
     await dev("keys:0:\u001b:53");
-    assert.ok((await closed()).ok);
-    const after = await app.eval(`const before = ac.commandHandlers.stats();
-      ac.commandHandlers.setEnabled(false);
-      return expo.modules.SolaraApp.devWorkspaceMenuCommand(${jsLiteral(windowId)}, "bookmarkAllTabs", null)
-        .then(() => ac.commandHandlers.stats()).finally(() => ac.commandHandlers.setEnabled(before.enabled));`);
+    assert.ok((await closed()).ok, "closed after Bookmark This Page Escape");
+    await drive("menuCommand", { command: "bookmarkAllTabs" });
     assert.ok((await until(async () => ({ ok: !!(await formPage())?.frames.find((frame) => frame.label === "Save") }))).ok);
-    assert.equal(after.calls, result.calls);
-    assert.equal(after.blocked, result.blocked);
-    await postClick(frameOf(await formPage(), "Cancel"));
-    assert.ok((await closed()).ok);
+    await nativeOnly();
+    await click(frameOf(await formPage(), "Cancel"));
+    assert.ok((await closed()).ok, "closed after Bookmark All Tabs Cancel");
   });
-  await rep.check("Library menu commands open and reuse tabs with JS command handlers disabled", async () => {
-    const result = await app.eval(`const store = expo.modules.SolaraStoreAdapter;
-      const snapshot = () => JSON.parse(store.snapshot()).data;
-      const windowId = Object.keys(snapshot().windows)[0];
-      const menu = (command) => expo.modules.SolaraApp.devWorkspaceMenuCommand(windowId, command, null);
-      const state = () => {
-        const s = snapshot();
+  await rep.check("Native Library menu commands open and reuse tabs", async () => {
+    const menu = async command => {
+      await drive("menuCommand", { command });
+      const s = await state();
+      const windowId = windows.get(app);
         const w = s.windows[windowId];
         const active = w.activeTabIds[w.profileId];
         const tabs = w.tabIds.map((id) => s.tabs[id]).map((t) => [t.id, t.navigation?.url ?? t.url]);
         return { active, url: tabs.find(([id]) => id === active)?.[1], tabs };
       };
-      const before = ac.commandHandlers.stats();
-      let history;
-      let bookmarks;
-      ac.commandHandlers.setEnabled(false);
-      return menu("showHistory").then(() => {
-        history = state();
-        return menu("manageBookmarks");
-      }).then(() => {
-        bookmarks = state();
-        return menu("showHistory");
-      }).then(() => ({ history, bookmarks, again: state(), before, after: ac.commandHandlers.stats() }))
-        .finally(() => ac.commandHandlers.setEnabled(before.enabled));`);
+    await nativeOnly();
+    const result = { history: await menu("showHistory"), bookmarks: await menu("manageBookmarks"), again: await menu("showHistory") };
     assert.equal(new URL(result.history.url).hostname, "history");
     assert.equal(new URL(result.bookmarks.url).hostname, "bookmarks");
     assert.equal(result.again.active, result.history.active);
     assert.deepEqual(result.again.tabs, result.bookmarks.tabs);
-    assert.equal(result.after.calls, result.before.calls);
-    assert.equal(result.after.blocked, result.before.blocked);
+    await nativeOnly();
   });
   await rep.check("native Library panes keep independent tabs and replace a History query in place", async () => {
-    const fixture = await app.eval(`const s = ac.store.getState();
-      const w = Object.values(s.windows)[0];
-      const history = w.activeTabIds[w.profileId];
-      s.navigate(history, "chrome://history?q=one%2Btwo");
-      const split = s.openSplitPane(w.id, { url: "about:bookmarks", anchorTabId: history });
-      return { windowId: w.id, history, split };`);
-    assert.equal(fixture.split.ok, true);
-    const { windowId, history, split } = fixture;
+    const windowId = windows.get(app);
+    const history = await active(windowId);
+    await command("navigate", history, "chrome://history?q=one%2Btwo");
+    const split = await command("openSplitPane", windowId, { url: "about:bookmarks", anchorTabId: history });
+    assert.equal(split.ok, true);
     const shown = () => readPages(app);
     const first = await until(async () => {
       const rows = await shown();
@@ -915,40 +918,37 @@ pages: try {
         && rows.some((row) => row.tabId === split.tabId && row.kind === "bookmarks"), rows };
     }, 5000);
     assert.ok(first.ok, "both native pages are mounted in the split");
-    await app.eval(`ac.store.getState().navigate(${jsLiteral(history)}, "solara://history?q=second%20query"); return true;`);
+    await command("navigate", history, "solara://history?q=second%20query");
     const updated = await until(async () => {
       const rows = await shown();
       return { ok: rows.some((row) => row.tabId === history && row.query === "second query"), rows };
     });
     assert.ok(updated.ok);
-    await app.eval(`const s = ac.store.getState();
-      s.closeTab(${jsLiteral(split.tabId)}); s.activate(${jsLiteral(history)});
-      return s.windows[${jsLiteral(windowId)}] != null;`);
+    await pageProbe(app).closeTab(windowId, split.tabId);
+    await pageProbe(app).activate(windowId, history);
     const closed = await until(async () => ({ ok: !(await shown()).some((row) => row.tabId === split.tabId) }));
     assert.ok(closed.ok, "the closed pane no longer has a Library view");
   });
   await rep.check("native navigation sends Settings and New Tab aliases to their own surfaces", async () => {
-    const source = await app.eval(`const s = ac.store.getState();
-      const w = Object.values(s.windows)[0];
-      const id = w.activeTabIds[w.profileId];
-      s.navigate(id, "chrome://settings/searchEngines");
-      return { windowId: w.id, id, url: s.tabs[id].url, count: w.tabIds.length };`);
+    const windowId = windows.get(app);
+    const id = await active(windowId);
+    const initial = await state();
+    const source = { url: initial.tabs[id].url, count: initial.windows[windowId].tabIds.length };
+    await command("navigate", id, "chrome://settings/searchEngines");
     try {
       const settings = await until(async () => {
-        const state = await app.eval(`return expo.modules.SolaraSettings.devSettings("search", null).then(JSON.parse);`);
+        const state = JSON.parse((await drive("librarySettings")).json);
         return { ok: state.pane === "search", state };
       }, 5000);
       assert.ok(settings.ok, JSON.stringify(settings.state));
     } finally {
-      await app.eval(`return expo.modules.SolaraSettings.devSettings("close", null);`);
+      await drive("librarySettings", { close: true });
     }
-    const routed = await app.eval(`const { windowId, id } = ${jsLiteral(source)};
-      const before = ac.store.getState();
-      const sourceUrl = before.tabs[id].url;
-      const sourceCount = before.windows[windowId].tabIds.length;
-      before.navigate(id, "about:newtab");
-      const after = ac.store.getState(), w = after.windows[windowId];
-      return { sourceUrl, sourceCount, count: w.tabIds.length, active: after.tabs[w.activeTabIds[w.profileId]].url };`);
+    const before = await state();
+    await command("navigate", id, "about:newtab");
+    const after = await state(), w = after.windows[windowId];
+    const routed = { sourceUrl: before.tabs[id].url, sourceCount: before.windows[windowId].tabIds.length,
+      count: w.tabIds.length, active: after.tabs[w.activeTabIds[w.profileId]].url };
     assert.equal(routed.sourceUrl, source.url);
     assert.equal(routed.sourceCount, source.count);
     assert.equal(routed.count, source.count + 1);
@@ -969,17 +969,13 @@ if (historyOnly) {
 const shellData = join(scratch, "shell-data");
 let shell = null;
 try {
-  shell = await launch(resolve(appArg), { data: shellData, onboarded: true, files: { "calendar-fixture.json": calendarFixture }, env: { SOLARA_NATIVE_SHELL: "1", SOLARA_CALENDAR_FIXTURE: "1" } });
-  await shell.ready({ test: "return !!globalThis.expo?.modules?.SolaraPages?.devViewFrame" });
+  shell = await launch(resolve(appArg), { data: shellData, onboarded: true, probe: true, files: { "calendar-fixture.json": calendarFixture }, env: { SOLARA_NATIVE_SHELL: "1", SOLARA_CALENDAR_FIXTURE: "1" } });
+  await connect(shell);
   await sleep(4000);
   await rep.check("the native meeting alert uses the window corner, Join opens the meeting and Ignore dismisses it", async () => {
-    const win = await shell.eval(`return globalThis.expo.modules.SolaraCEF.chromeWindows().then((ws) => ws.find((w) => w.hasRoot).window)`);
-    const run = (action) => shell.eval(`return globalThis.expo.modules.SolaraCEF.devWindow(${jsLiteral(win)}, ${jsLiteral(action)})`);
-    const press = async (x, y) => {
-      await run(`mouse:down:${x},${y}`);
-      await sleep(60);
-      await run(`mouse:up:${x},${y}`);
-    };
+    const win = (await views(shell)).number;
+    const run = action => windowAction(shell, action);
+    const press = (x, y) => drive("meetingPress", { x, y }, shell);
     await run("fakeActiveClicks");
     const show = () => until(async () => ({ ok: await shell.probe("live.meetingFixture", { eventId: "standup" }, { timeout: 1000 }) }), 3000);
     await untilSnapshot(shell, "shell native calendar event count", (snapshot) => snapshot.calendar.count > 0, 5000,
@@ -994,7 +990,7 @@ try {
     assert.ok(shown.ok, `a native frame: ${JSON.stringify(shown.f)}`);
     const windowWidth = await crossRead(shell, "meeting window width", (snapshot) => snapshot.windows.find((window) => window.chromeWindowNumber === win)?.frame.width,
       async (timeout) => {
-        const width = await shell.eval(`return globalThis.expo.modules.SolaraCEF.devWindow(${jsLiteral(win)}, "winfo").then((s) => JSON.parse(s).frame)`, { timeout });
+        const width = JSON.parse(await run("winfo")).frame;
         const value = Number(String(width).replace(/[{}]/g, "").split(",")[2]);
         assert.ok(Number.isFinite(value), "the meeting window width is finite");
         return value;
@@ -1006,11 +1002,11 @@ try {
     assert.ok(!pages.some((p) => p.kind === "meetingAlert"), "no RN-hosted card as well");
     await sleep(800);
     const beforeJoin = await crossRead(shell, "shell meeting tabs before Join", (snapshot) => snapshot.tabs.map((tab) => tab.id).sort(),
-      async (timeout) => (await shell.eval(`return Object.keys(ac.store.getState().tabs)`, { timeout })).sort(), { fields: ["tabs.url"] });
+      async (timeout) => (Object.keys((await state(shell)).tabs)).sort(), { fields: ["tabs.url"] });
     await press(shown.f.x + 150, shown.f.y + shown.f.height - 27);
-    const opened = await until(async () => ({ ok: (await shell.eval(`return Object.values(ac.store.getState().tabs).some((t) => (t.url || "").includes("zoom.us"))`)) }), 4000);
+    const opened = await until(async () => ({ ok: (Object.values((await state(shell)).tabs).some((t) => (t.url || "").includes("zoom.us"))) }), 4000);
     assert.ok(opened.ok, "Join opened the meeting");
-    await untilSnapshot(shell, "fresh shell meeting tab URL", async (snapshot, remaining) => freshMeetingTab(snapshot, beforeJoin, await shell.eval(`return Object.values(ac.store.getState().tabs).map(({ id, url }) => ({ id, url }))`, { timeout: remaining() })), 3000, { fields: ["tabs.url"] });
+    await untilSnapshot(shell, "fresh shell meeting tab URL", async (snapshot, remaining) => freshMeetingTab(snapshot, beforeJoin, Object.values((await state(shell)).tabs).map(({ id, url }) => ({ id, url }))), 3000, { fields: ["tabs.url"] });
     assert.ok((await show()).ok, "fixture event returns for Ignore");
     const again = await until(async () => {
       const f = await frameNow();

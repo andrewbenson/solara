@@ -1,10 +1,14 @@
+import { fixtureProbe } from "../../../scripts/lib/driver-b-probe.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { bookmarkProbe } from "../../../scripts/lib/bookmark-probe.mjs";
+import { historyProbe } from "../../../scripts/lib/history-probe.mjs";
+import { pageProbe } from "../../../scripts/lib/page-probe.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const HELP = `Checks native panel, sidebar and New Tab command bars on isolated local fixtures.
 Restores a saved 84-point sidebar with icons-only off and checks Cmd-L and a real field click.
@@ -16,7 +20,7 @@ AC_UITEST_WAIT defaults to 0 (fail if busy). One hidden instance, a 100-second r
 and a separate 10-second teardown deadline. Enter, Escape and arrows use the window's field editor;
 local navigation/search only, remote suggestions disabled. Calculator and bang rows are
 observed without executing their clipboard/network actions. State and rows are read from the native model;
-the JS driver cache is diagnostic only. Selection keys wait for native selection before the next key;
+Selection keys wait for native selection before the next key;
 this does not verify SwiftUI row rendering or accessibility. Logs stay on failure.`;
 const args = process.argv.slice(2);
 if (args.includes("--help") || args.includes("-h")) {
@@ -73,10 +77,22 @@ const stop = async (code) => {
 for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) {
   process.once(signal, () => void stop(code));
 }
-const run = (body, timeout = 4000) => {
+const drive = (action, args = {}) => {
   assert.ok(!stopping, "test is stopping");
-  return instance.eval(body, { timeout });
+  return fixtureProbe(instance, { windowId: "w1", action, ...args });
 };
+const workspace = async () => (await drive("workspaceSnapshot")).data;
+const run = async (body) => body(await workspace());
+const pressKey = (press) => drive("keyPress", { press });
+const bar = (operation = "state", args = {}) => drive("bar", { operation, ...args });
+const traceFocus = async () => (await drive("findTiming")).trace;
+const restore = async (url) => {
+  const pages = pageProbe(instance);
+  for (const id of (await workspace()).windows.w1.tabIds) if (id !== "a" && id !== "b") await pages.closeTab("w1", id);
+  if (url) await pages.navigate("a", url);
+  await pages.activate("w1", "a");
+};
+
 const until = async (name, read, accept = Boolean, ms = 4000) => {
   const end = Date.now() + ms;
   let last;
@@ -118,10 +134,8 @@ const snapshotMatches = (omnibox, state) => !!omnibox
 let current = null;
 const readPair = (end) => {
   if (end - Date.now() < 1000) return null;
-  return run(`
-    const cached = ac.omnibox.get(${JSON.stringify("w1:")} + ${JSON.stringify(current.variant)})?.state();
-    return globalThis.__omniboxNative.driverState().then((json) => ({ cached, native: JSON.parse(json) }));
-  `, 1000);
+  return bar().then((native) => ({ native }));
+
 };
 const observe = async (name, accept = () => true) => {
   const valid = ({ native } = {}) => {
@@ -154,47 +168,48 @@ const observe = async (name, accept = () => true) => {
   assert.ok(Array.isArray(state.items), "native model exposes the ordered suggestion list");
   rep.log(`${name} probe snapshot`, snapshot.windows.find((window) => window.id === "w1").omnibox);
   rep.log(name, state);
-  const differences = ["windowId", "tabId", "profileId", "variant", "opensTab", "typed", "value", "completion", "selection", "scope", "selected", "items"]
-    .filter((key) => !isDeepStrictEqual(pair.cached?.[key], state[key]));
-  if (differences.length) rep.log(`${name} JS cache diagnostic`, { differences, cached: pair.cached });
+
   return state;
 };
 const key = async (name) => {
   const characters = { Enter: "\r", Escape: "\u001b", PageUp: "\uf72c", ArrowDown: "\uf701", ArrowUp: "\uf700" };
   const keyCodes = { Enter: 36, Escape: 53, PageUp: 116, ArrowDown: 125, ArrowUp: 126 };
   assert.ok(Object.hasOwn(characters, name), `unsupported local key ${name}`);
-  const sent = await run(`return ac.shell.devKeyEquivalent("w1", ${JSON.stringify({ key: characters[name], keyCode: keyCodes[name], modifiers: [], send: true, asKey: true, wait: 30 })});`);
+  const sent = await pressKey({ key: characters[name], keyCode: keyCodes[name], modifiers: [], send: true, asKey: true, wait: 30 });
   assert.equal(sent.handledBy, "sent", `${name} delivered to w1's first responder`);
 };
 const type = async (text, accept = (state) => state.typed === text) => {
-  await run(`const h = globalThis.__omniboxNative; let prefix = "";
-    return Array.from(${JSON.stringify(text)}).reduce((chain, ch) => chain.then(() => { prefix += ch; return h.type(prefix); }), h.clear()).then(() => true);`);
+  await bar("clear");
+  let prefix = "";
+  for (const ch of text) {
+    prefix += ch;
+    await bar("type", { text: prefix });
+  }
+
   return observe(`query ${JSON.stringify(text)}`, accept);
 };
-const activate = (id) => run(`const s = ac.store.getState(); s.closePanel("w1"); s.activate(${JSON.stringify(id)}); return true;`);
-const readDriver = `
-  const handle = ac.omnibox.nativePanel("w1");
-  if (!handle) return null;
-  globalThis.__omniboxNative = handle;
-  return handle.driverState().then(JSON.parse);
-`;
+const activate = async (id) => {
+  await drive("closeCommandPanel");
+  await pageProbe(instance).activate("w1", id);
+};
+
 const bindNativeBar = async (surface) => {
-  await until("native bar mounted", () => run(readDriver), (state) =>
+  await until("native bar mounted", () => bar(), (state) =>
     state?.open && state.variant === surface.variant && state.opensTab === surface.newTab);
 };
-const waitAddressAnchor = (name, tabId, variant) => until(name, () => run(readDriver), (state) =>
+const waitAddressAnchor = (name, tabId, variant) => until(name, () => bar(), (state) =>
   state?.ready && state.tabId === tabId && (!variant || state.variant === variant));
 const open = async (surface) => {
   current = surface;
   await activate("a");
-  await run(`ac.store.getState().updateSettings({ addressBar: ${JSON.stringify(surface.addressBar)}, commandBarPlacement: "field", newTabOpens: "commandBar" }); return true;`);
+  await drive("barSettings", { values: { addressBar: surface.addressBar, commandBarPlacement: "field", newTabOpens: "commandBar" } });
   await nativeWindow("base tab selected", (window) => window?.selectedTabId === "a");
   if (surface.addressBar === "sidebar") {
     await nativeWindow("sidebar address field mounted", (window) => window?.sidebarAddressBar?.inWindow === true);
   }
   await waitAddressAnchor("native address anchor ready", "a", surface.addressBar === "sidebar" ? "sidebar" : "panel");
   const press = surface.newTab ? { key: "t", keyCode: 17, modifiers: ["command"] } : { key: "l", keyCode: 37, modifiers: ["command"] };
-  const result = await run(`return ac.shell.devKeyEquivalent("w1", ${JSON.stringify(press)});`);
+  const result = await pressKey(press);
   assert.ok(!result?.error, JSON.stringify(result));
   await bindNativeBar(surface);
   return observe(`${surface.name} opened`, (state) => surface.newTab
@@ -225,14 +240,15 @@ try {
     void stop(1);
   }, 100000);
   launching = launch(appPath, { data: join(scratch, "data"), session: fixture, onboarded: true, probe: true,
-    startTimeout: 25000, ready: { timeout: 20000, test: "return !!ac.store && !!ac.omnibox && !!globalThis.acPerf" },
+    startTimeout: 25000,
     env: { SOLARA_NATIVE_SHELL: "1", SOLARA_NATIVE_OMNIBOX: "1", SOLARA_NATIVE_NEWTAB: "1" },
     files: { "bench-offline": "1" } });
   instance = await launching;
+  await pageProbe(instance).waitForWindows("w1");
   assert.ok(!stopping, "launch interrupted");
   await check("restored 84-point full sidebar: Cmd-L and search click focus the Command Bar", async () => {
     current = { name: "restored sidebar", variant: "sidebar", addressBar: "sidebar", newTab: false };
-    const saved = await run(`const s = ac.store.getState(); return { window: s.windows.w1, settings: s.settings };`);
+    const saved = await run(async (state) => { const s = state; return { window: s.windows.w1, settings: s.settings }; });
     assert.equal(saved.window.sidebarWidth, 84, "the saved window retains its narrow full sidebar");
     assert.equal(saved.window.sidebarIconsOnly, false, "the saved window is not an icon rail");
     assert.equal(saved.settings.sidebarWidth, 190, "the per-window width differs from the settings default");
@@ -248,7 +264,7 @@ try {
         await nativeWindow(`${input} begins with the panel closed`, (window) => window?.selectedTabId === "a" && window.panelOpen === false);
         let result;
         if (input === "Cmd-L") {
-          result = await run(`return ac.shell.devKeyEquivalent("w1", { key: "l", keyCode: 37, modifiers: ["command"], focus: "page" });`);
+          result = await pressKey({ key: "l", keyCode: 37, modifiers: ["command"], focus: "page" });
         } else {
           const snapshot = await nativeWindow("search field click geometry", (window) => window?.sidebarAddressBar?.inWindow === true
             && window.sidebarAddressBar.field?.[2] > 0 && window.sidebarAddressBar.field?.[3] > 0);
@@ -257,39 +273,44 @@ try {
           const bar = window.sidebarAddressBar.frame;
           const field = window.sidebarAddressBar.field;
           const point = { x: column[0] + bar[0] + field[0] + field[2] / 2, y: column[1] + bar[1] + field[1] + field[3] / 2 };
-          result = await run(`return ac.shell.devClick("w1", ${JSON.stringify(point)});`);
+          result = await drive("windowClick", point);
         }
         assert.ok(!result?.error, JSON.stringify(result));
-        await until(`${input} opens the Command Bar`, () => run(`return ac.store.getState().windowUi.w1?.panel.open === true;`));
+        await until(`${input} opens the Command Bar`, () => run(async (state) => { return state.windowUi.w1?.panel.open === true; }));
         await bindNativeBar(current);
         const focused = await observe(`restored sidebar ${input} focused`, (state) => state.typed === state.value
           && state.value === `${base}/start` && isDeepStrictEqual(state.selection, { start: 0, end: state.value.length }));
         assert.equal(focused.focused, true);
         assert.equal(focused.variant, "sidebar");
         assert.equal(focused.value, `${base}/start`);
-        const unchanged = await run(`const w = ac.store.getState().windows.w1; return { width: w.sidebarWidth, iconsOnly: w.sidebarIconsOnly };`);
+        const unchanged = await run(async (state) => { const w = state.windows.w1; return { width: w.sidebarWidth, iconsOnly: w.sidebarIconsOnly }; });
         assert.deepEqual(unchanged, { width: 84, iconsOnly: false }, "focus works without a resize repairing stored state");
       });
       outcomes.push({ input, passed });
-      await run(`ac.store.getState().closePanel("w1"); return true;`);
+      await drive("closeCommandPanel");
     }
-    await run(`ac.store.getState().setWindowSidebar("w1", { sidebarWidth: 190, sidebarIconsOnly: false }); return true;`);
+    await drive("sidebarWidth", { width: 190 });
     assert.ok(outcomes.every(({ passed }) => passed), JSON.stringify(outcomes));
     return outcomes;
   });
   await check("fixture native catalogs are ready", async () => {
-    await until("fixture bookmark root", () => run(`return !!ac.store.getState().bookmarks.roots.default?.bar;`));
-    await run(`const s = ac.store.getState(); s.importHistory("default", [{ url: ${JSON.stringify(historyUrl)}, title: "Omni History Fixture", visits: 30, lastVisit: Date.now() }]);
-      return ac.bookmarks.addBookmark({ profileId: "default", url: ${JSON.stringify(bookmarkUrl)}, title: "Omni Bookmark Fixture", parentId: s.bookmarks.roots.default.bar }).then(() => true);`);
-    const counts = await until("native fixture catalogs", () => run(`const n = globalThis.expo.modules.SolaraSettings;
-      return Promise.all([n.devHistorySnapshot(""), n.devBookmarksSnapshot("")]);`),
+    const writer = bookmarkProbe(instance);
+    const { document } = await writer.ready();
+    const history = await historyProbe(instance);
+    assert.equal((await history.seed([{ u: historyUrl, t: "Omni History Fixture", n: 30, l: Date.now() }])).error, undefined);
+    await writer.mutate("addBookmark", { profileId: "default", url: bookmarkUrl, title: "Omni Bookmark Fixture", parentId: document.roots.default.bar });
+    const counts = await until("native fixture catalogs", async () => {
+      const { history, bookmarks } = await drive("omniboxCatalogs");
+      return [history, bookmarks];
+    },
+
     ([history, bookmarks]) => history.ready && history.count >= 1 && bookmarks.ready && bookmarks.count >= 1, 7000);
     await nativeWindow("fixture tabs loaded", (window, state) => window?.tabIds.includes("b") && state.tabs.some((tab) => tab.id === "b" && tab.title === "Omni Open Fixture"));
-    await run(`ac.store.getState().activate("b"); return true;`);
+    await activate("b");
     await nativeWindow("switch target selected for loading", (window) => window?.selectedTabId === "b");
-    await until("switch target load finished", () => run(`const s = ac.store.getState(); return s.tabs.b?.url === ${JSON.stringify(`${base}/open`)} && s.tabs.b?.title === "Omni Open Fixture" && s.live.b?.isLoading === false;`),
+    await until("switch target load finished", () => run(async (state) => { const s = state; return s.tabs.b?.url === `${base}/open` && s.tabs.b?.title === "Omni Open Fixture" && s.live.b?.isLoading === false; }),
       (loaded) => loaded && (requests.get("/open") ?? 0) > 0);
-    await run(`ac.store.getState().activate("a"); return true;`);
+    await activate("a");
     await nativeWindow("fixture start tab selected", (window) => window?.selectedTabId === "a");
     openLoads = requests.get("/open") ?? 0;
     assert.ok(openLoads > 0, "switch target reached the fixture server");
@@ -302,16 +323,16 @@ try {
     await check(`${surface.name}: Cmd-L pressed in the page focuses the Command Bar with the URL selected`, async () => {
       current = surface;
       await activate("a");
-      await run(`ac.store.getState().updateSettings({ addressBar: ${JSON.stringify(surface.addressBar)}, commandBarPlacement: "field", newTabOpens: "commandBar" }); return true;`);
+      await drive("barSettings", { values: { addressBar: surface.addressBar, commandBarPlacement: "field", newTabOpens: "commandBar" } });
       await nativeWindow(`${surface.name} begins with the panel closed`, (window) => window?.selectedTabId === "a" && window.panelOpen === false);
       if (surface.addressBar === "sidebar") {
         await nativeWindow("sidebar address field mounted", (window) => window?.sidebarAddressBar?.inWindow === true);
       }
       await waitAddressAnchor("native address anchor ready", "a", surface.variant);
-      const result = await run(`return ac.shell.devKeyEquivalent("w1", { key: "l", keyCode: 37, modifiers: ["command"], focus: "page", send: true, asKey: true });`);
+      const result = await pressKey({ key: "l", keyCode: 37, modifiers: ["command"], focus: "page", send: true, asKey: true });
       assert.ok(!result?.error, JSON.stringify(result));
       assert.equal(result.firstResponder, "RenderWidgetHostViewCocoa", "Cmd-L is pressed while the page has focus");
-      await until(`${surface.name} opens the Command Bar`, () => run(`return ac.store.getState().windowUi.w1?.panel.open === true;`));
+      await until(`${surface.name} opens the Command Bar`, () => run(async (state) => { return state.windowUi.w1?.panel.open === true; }));
       await bindNativeBar(surface);
       const focused = await observe(`${surface.name} opened`, (state) => state.typed === state.value && state.value === `${base}/start`
         && isDeepStrictEqual(state.selection, { start: 0, end: state.value.length }));
@@ -325,27 +346,27 @@ try {
     const surface = { name: "Cmd-F then Cmd-L", variant: "panel", addressBar: "toolbar", newTab: false };
     current = surface;
     await activate("a");
-    await run(`ac.store.getState().updateSettings({ addressBar: "toolbar", commandBarPlacement: "field", newTabOpens: "commandBar" }); return true;`);
+    await drive("barSettings", { values: { addressBar: "toolbar", commandBarPlacement: "field", newTabOpens: "commandBar" } });
     await nativeWindow("Cmd-F then Cmd-L begins with the panel closed", (window) => window?.selectedTabId === "a" && window.panelOpen === false);
     await waitAddressAnchor("Cmd-F then Cmd-L: native address anchor ready", "a");
-    const focused = await run(`return ac.shell.devKeyEquivalent("w1", { key: "\\u0000", keyCode: 0, modifiers: [], focus: "page", dry: true, wait: 50 });`);
+    const focused = await pressKey({ key: "\u0000", keyCode: 0, modifiers: [], focus: "page", dry: true, wait: 50 });
     assert.equal(focused.firstResponder, "RenderWidgetHostViewCocoa", "the page has focus before the shortcuts");
-    const before = (await run(`return expo.modules.SolaraApp.devFocusHandoffTrace();`)).length;
+    const before = (await traceFocus()).length;
     const letters = { n: 45, e: 14, d: 2, l: 37 };
     const presses = [{ key: "f", keyCode: 3, modifiers: ["command"], after: 0 }, { key: "l", keyCode: 37, modifiers: ["command"], after: 0 },
       ...[..."needle"].map((ch) => ({ key: ch, keyCode: letters[ch], modifiers: [], after: 0 }))];
-    await run(`return expo.modules.SolaraApp.devPostKeys("w1", ${JSON.stringify(presses)});`);
-    await until("Cmd-F then Cmd-L opens the Command Bar", () => run(`return ac.store.getState().windowUi.w1?.panel.open === true;`));
+    await drive("postKeys", { presses });
+    await until("Cmd-F then Cmd-L opens the Command Bar", () => run(async (state) => { return state.windowUi.w1?.panel.open === true; }));
     await bindNativeBar(surface);
     await sleep(600);
-    const state = await run(`return globalThis.__omniboxNative.driverState().then((json) => JSON.parse(json));`);
-    const trace = (await run(`return expo.modules.SolaraApp.devFocusHandoffTrace();`)).slice(before).filter((line) => /hold|adopt|release|begin|claim|replay|drop/.test(line));
+    const state = await bar();
+    const trace = (await traceFocus()).slice(before).filter((line) => /hold|adopt|release|begin|claim|replay|drop/.test(line));
     rep.log("Cmd-F then Cmd-L focus trace", { typed: state.typed, trace });
     assert.ok(!trace.some((line) => /drop/.test(line)), `no letter typed after Cmd-L is dropped: ${JSON.stringify({ typed: state.typed, trace })}`);
     assert.equal(state.typed, "needle", `the Command Bar gets every letter: ${JSON.stringify({ typed: state.typed, trace })}`);
     await activate("a");
     await nativeWindow("Cmd-F then Cmd-L closes again", (window) => window?.panelOpen === false);
-    await run(`ac.store.getState().setFind("a", { open: false, count: null, active: 0 }); return true;`);
+    await drive("closeFind", { tabId: "a" });
   });
   for (const surface of [
     { name: "panel Cmd-L", variant: "panel", addressBar: "toolbar", newTab: false },
@@ -388,7 +409,7 @@ try {
       const scope = await type("fixture ", (state) => state.scope?.engineId === "fixture");
       assert.equal(scope.scope.kind, "engine");
       assert.equal(scope.typed, "");
-      await run(`return globalThis.__omniboxNative.type("scoped words").then(() => true);`);
+      await bar("type", { text: "scoped words" });
       const scoped = await observe("scoped search", (state) => state.typed === "scoped words");
       assert.equal(scoped.items[0].url, `${base}/scoped?q=scoped%20words`);
       assert.equal(scoped.completion, "");
@@ -455,21 +476,21 @@ try {
         const tab = snapshot.tabs.find((tab) => tab.id === window?.selectedTabId);
         return tab?.url === historyUrl && (surface.newTab ? window.tabIds.length === 3 && tab.id !== "a" : window.tabIds.length === 2 && tab.id === "a");
       });
-      await run(`const s = ac.store.getState(); for (const id of s.windows.w1.tabIds) if (id !== "a" && id !== "b") s.closeTab(id);
-        s.navigate("a", ${JSON.stringify(`${base}/start`)}); s.activate("a"); return true;`);
+      await restore(`${base}/start`);
+
       await nativeWindow("fixture restored", (window, snapshot) => window?.tabIds.length === 2 && snapshot.tabs.some((tab) => tab.id === "a" && tab.url === `${base}/start`));
     });
     await check(`${surface.name}: Escape and outside blur discard edits and restore`, async () => {
       await open(surface);
       await type("discarded omnifixture words");
       await key("Escape");
-      await until("Escape dismissed", () => run(`return !ac.store.getState().windowUi.w1.panel.open;`));
+      await until("Escape dismissed", () => run(async (state) => { return !state.windowUi.w1.panel.open; }));
       const reopened = await open(surface);
       assert.equal(reopened.typed, surface.newTab ? "" : `${base}/start`);
       await type("blurred omnifixture words");
-      const click = await run(`return ac.shell.devClick("w1", { x: 1100, y: 840 });`);
+      const click = await drive("testClick", { x: 920, y: 625 });
       assert.ok(!click?.error, JSON.stringify(click));
-      await until("outside blur dismissed", () => run(`return !ac.store.getState().windowUi.w1.panel.open;`));
+      await until("outside blur dismissed", () => run(async (state) => { return !state.windowUi.w1.panel.open; }));
       await nativeWindow("dismissal preserves page", (window, snapshot) => window?.selectedTabId === "a" && window.tabIds.length === 2
         && snapshot.tabs.some((tab) => tab.id === "a" && tab.url === `${base}/start`));
       const restored = await open(surface);
@@ -481,25 +502,26 @@ try {
     current = surface;
     const results = [];
     const long = `${base}/start?${"segment=".repeat(40)}end`;
-    const c = await run(`return ac.store.getState().newTab("w1", { url: ${JSON.stringify(long)}, openerId: "a", background: true });`);
+    const { json } = await drive("commandFixture", { name: "newTab", arguments: ["w1", { url: long, openerId: "a", background: true }] });
+    const c = JSON.parse(json);
     assert.equal(typeof c, "string", "the long-URL tab opens");
     try {
     for (const [tab, url] of [[c, long], ["a", `${base}/start`], [c, long]]) {
       await activate(tab);
-      await run(`ac.store.getState().updateSettings({ addressBar: "toolbar", commandBarPlacement: "field", newTabOpens: "commandBar" }); return true;`);
+      await drive("barSettings", { values: { addressBar: "toolbar", commandBarPlacement: "field", newTabOpens: "commandBar" } });
       await nativeWindow(`${tab} begins with the panel closed`, (window) => window?.selectedTabId === tab && window.panelOpen === false);
       await waitAddressAnchor(`${tab}: native address anchor ready`, tab);
-      const pressed = await run(`return ac.shell.devKeyEquivalent("w1", { key: "l", keyCode: 37, modifiers: ["command"], focus: "page", send: true, asKey: true });`);
+      const pressed = await pressKey({ key: "l", keyCode: 37, modifiers: ["command"], focus: "page", send: true, asKey: true });
       assert.ok(!pressed?.error, JSON.stringify(pressed));
-      await until(`${tab}: Cmd-L opens the Command Bar`, () => run(`return ac.store.getState().windowUi.w1?.panel.open === true;`));
+      await until(`${tab}: Cmd-L opens the Command Bar`, () => run(async (state) => { return state.windowUi.w1?.panel.open === true; }));
       await bindNativeBar(surface);
       const opened = await until(`${tab}: the field shows its URL, all selected`, async () => {
-        const state = await run(`return globalThis.__omniboxNative.driverState().then((json) => JSON.parse(json));`);
+        const state = await bar();
         return state?.tabId === tab && state.focused && state.fieldValue === url
           && isDeepStrictEqual(state.fieldSelection, { start: 0, end: url.length }) ? state : false;
       });
       await sleep(300);
-      const after = await run(`return globalThis.__omniboxNative.driverState().then((json) => JSON.parse(json));`);
+      const after = await bar();
       results.push({ tab, length: url.length, fieldValueLength: (after.fieldValue ?? "").length, fieldSelection: after.fieldSelection, openedSelection: opened.fieldSelection });
       assert.equal(after.fieldValue, url, `${tab}: the field editor still holds this tab's URL after the forced display`);
       assert.ok(after.fieldSelection && after.fieldSelection.end <= url.length, `${tab}: selection inside the text ${JSON.stringify(results)}`);
@@ -507,7 +529,7 @@ try {
       await nativeWindow(`${tab} closes again`, (window) => window?.panelOpen === false);
     }
     } finally {
-      await run(`ac.store.getState().closeTab(${JSON.stringify(c)}); return true;`);
+      await pageProbe(instance).closeTab("w1", c);
     }
     await activate("a");
     await nativeWindow("fixture start tab selected again", (window) => window?.selectedTabId === "a");
@@ -520,24 +542,24 @@ try {
     await check(`${surface.name} then typing at once: every letter lands in the Command Bar`, async () => {
       current = surface;
       await activate("a");
-      await run(`ac.store.getState().updateSettings({ addressBar: "toolbar", commandBarPlacement: "field", newTabOpens: "commandBar" }); return true;`);
+      await drive("barSettings", { values: { addressBar: "toolbar", commandBarPlacement: "field", newTabOpens: "commandBar" } });
       await nativeWindow(`${surface.name} begins with the panel closed`, (window) => window?.selectedTabId === "a" && window.panelOpen === false);
       await waitAddressAnchor(`${surface.name}: native address anchor ready`, "a");
-      const focused = await run(`return ac.shell.devKeyEquivalent("w1", { key: "\\u0000", keyCode: 0, modifiers: [], focus: "page", dry: true, wait: 50 });`);
+      const focused = await pressKey({ key: "\u0000", keyCode: 0, modifiers: [], focus: "page", dry: true, wait: 50 });
       assert.equal(focused.firstResponder, "RenderWidgetHostViewCocoa", "the page has focus before the shortcut");
       const letters = { n: 45, e: 14, d: 2, l: 37 };
       const presses = [{ ...surface.press, after: 0 }, ...[..."needle"].map((ch) => ({ key: ch, keyCode: letters[ch], modifiers: [], after: 0 }))];
-      await run(`return expo.modules.SolaraApp.devPostKeys("w1", ${JSON.stringify(presses)});`);
-      await until(`${surface.name} opens the Command Bar`, () => run(`return ac.store.getState().windowUi.w1?.panel.open === true;`));
+      await drive("postKeys", { presses });
+      await until(`${surface.name} opens the Command Bar`, () => run(async (state) => { return state.windowUi.w1?.panel.open === true; }));
       await bindNativeBar(surface);
       const state = await until(`${surface.name}: the bar holds every letter`, async () => {
-        const s = await run(`return globalThis.__omniboxNative.driverState().then((json) => JSON.parse(json));`);
+        const s = await bar();
         return s?.focused && s.typed === "needle" && s.fieldValue?.startsWith("needle") ? s : false;
       }, Boolean, 3000).catch(async (error) => {
-        const s = await run(`return globalThis.__omniboxNative.driverState().then((json) => JSON.parse(json));`).catch(() => null);
+        const s = await bar().catch(() => null);
         throw new Error(`${error.message}: typed ${JSON.stringify(s?.typed)}, field ${JSON.stringify(s?.fieldValue)}`);
       });
-      const trace = (await run(`return expo.modules.SolaraApp.devFocusHandoffTrace();`)).filter((line) => /hold|adopt|release|late begin|replay|drop/.test(line)).slice(-6);
+      const trace = (await traceFocus()).filter((line) => /hold|adopt|release|late begin|replay|drop/.test(line)).slice(-6);
       rep.log(`${surface.name} focus trace`, trace);
       assert.ok(trace.some((line) => /adopt 6 after \d+ ms|replay 6 into/.test(line)), `the six letters were held for the bar, by the hold or by the gate: ${JSON.stringify(trace)}`);
       assert.ok(!trace.some((line) => /drop/.test(line)), `no held letter was dropped: ${JSON.stringify(trace)}`);
@@ -545,7 +567,7 @@ try {
       await activate("a");
       await nativeWindow(`${surface.name} closes again`, (window) => window?.panelOpen === false);
       if (surface.newTab) {
-        await run(`const s = ac.store.getState(); for (const id of s.windows.w1.tabIds) if (id !== "a" && id !== "b") s.closeTab(id); s.activate("a"); return true;`);
+        await restore();
         await nativeWindow("fixture tabs restored", (window) => window?.tabIds.length === 2);
       }
     });

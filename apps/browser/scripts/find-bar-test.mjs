@@ -1,22 +1,19 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { pageProbe } from "../../../scripts/lib/page-probe.mjs";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, copyFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { dirname, extname, join, resolve, sep } from "node:path";
-import { evalWithArgs } from "../../../scripts/lib/evalArgs.mjs";
-import { frontApp, launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { join, resolve } from "node:path";
+import { frontApp, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const [appArg, outArg] = args.filter((arg) => !arg.startsWith("--"));
-const baseline = args.includes("--baseline");
+
 const onlyLeg = args.find((arg) => arg.startsWith("--leg="))?.slice("--leg=".length);
-const bundleArg = args.find((arg) => arg.startsWith("--bundle="))?.slice("--bundle=".length);
-const frozenBundle = bundleArg ? readFileSync(resolve(bundleArg)) : null;
-const assetRoot = bundleArg ? resolve(dirname(bundleArg), "assets") : null;
-if (!appArg || !outArg || (onlyLeg !== undefined && !["pooled", "legacy"].includes(onlyLeg))
-  || args.some((arg) => arg.startsWith("--") && arg !== "--baseline" && !arg.startsWith("--bundle=") && !arg.startsWith("--leg="))) {
-  console.error("usage: node find-bar-test.mjs <Debug Solara.app> <new output directory> [--baseline] [--bundle=<frozen index.bundle>] [--leg=pooled|legacy]");
+
+if (!appArg || !outArg || (onlyLeg !== undefined && !["pooled"].includes(onlyLeg))
+  || args.some((arg) => arg.startsWith("--") && !arg.startsWith("--leg="))) {
+  console.error("usage: node find-bar-test.mjs <Debug Solara.app> <new output directory> [--leg=pooled]");
   process.exit(2);
 }
 const out = resolve(outArg);
@@ -24,30 +21,8 @@ assert.equal(existsSync(out), false, `output directory already exists: ${out}`);
 mkdirSync(out, { recursive: true });
 const rep = reporter(join(out, "find-bar-test.log"), { name: "find-bar-test" });
 const server = createServer((req, res) => {
-  const path = decodeURIComponent(new URL(req.url, "http://127.0.0.1").pathname);
-  if (frozenBundle && path === "/status") {
-    res.writeHead(200, { "content-type": "text/plain" });
-    return res.end("packager-status:running");
-  }
-  if (frozenBundle && path === "/index.bundle") {
-    res.writeHead(200, { "content-type": "application/javascript" });
-    return res.end(frozenBundle);
-  }
-  if (path.startsWith("/assets/")) {
-    if (assetRoot) {
-      const file = resolve(assetRoot, path.slice(1));
-      if (file.startsWith(assetRoot + sep)) {
-        try {
-          if (statSync(file).isFile()) {
-            res.writeHead(200, { "content-type": extname(file) === ".png" ? "image/png" : "application/octet-stream" });
-            return res.end(readFileSync(file));
-          }
-        } catch {}
-      }
-    }
-    res.writeHead(404);
-    return res.end();
-  }
+
+
   res.writeHead(200, { "content-type": "text/html" });
   res.end("<!doctype html><title>FIND FIXTURE</title><body style='margin:32px;background:white;color:black;font:16px sans-serif'><p>needle needle needle</p><input aria-label='Editable fixture'></body>");
 });
@@ -59,23 +34,24 @@ const fixture = session({
   tabs: [{ id: "a", url: url("a") }, { id: "b", url: url("b") }],
   settings: { appearance: "light", searchSuggestions: false, warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false, shortcutPrecedence: { findInPage: "solara", findNext: "solara", findPrevious: "solara" } },
 });
-const helpers = `
-const S = () => ac.store.getState();
-const getBar = (id) => globalThis.expo.modules.SolaraFindBar.devFindBar(S().tabs[id].windowId, id).then((value) => value ? JSON.parse(value) : null);
-const rendering = (id) => getBar(id).then((state) => state ? [{ native: true, state, rnFields: 0 }] : []);
-const measure = (id) => getBar(id).then((state) => state?.surface ?? null);
-`;
-const evidence = { baseline, app: resolve(appArg), viewport: [1280, 800], findCrop: [340, 40], littleViewport: [900, 640], input: "AppKit devKeyEquivalent send:true and devClick; no simulated native find events", foregroundBefore: frontApp(), bundle: frozenBundle ? { path: resolve(bundleArg), sha256: createHash("sha256").update(frozenBundle).digest("hex"), bytes: frozenBundle.length, assets: existsSync(assetRoot) ? assetRoot : null } : null, legs: [] };
-let instance = null;
-const run = (body, timeout = 5000) => instance.eval(helpers + body, { timeout }).catch((error) => {
-  error.message += `\nDriver action: ${body.slice(0, 220)}`;
-  throw error;
+const drive = (action, args = {}) => instance.probe("driver.b", { action, windowId: "w1", ...args });
+const workspace = () => instance.probe("settings.workspace", { action: "state" });
+const getBar = async (tabId) => (await drive("findBar", { windowId: (await workspace()).tabs[tabId].windowId, tabId })).bar;
+const rendering = (id) => getBar(id).then((state) => state ? [{ state }] : []);
+const inspect = async (windowId) => drive("keyPress", { windowId, press: { key: "\u0000", keyCode: 0, modifiers: [], dry: true, wait: 10 } });
+const fixturePage = async (tabId, method, args = []) => drive("fixturePage", {
+  windowId: (await workspace()).tabs[tabId].windowId, tabId, method, arguments: args,
 });
+const titled = (id) => (s) => s.tabs[id]?.title === "FIND FIXTURE";
+
+const evidence = { app: resolve(appArg), viewport: [1280, 800], findCrop: [340, 40], littleViewport: [900, 640], input: "AppKit devKeyEquivalent send:true and devClick; no simulated native find events", foregroundBefore: frontApp(), legs: [] };
+let instance = null;
+
 const until = async (label, body, timeout = 10000) => {
   const end = Date.now() + timeout;
   let last;
   while (Date.now() < end) {
-    last = await run(body);
+    last = await body(await workspace());
     if (last) return last;
     await sleep(100);
   }
@@ -83,28 +59,29 @@ const until = async (label, body, timeout = 10000) => {
 };
 const press = async (windowId, key, keyCode, modifiers = [], extra = {}) => {
   if (modifiers.includes("shift") && /^[a-z]$/.test(key)) key = key.toUpperCase();
-  const result = await run(`return ac.shell.devKeyEquivalent(${JSON.stringify(windowId)}, ${JSON.stringify({ key, keyCode, modifiers, asKey: true, send: true, wait: 150, ...extra })});`);
+  const result = await drive("keyPress", { windowId, press: { key, keyCode, modifiers, asKey: true, send: true, wait: 150, ...extra } });
   assert.equal(result.error, undefined, JSON.stringify(result));
   return result;
 };
-const state = (tabId) => run(`return S().find[${JSON.stringify(tabId)}] ?? null;`);
+const state = async (tabId) => (await workspace()).find[tabId] ?? null;
 const findStep = async (windowId, tabId, key, code, modifiers, step) => {
   const before = await state(tabId);
   assert.equal(before.count, 3);
   await press(windowId, key, code, modifiers);
   const expected = ((before.active - 1 + step + 3) % 3) + 1;
-  return until("match step", `const f = S().find[${JSON.stringify(tabId)}]; return f?.active === ${expected} && f.count === 3 ? f : null;`);
+  return until("match step", ({ find }) => find[tabId]?.active === expected && find[tabId].count === 3 && find[tabId]);
 };
 const capture = async (leg, label, windowId, tabId, height = 40) => {
   await sleep(250);
   const path = join(out, `${leg}-${label}.png`);
-  const frame = await run(`return measure(${JSON.stringify(tabId)});`);
+  const frame = (await getBar(tabId))?.surface;
   assert.ok(frame && Math.abs(frame[2] - 340) <= 0.5 && frame[3] >= height - 0.5 && frame[3] <= height + 1.5, JSON.stringify(frame));
-  assert.equal(await run(`return ac.shell.devSnapshotWindow(${JSON.stringify(windowId)}, ${JSON.stringify(path)});`, 15000), true);
+  const { artifact } = await instance.probe("view.capture", { windowId }, { timeout: 15000 });
+  copyFileSync(join(instance.data, artifact), path);
   const png = readFileSync(path);
   assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
   const size = [png.readUInt32BE(16), png.readUInt32BE(20)];
-  const width = await run(`return S().windows[${JSON.stringify(windowId)}].frame[2];`);
+  const width = (await workspace()).windows[windowId].frame[2];
   const scale = size[0] / width;
   assert.ok(scale === 1 || scale === 2, JSON.stringify({ size, scale }));
   const crop = [Math.round(frame[0] * scale), Math.round(frame[1] * scale), 340 * scale, height * scale];
@@ -123,19 +100,22 @@ const query = async (windowId, tabId, text, count) => {
   await press(windowId, "a", 0, ["command"]);
   if (text) await type(windowId, text);
   else await press(windowId, "\u007f", 51);
-  return until("query result", `const f = S().find[${JSON.stringify(tabId)}]; return f?.query === ${JSON.stringify(text)} && f.count === ${JSON.stringify(count)} ? f : null;`);
+  return until("query result", ({ find }) => find[tabId]?.query === text && find[tabId].count === count && find[tabId]);
 };
 const clickInFind = async (windowId, tabId, x, y) => {
-  const frame = await run(`return measure(${JSON.stringify(tabId)});`);
+  const frame = (await getBar(tabId))?.surface;
   assert.ok(frame, "find frame");
-  const clicked = await run(`return ac.shell.devClick(${JSON.stringify(windowId)}, { x: ${frame[0] + x}, y: ${frame[1] + y}, asKey: true, queued: true, wait: 100 });`);
+  const clicked = await drive("testClick", { windowId, x: frame[0] + x, y: frame[1] + y });
   assert.equal(clicked.error, undefined, JSON.stringify(clicked));
   return clicked;
 };
-const pageEval = (tabId, expression) => run(`return ac.webviews.get(${JSON.stringify(tabId)}).evaluate(${JSON.stringify(`post("result", JSON.stringify(${expression}))`)});`);
+const pageEval = async (tabId, expression) => {
+  const { value } = await fixturePage(tabId, "evaluate", [`post("result", JSON.stringify(${expression}))`]);
+  return typeof value === "string" ? JSON.parse(value) : value;
+};
 const clickEditable = async () => {
   const bounds = await pageEval("a", '(() => { const r = document.querySelector("input").getBoundingClientRect(); return [r.x + 3, r.y + r.height / 2]; })()');
-  const clicked = await run(`return ac.shell.devClick("w1", { in: "page", x: ${bounds[0]}, y: ${bounds[1]}, asKey: true, queued: true, wait: 100 });`);
+  const clicked = await drive("testClick", { page: true, x: bounds[0], y: bounds[1] });
   assert.equal(clicked.error, undefined, JSON.stringify(clicked));
   assert.equal(await pageEval("a", 'document.activeElement.tagName'), "INPUT");
   return clicked;
@@ -154,12 +134,15 @@ const exerciseReplacement = async (leg) => {
   await rep.check(`${leg}/replace-noneditable-note`, async () => {
     await pageEval("a", '(document.activeElement.blur(), true)');
     await press("w1", "f", 3, ["command", "option"]);
-    await until("replace mounted", 'return S().find.a?.replace ? getBar("a") : null;');
+    await until("replace mounted", ({ find }) => find.a?.replace && getBar("a"));
     await query("w1", "a", "needle", 3);
     await clickInFind("w1", "a", 70, 60);
     await type("w1", "x");
     await clickInFind("w1", "a", 270, 60);
-    const shown = await until("noneditable replacement note", 'return rendering("a").then(([r]) => { return r?.state?.note === "Not in a text field" ? { r, text: [] } : null; });');
+    const shown = await until("noneditable replacement note", async () => {
+      const [r] = await rendering("a");
+      return r?.state.note === "Not in a text field" && { r, text: [] };
+    });
     return { shown, capture: await capture(leg, "main-replace-noneditable", "w1", "a", 79) };
   });
   await press("w1", "\u001b", 53);
@@ -173,11 +156,11 @@ const exerciseReplacement = async (leg) => {
     await pageEval("a", '(() => { document.querySelector("p").textContent = "Editable fixture"; const input = document.querySelector("input"); input.value = "needle needle"; input.focus(); input.setSelectionRange(0,0); return input.value; })()');
     await sample("input-focused");
     await press("w1", "f", 3, ["command", "option"]);
-    await until("replace mounted", 'return S().find.a?.replace ? getBar("a") : null;');
+    await until("replace mounted", ({ find }) => find.a?.replace && getBar("a"));
     await sample("find-replace-focused");
     await press("w1", "a", 0, ["command"]);
     await type("w1", "needle");
-    await until("replace query", 'return S().find.a?.query === "needle" ? S().find.a : null;');
+    await until("replace query", ({ find }) => find.a?.query === "needle");
     await sample("query-typed");
     await clickInFind("w1", "a", 70, 60);
     await sample("replacement-field-focused");
@@ -211,23 +194,24 @@ const exerciseReplacement = async (leg) => {
 };
 const exercise = async (leg, label, windowId, tabId) => {
   await rep.check(`${leg}/${label}/command-f-and-native-only`, async () => {
-    await run(`const web = ac.webviews.get(${JSON.stringify(tabId)}); if (!web) throw new Error("missing fixture page"); return web.focus();`);
+    await fixturePage(tabId, "focus");
     const result = await press(windowId, "f", 3, ["command"]);
-    await until("find opened", `return S().find[${JSON.stringify(tabId)}]?.open ? true : null;`);
-    const rows = await until("find mounted", `return rendering(${JSON.stringify(tabId)}).then((r) => r.length ? r : null);`);
+    await until("find opened", ({ find }) => find[tabId]?.open);
+    const rows = await until("find mounted", async () => (await getBar(tabId)) && rendering(tabId));
     assert.equal(rows.length, 1, JSON.stringify(rows));
-    if (!baseline) {
-      assert.equal(rows[0].native, true, JSON.stringify(rows));
-      assert.equal(rows[0].rnFields, 0, JSON.stringify(rows));
-    }
-    const focused = await until("find field focus", `return ac.shell.devKeyEquivalent(${JSON.stringify(windowId)}, { key: "\\u0000", keyCode: 0, modifiers: [], dry: true, wait: 10 }).then((r) => /TextView|TextField/.test(r.firstResponder) ? r : null);`);
+    assert.equal((await instance.probe("storeUnavailable.state")).reactNativeStarted, false);
+
+    const focused = await until("find field focus", () => inspect(windowId).then((r) => /TextView|TextField/.test(r.firstResponder) && r));
     return { result, focused, rows };
   });
   await rep.check(`${leg}/${label}/typing-and-match-count`, async () => {
     await query(windowId, tabId, "needle", 3);
-    const found = await until("three matches", `const f = S().find[${JSON.stringify(tabId)}]; return f?.query === "needle" && f.count === 3 && f.active >= 1 ? f : null;`);
-    const rows = await run(`return rendering(${JSON.stringify(tabId)});`);
-    if (!baseline || rows[0]?.native) {
+    const found = await until("three matches", ({ find }) => {
+      const f = find[tabId];
+      return f?.query === "needle" && f.count === 3 && f.active >= 1 && f;
+    });
+    const rows = await rendering(tabId);
+    {
       assert.equal(rows[0]?.state.count, 3);
       assert.equal(rows[0]?.state.active, found.active);
     }
@@ -244,15 +228,15 @@ const exercise = async (leg, label, windowId, tabId) => {
     await rep.check(`${leg}/repeated-command-f-selects-query`, async () => {
       await press(windowId, "f", 3, ["command"]);
       await type(windowId, "x");
-      const selected = await until("repeated find selected query", `const f = S().find[${JSON.stringify(tabId)}]; return f?.query === "x" ? f : null;`);
+      const selected = await until("repeated find selected query", ({ find }) => find[tabId]?.query === "x" && find[tabId]);
       await query(windowId, tabId, "needle", 3);
       return selected;
     });
     for (const appearance of ["light", "dark"]) {
-      await run(`S().updateSettings({ appearance: ${JSON.stringify(appearance)} }); return true;`);
+      await pageProbe(instance).setting("appearance", appearance);
       await rep.check(`${leg}/${appearance}/count`, async () => {
         await query(windowId, tabId, "needle", 3);
-        await until("appearance", `return rendering(${JSON.stringify(tabId)}).then(([r]) => !r?.native || r.state?.dark === ${appearance === "dark"} ? true : null);`);
+        await until("appearance", async () => (await getBar(tabId))?.dark === (appearance === "dark"));
         return capture(leg, `main-${appearance}-count`, windowId, tabId);
       });
       await rep.check(`${leg}/${appearance}/no-results`, async () => {
@@ -260,74 +244,82 @@ const exercise = async (leg, label, windowId, tabId) => {
         return capture(leg, `main-${appearance}-none`, windowId, tabId);
       });
     }
-    await run('S().updateSettings({ appearance: "light" }); return true;');
+    await pageProbe(instance).setting("appearance", "light");
     await query(windowId, tabId, "needle", 3);
   }
   await rep.check(`${leg}/${label}/escape-returns-page-focus`, async () => {
     const result = await press(windowId, "\u001b", 53);
-    await until("find closed", evalWithArgs(async (id) => {
-      const bar = await getBar(id);
-      return S().find[id]?.open === false && !bar ? true : null;
-    }, tabId));
-    const focused = await until("page focus after close", `return ac.shell.devKeyEquivalent(${JSON.stringify(windowId)}, { key: "\\u0000", keyCode: 0, modifiers: [], dry: true, wait: 10 }).then((r) => /RenderWidgetHostViewCocoa/.test(r.firstResponder) ? r : null);`);
+    await until("find closed", async ({ find }) => find[tabId]?.open === false && !await getBar(tabId));
+    const focused = await until("page focus after close", () => inspect(windowId).then((r) => /RenderWidgetHostViewCocoa/.test(r.firstResponder) && r));
     return { result, focused };
   });
 };
 try {
   for (const [leg, env] of [
     ["pooled", { SOLARA_NATIVE_SHELL: "1", SOLARA_NATIVE_PAGES_POOL: "1", SOLARA_SHELL_PANES: "1", SOLARA_TAB_POOL: "1" }],
-    ["legacy", { SOLARA_NATIVE_SHELL: "0", SOLARA_NATIVE_PAGES_POOL: "0", SOLARA_SHELL_PANES: "0", SOLARA_TAB_POOL: "0" }],
   ]) {
     if (onlyLeg && leg !== onlyLeg) continue;
     try {
-      instance = await launch(resolve(appArg), { ...(frozenBundle ? { js: `127.0.0.1:${server.address().port}` } : {}), data: join(out, leg, "data"), fresh: true, session: fixture, onboarded: true, probe: true, env, ready: "return !!ac.store.getState().windows.w1 && !!globalThis.acPerf && !!ac.shell.devKeyEquivalent" });
-      await until("fixture page", "return S().tabs.a?.title === 'FIND FIXTURE' ? true : null;", 15000);
-      evidence.legs.push({ leg, pid: instance.pid, toolbarAvailable: await run("return globalThis.expo.modules.SolaraToolbar.available();") });
+      instance = await launch(resolve(appArg), { data: join(out, leg, "data"), fresh: true, session: fixture, onboarded: true, probe: true, env });
+      const pages = pageProbe(instance);
+      await pages.waitForWindows("w1");
+      await until("fixture page", titled("a"), 15000);
+      evidence.legs.push({ leg, pid: instance.pid });
       {
-        const peek = await run(`return S().openPeek("a", ${JSON.stringify(url("peek"))});`);
-        await until("peek fixture", `return S().tabs[${JSON.stringify(peek)}]?.title === 'FIND FIXTURE' ? true : null;`, 15000);
+        const { id: peek } = await drive("openPeek", { tabId: "a", url: url("peek") });
+        await until("peek fixture", titled(peek), 15000);
         await exercise(leg, "peek", "w1", peek);
-        await run('ac.peek.dismissPeek("w1"); return true;');
-        await until("peek closed", 'return !S().peeks.w1 ? true : null;');
+        await drive("peekAction", { tabId: peek, operation: "dismiss" });
+        await until("peek closed", (s) => !s.peeks.w1);
       }
       await exercise(leg, "main", "w1", "a");
       await exerciseReplacement(leg);
       for (const modifiers of [["command"], ["command", "shift"]]) {
-        const target = await run(`const id = S().newTab("w1", { url: ${JSON.stringify(url("empty-find"))} }); S().closePanel("w1"); return id;`);
-        await until("empty-query fixture", `return S().tabs[${JSON.stringify(target)}]?.title === "FIND FIXTURE" ? true : null;`, 15000);
+        const target = await pages.openTab("w1", url("empty-find"));
+        await drive("closeCommandPanel");
+        await until("empty-query fixture", titled(target), 15000);
         await rep.check(`${leg}/empty-query-${modifiers.join("-")}-g-focuses`, async () => {
-          await run(`return ac.webviews.get(${JSON.stringify(target)}).focus();`);
+          await fixturePage(target, "focus");
           assert.equal(await state(target), null);
           await press("w1", "g", 5, modifiers);
-          await until("empty find opened", `return S().find[${JSON.stringify(target)}]?.open ? true : null;`);
+          await until("empty find opened", ({ find }) => find[target]?.open);
           await type("w1", "x");
-          return until("empty find accepts typing", `const f = S().find[${JSON.stringify(target)}]; return f?.query === "x" ? f : null;`);
+          return until("empty find accepts typing", ({ find }) => find[target]?.query === "x" && find[target]);
         });
-        await run(`S().closeTab(${JSON.stringify(target)}); S().activate("a"); return true;`);
+        await pages.closeTab("w1", target);
+        await pages.activate("w1", "a");
       }
       await rep.check(`${leg}/immediate-find-close`, async () => {
         await press("w1", "f", 3, ["command"], { wait: 0 });
         const result = await press("w1", "\u001b", 53, [], { wait: 0 });
         await sleep(400);
         assert.equal((await state("a")).open, false);
-        const focused = await run('return ac.shell.devKeyEquivalent("w1", { key: "\\u0000", keyCode: 0, modifiers: [], dry: true, wait: 10 });');
+        const focused = await inspect("w1");
         assert.match(focused.firstResponder, /RenderWidgetHostViewCocoa/);
         return { result, focused };
       });
-      await run('S().createSplit(["a", "b"]); S().activate("b"); return true;');
-      await until("split fixture", "return S().tabs.b?.title === 'FIND FIXTURE' ? true : null;", 15000);
+      await drive("splitTabs", { ids: ["a", "b"] });
+      await pages.activate("w1", "b");
+      await until("split fixture", titled("b"), 15000);
       await exercise(leg, "split-b", "w1", "b");
-      await run('S().activate("a"); return true;');
+      await pages.activate("w1", "a");
       await exercise(leg, "split-a", "w1", "a");
-      await run('for (const id of Object.keys(S().splits)) S().separateSplit(id); S().activate("a"); return true;');
-      const before = await run('return ac.shell.devKeyEquivalent("w1", { key: "\\u0000", keyCode: 0, modifiers: [], dry: true, wait: 10 });');
-      await run('ac.runCommand({ command: "newLittleSolara", windowId: "w1" }); return true;');
-      const little = await until("Little Solara", 'const w = Object.values(S().windows).find((w) => w.kind === "small"); return w?.tabIds.length ? { window: w.id, tab: w.tabIds[0] } : null;');
-      await run(`S().closePanel(${JSON.stringify(little.window)}); S().setWindowFrame(${JSON.stringify(little.window)}, [80,80,900,640]); S().navigate(${JSON.stringify(little.tab)}, ${JSON.stringify(url("little"))}, { userInitiated: true }); return true;`);
-      await until("Little fixture", `return S().tabs[${JSON.stringify(little.tab)}]?.title === 'FIND FIXTURE' ? true : null;`, 15000);
+      for (const id of Object.keys((await workspace()).splits)) await drive("separateSplit", { id });
+      await pages.activate("w1", "a");
+      const before = await inspect("w1");
+      await drive("newLittleSolara");
+      const little = await until("Little Solara", (s) => {
+        const w = Object.values(s.windows).find((w) => w.kind === "small");
+        return w?.tabIds.length && { window: w.id, tab: w.tabIds[0] };
+      });
+      await pages.waitForWindows(little.window);
+      await drive("closeCommandPanel", { windowId: little.window });
+      await drive("littleFrame", { windowId: little.window });
+      await pages.navigate(little.tab, url("little"));
+      await until("Little fixture", titled(little.tab), 15000);
       await exercise(leg, "little", little.window, little.tab);
       await rep.check(`${leg}/little-keeps-main-responder-class`, async () => {
-        const after = await run('return ac.shell.devKeyEquivalent("w1", { key: "\\u0000", keyCode: 0, modifiers: [], dry: true, wait: 10 });');
+        const after = await inspect("w1");
         assert.equal(after.firstResponder, before.firstResponder);
         return { before, after };
       });

@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
+import { pageProbe } from "../../../scripts/lib/page-probe.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { launchWithReactNative as launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const HELP = `Checks the native New Tab hero in one hidden fixture instance.
 
@@ -89,21 +89,21 @@ for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]
   process.once(signal, () => void stop(code, `newtab-test received ${signal}`));
 }
 watchdog = setTimeout(() => void stop(1, "newtab-test exceeded 100 seconds"), 100_000);
-const HELPERS = `
-const S = () => ac.store.getState();
-const heroFiber = (w, t) => acPerf.findFibers("NativeNewTabHero", 50).find((f) => f.memoizedProps?.windowId === w && f.memoizedProps?.tabId === t);
-const heroRef = (w, t) => {
-  const f = heroFiber(w, t);
-  for (let hook = f?.memoizedState; hook; hook = hook.next) {
-    const value = hook.memoizedState?.current;
-    if (value && typeof value.driverState === "function") return value;
-  }
-  return null;
-};
-`;
-const run = (body, timeout = 4000) => {
+const workspace = () => app.probe("settings.workspace", { action: "state" });
+const drive = (action, args = {}) => {
   assert.ok(!stopping, "test is stopping");
-  return app.eval(`${HELPERS}\n${body}`, { timeout });
+  return app.probe("driver.b", { action, windowId: "w1", ...args });
+};
+const hero = (windowId, tabId, operation = "state", text) => drive("bar", { operation, windowId, tabId, text });
+const keyPress = (press) => drive("keyPress", { press });
+const inventory = async () => {
+  const s = await workspace();
+  return { ids: Object.keys(s.tabs).sort(), closed: s.closedTabs.map((t) => t.id) };
+};
+const placeholder = async (accept) => {
+  const s = await workspace();
+  const id = s.windows.w1.activeTabIds.default;
+  return id && accept(id, s.tabs[id]) ? id : null;
 };
 const until = async (what, sample, accept, ms = 4500) => {
   const end = Date.now() + ms;
@@ -117,13 +117,14 @@ const until = async (what, sample, accept, ms = 4500) => {
   } while (Date.now() < end);
   throw new Error(`${what}: ${JSON.stringify(last)}`);
 };
-const chromeTab = (tabId) => run(`return globalThis.expo.modules.SolaraCEF.tabStrips().then((transaction) => transaction.strips.flatMap((strip) => strip.tabs).find((tab) => tab.key === ${jsLiteral(tabId)}) ?? null);`, 1000);
-const view = (w, t, end) => {
+const chromeTab = async (tabId) => (await drive("tabStrips")).strips.flatMap((strip) => strip.tabs).find((tab) => tab.key === tabId) ?? null;
+const view = async (w, t, end) => {
   if (end - Date.now() < 1000) return null;
-  return run(`const ref = heroRef(${jsLiteral(w)}, ${jsLiteral(t)}); return ref ? ref.driverState().then(JSON.parse).then((native) => ({ native, js: ac.omnibox.get(${jsLiteral(`${w}:hero`)})?.state() ?? null })) : null;`, 1000);
+  const native = await hero(w, t);
+  return native.mounted ? { native } : null;
 };
 const snapshot = (what, accept) => until(what, () => app.snapshot({}, { timeout: 1000 }), (state, end) => state.consistent && accept(state, end));
-const checkedView = async (w, t, text, { focused = true, title = null, absentTitle = null, compareJS = false } = {}) => {
+const checkedView = async (w, t, text, { focused = true, title = null, absentTitle = null } = {}) => {
   const mismatches = (state) => {
     if (!state?.native) return ["native hero missing"];
     const n = state.native;
@@ -138,13 +139,7 @@ const checkedView = async (w, t, text, { focused = true, title = null, absentTit
     if (focused && n.focused !== true) failures.push("field focus");
     if (focused && n.fieldValue !== n.value) failures.push("field value");
     if (focused && !isDeepStrictEqual(n.fieldSelection, n.selection)) failures.push("field selection");
-    if (compareJS || title) {
-      if (!state.js || state.js.windowId !== w || state.js.tabId !== t || state.js.profileId !== n.profileId) failures.push("JS identity");
-      if (state.js?.typed !== text) failures.push("JS typed");
-      if (!isDeepStrictEqual(n.items, state.js?.items)) failures.push("JS/native items");
-      if (n.value !== state.js?.value) failures.push("JS/native value");
-      if (!isDeepStrictEqual(n.selection, state.js?.selection)) failures.push("JS/native selection");
-    }
+    if (!n.nativeActions) failures.push("native actions");
     if (title && (!Array.isArray(n.items) || !n.items.some((item) => item.title === title))) failures.push("expected title missing");
     if (absentTitle && Array.isArray(n.items) && n.items.some((item) => item.title === absentTitle)) failures.push("other profile title");
     return failures;
@@ -164,7 +159,7 @@ const checkedView = async (w, t, text, { focused = true, title = null, absentTit
       return failures.length === 0;
     });
   } catch (error) {
-    const evidence = { windowId: w, tabId: t, expected: { text, focused, title, absentTitle, compareJS }, observations };
+    const evidence = { windowId: w, tabId: t, expected: { text, focused, title, absentTitle }, observations };
     retainObservation({ stage: "failed hero check", ...evidence });
     rep.log("hero check observations", evidence);
     rep.log("hero wait error", error);
@@ -174,35 +169,27 @@ const checkedView = async (w, t, text, { focused = true, title = null, absentTit
   return found.native;
 };
 const observeEnter = async (stage) => {
-  const state = await run(`return Promise.all([["w1", "a"], ["w2", "b"]].map(([windowId, tabId]) => {
-    const ref = heroRef(windowId, tabId);
-    return (ref ? ref.driverState().then(JSON.parse) : Promise.resolve(null)).then((native) => ({
-      windowId, tabId, native, js: ac.omnibox.get(windowId + ":hero")?.state() ?? null
-    }));
-  })).then((heroes) => {
-    const s = S();
-    return { heroes, settings: { newTabPosition: s.settings.newTabPosition, newTabButtonPosition: s.settings.newTabButtonPosition },
-      focusedWindowId: s.ui.focusedWindowId, windows: s.windows, tabs: s.tabs };
-  });`);
+  const state = await workspace();
+  state.heroes = await Promise.all([hero("w1", "a"), hero("w2", "b")]);
   const evidence = { stage, placement, at: Date.now(), state, snapshot: await app.snapshot({}, { timeout: 1000 }) };
   retainObservation(evidence);
   rep.log("Enter observation", evidence);
 };
 const editorKey = async (key, keyCode, modifiers = []) => {
-  const press = await run(`return ac.shell.devKeyEquivalent("w1", ${jsLiteral({ key, keyCode, modifiers, send: true, asKey: true, wait: 30 })});`);
+  const press = await keyPress({ key, keyCode, modifiers, send: true, asKey: true, wait: 30 });
   assert.ok(!press?.error, JSON.stringify(press));
   assert.equal(press.handledBy, "sent");
   assert.match(press.firstResponder, /NSTextView|FieldEditor/);
 };
 const type = async (w, t, text) => {
-  await run(`const d = ac.omnibox.get(${jsLiteral(`${w}:hero`)}); if (!heroRef(${jsLiteral(w)}, ${jsLiteral(t)}) || !d) throw new Error("missing hero driver"); d.clear(); return true;`);
+  await hero(w, t, "clear");
   await checkedView(w, t, "");
-  await run(`ac.omnibox.get(${jsLiteral(`${w}:hero`)}).type(${jsLiteral(text)}); return true;`);
-  return checkedView(w, t, text, { compareJS: true });
+  await hero(w, t, "type", text);
+  return checkedView(w, t, text);
 };
 const activate = async (w, t) => {
-  await run(`S().activate(${jsLiteral(t)}); return true;`);
-  await until(`${w}/${t} mounted`, () => run(`return !!heroRef(${jsLiteral(w)}, ${jsLiteral(t)});`), Boolean);
+  await pageProbe(app).activate(w, t);
+  await until(`${w}/${t} mounted`, () => hero(w, t), (value) => value.mounted);
   await snapshot(`${w}/${t} selected`, (state) => state.windows.some((entry) => entry.id === w && entry.selectedTabId === t));
 };
 const check = async (name, body) => {
@@ -232,47 +219,49 @@ try {
     ready: false, startTimeout: 20_000 });
   app = await launching;
   assert.ok(!stopping, "launch interrupted");
-  await app.ready({ timeout: 20_000, test: "return !!ac.store.getState().windows.w2 && !!globalThis.acPerf && ac.omnibox.ids().includes('w1:hero') && ac.omnibox.ids().includes('w2:hero')" });
+  await pageProbe(app).waitForWindows("w1", "w2");
   if (placement !== null) {
     const [newTabPosition, newTabButtonPosition] = placements.get(placement);
     const settings = { newTabPosition, newTabButtonPosition };
-    await run(`S().updateSettings(${jsLiteral(settings)}); return true;`);
-    await until("explicit placement applied after launch", () => run(`return { newTabPosition: S().settings.newTabPosition, newTabButtonPosition: S().settings.newTabButtonPosition };`), (state) => isDeepStrictEqual(state, settings));
+    await drive("newTabPlacement", settings);
+    await until("explicit placement applied after launch", workspace, (s) => Object.entries(settings).every(([k, v]) => s.settings[k] === v));
   }
 
   await check("Cmd-T opens a fresh hero with its native field focused", async () => {
-    await run(`S().activate("pa"); return true;`);
+    await pageProbe(app).activate("w1", "pa");
     await snapshot("page selected before Cmd-T", (state) => state.windows.some((w) => w.id === "w1" && w.selectedTabId === "pa"));
-    const ids = await run(`return Object.keys(S().tabs).sort();`);
-    const press = await run(`return ac.shell.devKeyEquivalent("w1", { key: "t", keyCode: 17, modifiers: ["command"] });`);
+    const ids = (await inventory()).ids;
+    const press = await keyPress({ key: "t", keyCode: 17, modifiers: ["command"] });
     assert.ok(!press?.error, JSON.stringify(press));
-    const opened = await until("fresh tab selected", () => run(`const s = S(); const id = s.windows.w1.activeTabIds.default; return id && !${jsLiteral(ids)}.includes(id) && s.tabs[id]?.url === "" ? id : null;`), Boolean);
+    const opened = await until("fresh tab selected", () => placeholder((id, tab) => !ids.includes(id) && tab?.url === ""), Boolean);
     await checkedView("w1", opened, "");
-    assert.equal(await run(`return S().tabs[${jsLiteral(opened)}]?.newTabPlaceholder;`), true, "Cmd-T selects an untouched placeholder");
+    assert.equal((await workspace()).tabs[opened]?.newTabPlaceholder, true, "Cmd-T selects an untouched placeholder");
     const live = await until("the untouched placeholder is a real Chrome tab", () => chromeTab(opened), (tab) => !!tab?.browser);
-    const order = await run(`return S().windows.w1.tabIds;`);
-    const position = await run(`return S().settings.newTabPosition;`);
+    const order = (await workspace()).windows.w1.tabIds;
+    const position = (await workspace()).settings.newTabPosition;
     if (position === "top") assert.equal(order[0], opened, "placeholder keeps the top insertion slot");
     else if (position === "nextToCurrent") assert.equal(order[order.indexOf("pa") + 1], opened, "placeholder follows the current tab");
     else assert.equal(order.at(-1), opened, "placeholder keeps the bottom insertion slot");
-    await run(`return ac.shell.devTypeKeys("w1", "opened by command", 5);`);
-    await checkedView("w1", opened, "opened by command", { compareJS: true });
-    assert.notEqual(await run(`return S().tabs[${jsLiteral(opened)}]?.newTabPlaceholder;`), true, "typing settles the same tab before navigation");
+    await drive("typeKeys", { text: "opened by command" });
+    await checkedView("w1", opened, "opened by command");
+    assert.notEqual((await workspace()).tabs[opened]?.newTabPlaceholder, true, "typing settles the same tab before navigation");
     assert.equal((await chromeTab(opened))?.browser, live.browser, "typing retains the same Chrome tab");
-    assert.equal(await run(`return Object.keys(S().tabs).length;`), ids.length + 1);
-    await run(`S().closeTab(${jsLiteral(opened)}); S().activate("a"); return true;`);
+    assert.equal((await inventory()).ids.length, ids.length + 1);
+    await pageProbe(app).closeTab("w1", opened);
+    await pageProbe(app).activate("w1", "a");
     await checkedView("w1", "a", "");
     return { opened, keyRoute: press.handledBy };
   });
 
   await check("switching away discards an untouched placeholder without adding a reopen entry", async () => {
-    const before = await run(`S().activate("pa"); return { ids: Object.keys(S().tabs).sort(), closed: S().closedTabs.map((t) => t.id) };`);
-    const opened = await run(`return S().newTab("w1", { newTabCommand: true });`);
+    await pageProbe(app).activate("w1", "pa");
+    const before = await inventory();
+    const opened = (await drive("placeholder")).id;
     await checkedView("w1", opened, "");
     await until("the discard fixture has a real Chrome tab", () => chromeTab(opened), (tab) => !!tab?.browser);
-    await run(`S().activate("pa"); return true;`);
+    await pageProbe(app).activate("w1", "pa");
     await snapshot("untouched placeholder discarded", (state) => !state.tabs.some((tab) => tab.id === opened) && state.windows.some((window) => window.id === "w1" && window.selectedTabId === "pa"));
-    const after = await run(`return { ids: Object.keys(S().tabs).sort(), closed: S().closedTabs.map((t) => t.id) };`);
+    const after = await inventory();
     assert.deepEqual(after, before);
     await until("discard closes the real Chrome tab", () => chromeTab(opened), (tab) => tab === null);
     await activate("w1", "a");
@@ -280,19 +269,20 @@ try {
   });
 
   await check("a repeated Cmd-T settles the old empty tab and selects a fresh placeholder", async () => {
-    await run(`S().activate("pa"); return true;`);
-    const first = await run(`return S().newTab("w1", { newTabCommand: true });`);
+    await pageProbe(app).activate("w1", "pa");
+    const first = (await drive("placeholder")).id;
     await checkedView("w1", first, "");
-    await run(`return ac.shell.devKeyEquivalent("w1", { key: "t", keyCode: 17, modifiers: ["command"] });`);
-    const second = await until("second placeholder selected", () => run(`const s = S(); const id = s.windows.w1.activeTabIds.default; return id !== ${jsLiteral(first)} && s.tabs[id]?.newTabPlaceholder === true ? id : null;`), Boolean);
+    await keyPress({ key: "t", keyCode: 17, modifiers: ["command"] });
+    const second = await until("second placeholder selected", () => placeholder((id, tab) => id !== first && tab?.newTabPlaceholder === true), Boolean);
     await checkedView("w1", second, "");
-    const retained = await run(`return S().tabs[${jsLiteral(first)}];`);
+    const retained = (await workspace()).tabs[first];
     assert.ok(retained, "the first empty tab stays in the list");
     assert.equal(retained.url, "");
     assert.notEqual(retained.newTabPlaceholder, true);
-    await run(`S().activate("pa"); return true;`);
+    await pageProbe(app).activate("w1", "pa");
     await snapshot("only the fresh untouched placeholder discarded", (state) => state.tabs.some((tab) => tab.id === first) && !state.tabs.some((tab) => tab.id === second));
-    await run(`S().closeTab(${jsLiteral(first)}); S().activate("a"); return true;`);
+    await pageProbe(app).closeTab("w1", first);
+    await pageProbe(app).activate("w1", "a");
     await checkedView("w1", "a", "");
     return { settled: first, discarded: second };
   });
@@ -300,14 +290,14 @@ try {
   await check("opening New Tab focuses the native field and receives local key events", async () => {
     await checkedView("w1", "a", "");
     await checkedView("w2", "b", "");
-    await run(`return ac.shell.devTypeKeys("w1", "draft alpha", 5);`);
-    const state = await checkedView("w1", "a", "draft alpha", { compareJS: true });
+    await drive("typeKeys", { text: "draft alpha" });
+    const state = await checkedView("w1", "a", "draft alpha");
     assert.equal(state.completion, "");
     return { typed: state.typed, selection: state.selection };
   });
 
   await check("each New Tab saves its own text and selection across a real unmount and remount", async () => {
-    await run(`globalThis.__newtabTestRef = heroRef("w1", "a"); return globalThis.__newtabTestRef.applyMenu("selectAll").then(() => true);`);
+    const original = await hero("w1", "a", "selectAll");
     await editorKey("\uf702", 123, ["function"]);
     await editorKey("\uf703", 124, ["function"]);
     await editorKey("\uf703", 124, ["function"]);
@@ -316,14 +306,15 @@ try {
     assert.deepEqual(before.selection, { start: 2, end: 7 });
     assert.deepEqual(before.fieldSelection, { start: 2, end: 7 });
     await activate("w1", "c");
-    await until("a's hero unmounted", () => run(`return !heroFiber("w1", "a");`), Boolean);
+    await until("a's hero unmounted", () => hero("w1", "a"), (value) => !value.mounted);
     await checkedView("w1", "c", "");
     await type("w1", "c", "draft gamma");
     await activate("w1", "a");
     const restored = await checkedView("w1", "a", "draft alpha");
     assert.deepEqual(restored.selection, { start: 2, end: 7 });
     assert.deepEqual(restored.fieldSelection, { start: 2, end: 7 });
-    assert.equal(await run(`return heroRef("w1", "a") !== globalThis.__newtabTestRef;`), true, "new native view handle after remount");
+    assert.ok(original.viewId && restored.viewId);
+    assert.notEqual(restored.viewId, original.viewId, "new native view after remount");
     await activate("w1", "c");
     await checkedView("w1", "c", "draft gamma");
     return { a: restored.typed, c: "draft gamma", selection: restored.selection };
@@ -356,11 +347,11 @@ try {
   await check("Enter from the hero navigates its existing tab in place", async () => {
     const destination = `${base}/entered`;
     await type("w1", "a", destination);
-    const before = await run(`return Object.keys(S().tabs).sort();`);
+    const before = (await inventory()).ids;
     await observeEnter("before");
-    await run(`return ac.shell.devKeyEquivalent("w1", { key: "\\r", keyCode: 36, modifiers: [], send: true, asKey: true, wait: 30 });`);
-    await until("same tab navigated", () => run(`return { url: S().tabs.a?.url, ids: Object.keys(S().tabs).sort(), selected: S().windows.w1.activeTabIds.default };`), (state) => state.url === destination && state.selected === "a");
-    assert.deepEqual(await run(`return Object.keys(S().tabs).sort();`), before);
+    await keyPress({ key: "\r", keyCode: 36, modifiers: [], send: true, asKey: true, wait: 30 });
+    await until("same tab navigated", workspace, (s) => s.tabs.a?.url === destination && s.windows.w1.activeTabIds.default === "a");
+    assert.deepEqual((await inventory()).ids, before);
     await snapshot("native in-place navigation", (state) => state.tabs.some((t) => t.id === "a" && t.url === destination && t.profileId === "default") && state.windows.some((w) => w.id === "w1" && w.selectedTabId === "a" && w.tabIds.length === 3));
     await observeEnter("after in-place navigation");
     await checkedView("w2", "b", "Fixture", { title: "Fixture Beryl", absentTitle: "Fixture Aster" });

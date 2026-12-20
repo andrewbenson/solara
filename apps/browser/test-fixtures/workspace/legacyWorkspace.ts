@@ -1,6 +1,6 @@
-import { updateSyncHistory } from "../../src/lib/history";
-import { emitBookmarkProjection } from "../../src/test-native/expo";
-import { provideWorkspaceFixture } from "../../src/test-native/workspaceFixture";
+import { updateSyncHistory } from "../../test-fixtures/lib/history";
+import { emitBookmarkProjection } from "../../test-fixtures/test-native/expo";
+import { provideWorkspaceFixture } from "../../test-fixtures/test-native/workspaceFixture";
 import { groupLooksAdapter, pinnedAdapter, pinnedHomesAdapter, pinnedOrderAdapter, pinnedRowsAdapter, settleChoices, tileFoldersAdapter } from "./pinned";
 import { nativeBookmarksSelected } from "./bookmarkProjection";
 import { createStore } from "zustand/vanilla";

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appPath, outputPath, control] = process.argv.slice(2);
 assert.ok(appPath && outputPath && (!control || control === "--closed-sidebar"),
@@ -56,7 +56,7 @@ try {
     }),
   });
   await app.waitForSnapshot({ windowId }, (state) => browser(state)?.shell?.contract);
-  assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false);
+  assertNativeLaunch(await app.probe("storeUnavailable.state"));
 
   await rep.check("the native profile form, Settings and sidebar dots share the renamed profile", async () => {
     const initial = await nativeState();

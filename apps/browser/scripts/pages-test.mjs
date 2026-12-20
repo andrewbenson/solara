@@ -9,7 +9,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { devtools, launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, devtools, launch, reporter, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const appArg = args.find((a) => !a.startsWith("--"));
@@ -68,7 +68,7 @@ const active = async id => {
   const w = (await state()).windows[id];
   return w.activeTabIds[w.profileId];
 };
-const nativeOnly = async () => assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false);
+const nativeOnly = async () => assertNativeLaunch(await app.probe("storeUnavailable.state"));
 const untilSnapshot = async (instance, what, accept, ms = 3000, args = {}) => {
   const end = Date.now() + ms;
   let last;

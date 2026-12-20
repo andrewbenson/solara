@@ -1,69 +1,9 @@
 import AppKit
-#if !SOLARA_NATIVE_ONLY
-import ExpoModulesCore
-#endif
 import SolaraShell
 import SolaraModel
 import SolaraOmnibox
 import SolaraStore
 import SolaraUI
-
-#if !SOLARA_NATIVE_ONLY
-final class NativeNewTabView: ExpoView {
-  let host = NativeNewTabHost(frame: .zero)
-
-  static let events = [
-    "onOpen", "onSwitch", "onAction", "onExtension", "onRemoveHistory", "onChosen", "onOpenChip", "onDictate", "onContextMenu", "onJourney",
-    "onLatency", "onBarLayout", "onDriverState", "onIntro",
-  ]
-
-  let onOpen = EventDispatcher()
-  let onSwitch = EventDispatcher()
-  let onAction = EventDispatcher()
-  let onExtension = EventDispatcher()
-  let onRemoveHistory = EventDispatcher()
-  let onChosen = EventDispatcher()
-  let onOpenChip = EventDispatcher()
-  let onDictate = EventDispatcher()
-  let onContextMenu = EventDispatcher()
-  let onJourney = EventDispatcher()
-  let onLatency = EventDispatcher()
-  let onBarLayout = EventDispatcher()
-  let onDriverState = EventDispatcher()
-  let onIntro = EventDispatcher()
-  private lazy var dispatchers = [
-    "onOpen": onOpen,
-    "onSwitch": onSwitch,
-    "onAction": onAction,
-    "onExtension": onExtension,
-    "onRemoveHistory": onRemoveHistory,
-    "onChosen": onChosen,
-    "onOpenChip": onOpenChip,
-    "onDictate": onDictate,
-    "onContextMenu": onContextMenu,
-    "onJourney": onJourney,
-    "onLatency": onLatency,
-    "onBarLayout": onBarLayout,
-    "onDriverState": onDriverState,
-    "onIntro": onIntro,
-  ]
-
-  override var isFlipped: Bool { true }
-
-  required init(appContext: AppContext? = nil) {
-    super.init(appContext: appContext)
-    host.onEvent = { [weak self] name, payload in self?.dispatchers[name]?(payload) }
-    host.frame = bounds
-    host.autoresizingMask = [.width, .height]
-    addSubview(host)
-  }
-
-  override func hitTest(_ point: NSPoint) -> NSView? {
-    let hit = super.hitTest(point)
-    return hit === self ? nil : hit
-  }
-}
-#endif
 
 @MainActor
 final class NativeNewTabHost: NSView {

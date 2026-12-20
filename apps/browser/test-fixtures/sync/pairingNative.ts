@@ -1,8 +1,8 @@
 import { pairingNativeTransport, SyncNative } from "@solara/sync";
-import { startHistory } from "../../src/lib/history";
-import { startProfileInventory } from "../../src/lib/lazyProfiles";
-import { persistenceRefused } from "../../src/lib/persistLatch";
-import { joinFromPairing, resumePairingInitialization, startSync } from "../../src/sync/engine";
+import { startHistory } from "../../test-fixtures/lib/history";
+import { startProfileInventory } from "../../test-fixtures/lib/lazyProfiles";
+import { persistenceRefused } from "../../test-fixtures/lib/persistLatch";
+import { joinFromPairing, resumePairingInitialization, startSync } from "../../test-fixtures/sync/engine";
 
 let started = false;
 

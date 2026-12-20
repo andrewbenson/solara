@@ -10,10 +10,6 @@ import SolaraUI
 @MainActor
 enum NativeSidebarShell {
   nonisolated static let topic = "sidebar.shell"
-  #if !SOLARA_NATIVE_ONLY
-  private static var observer: UUID?
-  private static var shellAppeared: NSObjectProtocol?
-  #endif
   private static var columns: [String: SidebarShellColumn] = [:]
   private static var syncPresentationTask: Task<Void, Never>?
   private static var syncPresentation = (profiles: Set<String>(), deviceNames: [String]())
@@ -23,23 +19,13 @@ enum NativeSidebarShell {
   }
 
   static func register() {
-    #if !SOLARA_NATIVE_ONLY
-    guard enabled, ReactNativeLaunch.startsThisLaunch, !NativeWindowShell.nativeLayout, observer == nil else { return }
-    HostedViews.register(topic) { _ in nil }
-    observer = SettingsJS.shared.observe(topic) { value in receive(value) }
-    shellAppeared = NotificationCenter.default.addObserver(forName: Notification.Name("RCTContentDidAppearNotification"), object: nil, queue: .main) { note in
-      guard note.object is WindowShellView else { return }
-      MainActor.assumeIsolated { receive(SettingsJS.shared.latestValue(topic)) }
-    }
-    receive(SettingsJS.shared.latestValue(topic))
-    #endif
   }
 
   static func adopt(_ column: SidebarShellColumn) {
     columns[column.windowId] = column
     guard syncPresentationTask == nil else { return }
     syncPresentation = readSyncPresentation()
-    let updates = SyncModule.presentationUpdates()
+    let updates = SyncDriver.presentationUpdates()
     syncPresentationTask = Task {
       for await _ in updates {
         let next = readSyncPresentation()
@@ -52,7 +38,7 @@ enum NativeSidebarShell {
   }
 
   private static func readSyncPresentation() -> (profiles: Set<String>, deviceNames: [String]) {
-    guard let presentation = SyncModule.presentation, presentation.bool("enabled") == true else { return ([], []) }
+    guard let presentation = SyncDriver.presentation, presentation.bool("enabled") == true else { return ([], []) }
     let flags = presentation.dict("profileFlags") ?? [:]
     let profiles = Set(flags.compactMap { $0.value as? Bool == true ? $0.key : nil })
     let names = presentation.list("devices").compactMap(SyncAdapter.device).filter { !$0.current }.map(\.name)
@@ -82,40 +68,6 @@ enum NativeSidebarShell {
     guard let column = columns[windowId], let data = try? JSONSerialization.data(withJSONObject: column.describe()) else { return "null" }
     return String(data: data, encoding: .utf8) ?? "null"
   }
-
-  #if !SOLARA_NATIVE_ONLY
-  private static func receive(_ value: Any?) {
-    guard !NativeWindowShell.nativeLayout else { return }
-    let windows = ((value as? [String: Any])?["windows"] as? [String: Any]) ?? [:]
-    for (windowId, column) in columns where windows[windowId] == nil { remove(windowId, column) }
-    for (windowId, given) in windows {
-      guard let given = given as? [String: Any], let state = given["state"] as? String, let column = columns[windowId] ?? make(windowId) else { continue }
-      column.apply(
-        state: state,
-        dropOver: given["dropOver"] as? Bool ?? false)
-      NativeWindowShell.host(windowId)?.scheduleLayoutProjection()
-    }
-  }
-
-  private static func make(_ windowId: String) -> SidebarShellColumn? {
-    guard let shell = NativeWindowShell.host(windowId)?.shell else { return nil }
-    let host = SidebarHost(windowId: windowId, virtualizesRows: true)
-    NativeSidebar.hosts[windowId] = host
-    let column = SidebarShellColumn(windowId: windowId, host: host)
-    host.onPresentation = { [weak column] state, host in column?.applyLegacyChrome(state: state, host: host) }
-    adopt(column)
-    shell.mount(.sidebar, column)
-    return column
-  }
-
-  private static func remove(_ windowId: String, _ column: SidebarShellColumn) {
-    columns[windowId] = nil
-    if let shell = NativeWindowShell.host(windowId)?.shell, shell.view(in: .sidebar) === column { shell.mount(.sidebar, nil) }
-    column.removeFromSuperview()
-    column.stop()
-    if NativeSidebar.hosts[windowId] === column.host { NativeSidebar.hosts[windowId] = nil }
-  }
-  #endif
 
   @discardableResult
   static func dropped(_ windowId: String, items: [[String: String]], placement: String?) -> Bool {
@@ -150,12 +102,6 @@ enum NativeSidebarShell {
   }
 
   static func send(_ windowId: String, _ event: String, _ extra: [String: Any] = [:]) {
-    #if !SOLARA_NATIVE_ONLY
-    let payload = SidebarPayload(extra)
-    Task { @MainActor in
-      _ = await SettingsAdapters.js(topic, windowId, event, payload.value)
-    }
-    #endif
   }
 }
 
@@ -356,31 +302,8 @@ final class SidebarShellColumn: NSView, DevDropDestination, NSSpringLoadingDesti
   }
 
   private func reactUnderList() -> [(String, CGRect)] {
-    #if DEBUG && !SOLARA_NATIVE_ONLY
-    guard let shell = superview as? WindowShellView, let react = shell.view(in: .react), let window else { return [] }
-    let list = host.view.convert(host.view.bounds, to: nil)
-    var found: [(String, CGRect)] = []
-    func visit(_ view: NSView) {
-      guard !view.isHidden, view.alphaValue > 0.01 else { return }
-      let box = view.convert(view.bounds, to: nil)
-      if view !== react, box.intersects(list), Self.draws(view) { found.append((NSStringFromClass(type(of: view)), box)) }
-      for child in view.subviews { visit(child) }
-    }
-    if window.contentView != nil { visit(react) }
-    return found
-    #else
     return []
-    #endif
   }
-
-  #if DEBUG && !SOLARA_NATIVE_ONLY
-  private static func draws(_ view: NSView) -> Bool {
-    let name = NSStringFromClass(type(of: view))
-    guard name.hasPrefix("RCT"), !name.contains("Text"), !name.contains("Image") else { return true }
-    if view.responds(to: Selector(("backgroundColor"))), let color = view.value(forKey: "backgroundColor") as? NSColor, (color.usingColorSpace(.sRGB)?.alphaComponent ?? 1) > 0 { return true }
-    return view.layer?.contents != nil || (view.layer?.backgroundColor?.alpha ?? 0) > 0
-  }
-  #endif
 
   private func syncAddress(_ shown: Bool) {
     let bars = SidebarAddressBars.shared
@@ -576,9 +499,6 @@ public enum SidebarShellRead {
 @MainActor
 final class NativeLayoutChrome {
   private static var owners: [String: NativeLayoutChrome] = [:]
-  #if !SOLARA_NATIVE_ONLY
-  private static var feeds: [UUID] = []
-  #endif
 
   static func transientHold(_ windowId: String, reason: String, held: Bool) {
     if let owner = owners[windowId] { owner.setHold(reason, held) }
@@ -755,9 +675,6 @@ final class NativeLayoutChrome {
         }
       })
     }
-    #if !SOLARA_NATIVE_ONLY
-    Self.installFeeds()
-    #endif
     dock.start()
   }
 
@@ -968,13 +885,6 @@ final class NativeLayoutChrome {
   }
 
   private func sendFeature(_ topic: String, _ event: String, _ values: [String: Any] = [:]) {
-    #if !SOLARA_NATIVE_ONLY
-    let payload = SidebarPayload(values)
-    Task { @MainActor [weak self] in
-      guard let self, !self.stopped, Self.owners[self.shell.windowId] === self else { return }
-      _ = await SettingsAdapters.js(topic, self.shell.windowId, event, payload.value)
-    }
-    #endif
   }
 
   private func layoutInput(_ state: BrowserState) -> WindowLayoutInput? {
@@ -989,30 +899,6 @@ final class NativeLayoutChrome {
     }
   }
 
-  #if !SOLARA_NATIVE_ONLY
-  private static func installFeeds() {
-    guard feeds.isEmpty else { return }
-    for topic in ["sidebar.nativeFeed", "topStrip.nativeFeed"] {
-      feeds.append(SettingsJS.shared.observe(topic) { value in receive(topic, value) })
-    }
-  }
-
-  private static func receive(_ topic: String, _ value: Any?) {
-    guard let windows = (value as? [String: Any])?["windows"] as? [String: Any] else { return }
-    for (id, value) in windows {
-      guard let owner = owners[id], !owner.stopped, let feed = value as? [String: Any],
-        (feed["generation"] as? NSNumber)?.uint64Value == owner.generation else { continue }
-      if topic == "sidebar.nativeFeed" {
-        owner.sidebarFeed = (feed["state"] as? String).flatMap(SidebarPresentationInput.decode)
-        owner.sidebarDropOver = feed["dropOver"] as? Bool ?? false
-      } else if topic == "topStrip.nativeFeed" {
-        owner.stripOver = feed["dropOver"] as? Bool ?? false
-      }
-      owner.feedRevision += 1
-      owner.refresh()
-    }
-  }
-  #endif
 }
 
 @MainActor

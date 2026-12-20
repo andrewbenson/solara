@@ -136,9 +136,6 @@ public enum WindowHost {
   }
 
   nonisolated(unsafe) public static var makeContentView: ((_ windowId: String) -> NSView)?
-  #if !SOLARA_NATIVE_ONLY
-  nonisolated(unsafe) public static var makeReactNativeView: ((_ module: String, _ props: [String: Any]) -> NSView?)?
-  #endif
   @MainActor public static var prepareContent: ((_ windowId: String, _ root: NSView, _ committed: @escaping () -> Void) -> Bool)?
   nonisolated(unsafe) public private(set) static var openingKinds: [String: String] = [:]
 
@@ -148,12 +145,6 @@ public enum WindowHost {
 
   #if SOLARA_PROBES
   @MainActor public static var retainedWindowId: String? { WindowManager.shared.retainedWindowId }
-  #endif
-
-  #if !SOLARA_NATIVE_ONLY
-  public static func makeWindowGuest(_ id: String, kind: String) -> NSView? {
-    makeReactNativeView?("main", ["windowId": id, "kind": kind])
-  }
   #endif
 
   static func makeRootView(_ make: (String) -> NSView, id: String, kind: String) -> NSView {
@@ -168,9 +159,6 @@ final class WindowManager: NSObject, NSWindowDelegate {
   static let shared = WindowManager()
 
   private(set) var windows: [String: NSWindow] = [:]
-  #if !SOLARA_NATIVE_ONLY
-  var emit: ((String, [String: Any]) -> Void)?
-  #endif
   private var closingFromJS = Set<String>()
   private weak var lastPlaced: NSWindow?
   private static let lastFrameKey = "SolaraLastWindowFrame"
@@ -231,9 +219,6 @@ final class WindowManager: NSObject, NSWindowDelegate {
   private func reportKeptOnClose(id: String, on: Bool) {
     let info: [String: Any] = ["id": id, "on": on]
     NotificationCenter.default.post(name: Notification.Name("SolaraWindowKeptOnCloseChanged"), object: nil, userInfo: info)
-    #if !SOLARA_NATIVE_ONLY
-    emit?("onWindowEvent", ["type": "keptOnClose", "id": id, "on": on])
-    #endif
   }
 
   private var hasVisibleBrowserWindow: Bool {
@@ -452,17 +437,11 @@ final class WindowManager: NSObject, NSWindowDelegate {
     if !small, ChromeWindows.takeDismissed(appWindow: id) {
       reportWorkspaceEvent(id, .closed)
       NotificationCenter.default.post(name: Notification.Name("SolaraPrivateWindowClosed"), object: nil, userInfo: ["id": id])
-      #if !SOLARA_NATIVE_ONLY
-      emit?("onWindowEvent", ["type": "close", "id": id])
-      #endif
       return
     }
     if small, let claim, ChromeWindows.takeDismissed(appWindow: claim) {
       NotificationCenter.default.post(name: Notification.Name("SolaraPrivateWindowClosed"), object: nil, userInfo: ["id": id])
       if !reportLittle(id, .closed) {
-        #if !SOLARA_NATIVE_ONLY
-        emit?("onWindowEvent", ["type": "close", "id": id])
-        #endif
       }
       return
     }
@@ -475,9 +454,6 @@ final class WindowManager: NSObject, NSWindowDelegate {
       if small || animated, !chromeWindow.isVisible { entrances[id] = !small || frame == nil }
       holdUntilContent(chromeWindow, id: id, root: root, admit: !small)
       noteFirstContent(id: id, root: root)
-      #if !SOLARA_NATIVE_ONLY
-      if WindowHost.makeReactNativeView != nil { keepContentSizedAcrossReloads(id: id, root: root) }
-      #endif
       ChromeWindows.onSwap { [weak self] from, to in self?.adopt(from: from, to: to) }
       observeDelegateNotifications(chromeWindow)
       if small { configureSmall(chromeWindow) }
@@ -593,9 +569,6 @@ final class WindowManager: NSObject, NSWindowDelegate {
   private func giveUpFullScreen(_ id: String) {
     if !fullScreenIds.contains(id) {
       reportWorkspaceEvent(id, .fullScreen(false))
-      #if !SOLARA_NATIVE_ONLY
-      emit?("onWindowEvent", ["type": "fullScreen", "id": id, "on": false])
-      #endif
     }
     fullScreenQueue.removeAll { $0 == id }
     nextFullScreen()
@@ -621,9 +594,6 @@ final class WindowManager: NSObject, NSWindowDelegate {
     if isMainWindow(window) {
       let fullScreen = entered && !ChromeWindows.fullScreenIsForPage(window)
       reportWorkspaceEvent(id, .fullScreen(fullScreen))
-      #if !SOLARA_NATIVE_ONLY
-      emit?("onWindowEvent", ["type": "fullScreen", "id": id, "on": fullScreen])
-      #endif
     }
     if entered, fullScreenEntering == id { enteredFullScreen(id) }
     if let exit = exits[id], exit.fullScreen {
@@ -679,12 +649,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
     }
     let committed: () -> Void = needsReveal ? reveal : {}
     if admit, MainActor.assumeIsolated({ WindowHost.prepareContent?(id, root, committed) == true }) { return }
-    #if !SOLARA_NATIVE_ONLY
-    let contentReady = admit ? Notification.Name("RCTContentDidAppearNotification") : WindowHost.littleContentReady
-    #else
     guard !admit else { return }
     let contentReady = WindowHost.littleContentReady
-    #endif
     revealObservers[id] = NotificationCenter.default.addObserver(forName: contentReady, object: root, queue: .main) { _ in
       CATransaction.begin()
       CATransaction.setCompletionBlock {
@@ -1023,9 +989,6 @@ final class WindowManager: NSObject, NSWindowDelegate {
       if !isFullScreen(window, id: id), !fullScreenTransitions.contains(id) { closeOrdering(id)(window) }
       CATransaction.flush()
       unrevealed[id] = nil
-      #if !SOLARA_NATIVE_ONLY
-      stopKeepingContentSized(id)
-      #endif
       lightsCenters[id] = nil
       fullScreenIds.remove(id)
       fullScreenTransitions.remove(id)
@@ -1083,13 +1046,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
     devRetentionRequests?.append(id)
     #endif
     if MainActor.assumeIsolated({ WindowHost.closeRequest?(id) == true }) { return false }
-    #if !SOLARA_NATIVE_ONLY
-    guard appEventsObserved, let emit else { return true }
-    emit("onWindowEvent", ["type": "closeRequest", "id": id])
-    return false
-    #else
     return true
-    #endif
   }
 
   func windowDidBecomeKey(_ notification: Notification) {
@@ -1097,9 +1054,6 @@ final class WindowManager: NSObject, NSWindowDelegate {
     if isMainWindow(window) { lastPlaced = window }
     if !smallIds.contains(id) { reportWorkspaceEvent(id, .focused) }
     if !smallIds.contains(id) || !reportLittle(id, .focused) {
-      #if !SOLARA_NATIVE_ONLY
-      emit?("onWindowEvent", ["type": "focus", "id": id])
-      #endif
     }
   }
 
@@ -1113,9 +1067,6 @@ final class WindowManager: NSObject, NSWindowDelegate {
     NotificationCenter.default.removeObserver(self, name: nil, object: window)
     windows[id] = nil
     entrances[id] = nil
-    #if !SOLARA_NATIVE_ONLY
-    stopKeepingContentSized(id)
-    #endif
     lightsCenters[id] = nil
     fullScreenIds.remove(id)
     fullScreenTransitions.remove(id)
@@ -1123,9 +1074,6 @@ final class WindowManager: NSObject, NSWindowDelegate {
     let small = smallIds.remove(id) != nil
     if closingFromJS.remove(id) == nil, !small || !reportLittle(id, .closed) {
       if !small { reportWorkspaceEvent(id, .closed) }
-      #if !SOLARA_NATIVE_ONLY
-      emit?("onWindowEvent", ["type": "close", "id": id])
-      #endif
     }
     if ChromeWindows.root(of: window) != nil {
       MainActor.assumeIsolated { WindowHost.preparePageTransfers?(id) }
@@ -1149,41 +1097,6 @@ final class WindowManager: NSObject, NSWindowDelegate {
   @objc private func reportResized(_ window: NSWindow) {
     reportFrame(window)
   }
-
-  #if !SOLARA_NATIVE_ONLY
-  private var contentSizers: [String: NSObjectProtocol] = [:]
-
-  private func keepContentSized(id: String, root: NSView) {
-    if let old = contentSizers.removeValue(forKey: id) { NotificationCenter.default.removeObserver(old) }
-    guard let content = root.subviews.first(where: { NSStringFromClass(type(of: $0)).hasSuffix("RootContentView") }) else { return }
-    content.postsFrameChangedNotifications = true
-    contentSizers[id] = NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: content, queue: .main) {
-      [weak root, weak content] _ in
-      guard let root, let content, content.superview === root, root.window != nil, !root.bounds.isEmpty,
-        content.frame.size != root.bounds.size
-      else { return }
-      root.needsLayout = true
-      content.needsLayout = true
-    }
-  }
-
-  private var contentReloads: [String: NSObjectProtocol] = [:]
-
-  private func keepContentSizedAcrossReloads(id: String, root: NSView) {
-    keepContentSized(id: id, root: root)
-    contentReloads[id] = NotificationCenter.default.addObserver(forName: Notification.Name("RCTContentDidAppearNotification"), object: root, queue: .main) {
-      [weak self, weak root] _ in
-      guard let self, let root, self.contentReloads[id] != nil else { return }
-      self.keepContentSized(id: id, root: root)
-    }
-  }
-
-  private func stopKeepingContentSized(_ id: String) {
-    for token in [contentSizers.removeValue(forKey: id), contentReloads.removeValue(forKey: id)] {
-      if let token { NotificationCenter.default.removeObserver(token) }
-    }
-  }
-  #endif
 
   private func relayoutRoot(_ window: NSWindow) {
     guard let root = ChromeWindows.root(of: window) ?? window.contentView else { return }
@@ -1212,26 +1125,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
     let frame: [Double] = [f.minX, f.minY, f.width, f.height]
     if !smallIds.contains(id) { reportWorkspaceEvent(id, .frame(frame)) }
     if !smallIds.contains(id) || !reportLittle(id, .frame(frame)) {
-      #if !SOLARA_NATIVE_ONLY
-      emit?("onWindowEvent", ["type": "frame", "id": id, "frame": frame])
-      #endif
     }
   }
-
-  #if !SOLARA_NATIVE_ONLY
-  var appEventsObserved = false
-  var runtime: ObjectIdentifier?
-
-  func runtimeGone(_ gone: ObjectIdentifier) {
-    guard runtime == gone else { return }
-    runtime = nil
-    closingIntents.removeAll()
-    pendingOpens = [:]
-    pendingOrder = []
-    emit = nil
-    appEventsObserved = false
-  }
-  #endif
 
   func confirmQuit() {
     if NativeMenuCommands.quitFacts?().warnBeforeQuitting == true {

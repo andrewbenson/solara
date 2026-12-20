@@ -1,7 +1,4 @@
 import AppKit
-#if !SOLARA_NATIVE_ONLY
-import ExpoModulesCore
-#endif
 import SolaraCore
 import SolaraEngine
 import SolaraShaders
@@ -16,14 +13,7 @@ import WebKit
 enum NativePeek {
   private static var started = false
   private static var hosts: [String: PeekHost] = [:]
-  #if !SOLARA_NATIVE_ONLY
-  private static let inlineSlots = NSHashTable<InlinePeekSlotView>.weakObjects()
-  #endif
   private static weak var inlineStore: Store?
-  #if !SOLARA_NATIVE_ONLY
-  private static var inlineSubscription: Int?
-  private static var fullscreen: [String: PageIdentity] = [:]
-  #endif
 
   private struct Load {
     let tabId: String
@@ -38,9 +28,6 @@ enum NativePeek {
   static func progressChanged(tabId: String, store: Store) {
     guard let tab = store.state.tabs[tabId], store.state.peeks[tab.windowId]?.tabId == tabId else { return }
     NativeWindowShell.host(tab.windowId)?.scheduleLayoutProjection()
-    #if !SOLARA_NATIVE_ONLY
-    refreshInline(windowId: tab.windowId)
-    #endif
   }
 
   static func start() {
@@ -57,15 +44,6 @@ enum NativePeek {
     }
     _ = NativeStoreHandle.subscribeLifecycle { bindInlineStore() }
     bindInlineStore()
-    #if !SOLARA_NATIVE_ONLY
-    PageIssuer.lifecycleObservers.append { issuer, binding, name, payload in
-      guard name == "onFullscreen" || name == "onPagePhysicalReplaced" || name == "onCrashed" || name == "onDiscarded",
-        WorkspaceWrites.store === issuer.store, let id = issuer.store.state.tabs[binding.tabId]?.windowId else { return }
-      if name == "onFullscreen", payload["fullscreen"]?.bool == true { fullscreen[id] = binding.identity }
-      else if fullscreen[id] == binding.identity { fullscreen[id] = nil }
-      issuer.afterIngress { refreshInline(windowId: id) }
-    }
-    #endif
     PageIssuer.lifecycleObservers.append { issuer, binding, name, payload in
       guard ["onNavigationChange", "onSecurity", "onLoadError"].contains(name),
         NativeStoreHandle.ownsWorkspace, NativeStoreHandle.store === issuer.store,
@@ -87,9 +65,6 @@ enum NativePeek {
       loads[windowId] = load
       issuer.afterIngress {
         NativeWindowShell.host(windowId)?.scheduleLayoutProjection()
-        #if !SOLARA_NATIVE_ONLY
-        refreshInline(windowId: windowId)
-        #endif
       }
     }
     _ = PageRegistry.shared.observe { event in
@@ -122,68 +97,11 @@ enum NativePeek {
   private static func bindInlineStore() {
     let next = WorkspaceWrites.store
     guard inlineStore !== next else { return }
-    #if !SOLARA_NATIVE_ONLY
-    if let inlineSubscription { inlineStore?.unsubscribe(inlineSubscription) }
-    #endif
     inlineStore = next
     for host in Array(hosts.values) where host.store !== next || host.ownership != NativeStoreHandle.ownershipGeneration {
       end(host)
     }
-    #if !SOLARA_NATIVE_ONLY
-    inlineSubscription = next?.subscribe { commit in
-      let changes = commit.changes
-      guard !changes.tabs.isEmpty || !changes.windows.isEmpty || !changes.peeks.isEmpty
-        || ThemeScopeProjection.mayChange(changes) else { return }
-      Task { @MainActor in refreshInlineSlots() }
-    }
-    refreshInlineSlots()
-    #endif
   }
-
-  #if !SOLARA_NATIVE_ONLY
-  private static func refreshInlineSlots() {
-    for id in Set(inlineSlots.allObjects.compactMap(\.windowId)) { refreshInline(windowId: id) }
-  }
-
-  static func attachInline(_ slot: InlinePeekSlotView) {
-    guard slot.windowId != nil, slot.window != nil else { return }
-    inlineSlots.add(slot)
-    slot.refresh()
-  }
-
-  static func detachInline(_ slot: InlinePeekSlotView, windowId: String?) {
-    inlineSlots.remove(slot)
-    guard let windowId, let host = hosts[windowId], host.inline === slot else { return }
-    if !host.completeDismissalForRemount() { end(host) }
-    refreshInline(windowId: windowId)
-  }
-
-  static func refreshInline(windowId: String) {
-    guard let window = WindowHost.window(id: windowId), let content = window.contentView else { return }
-    let candidates = inlineSlots.allObjects.filter {
-      $0.windowId == windowId && $0.isReady && $0.window === window && $0.isDescendant(of: content)
-        && !$0.isHiddenOrHasHiddenAncestor && !$0.bounds.isEmpty
-    }
-    let slot = hosts[windowId]?.inline.flatMap { current in candidates.first { $0 === current } }
-      ?? candidates.max { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }
-    guard let slot else { return }
-    guard let store = WorkspaceWrites.store else {
-      if hosts[windowId]?.inline === slot { hosts.removeValue(forKey: windowId)?.end() }
-      return
-    }
-    let state = store.state
-    let full = fullscreen[windowId].flatMap { identity in
-      PageIssuer.shared?.binding(identity: identity).map { _ in identity.tabId }
-    }
-    let frame = slot.convert(slot.bounds, to: window.contentView)
-    let y = window.contentView?.isFlipped == true ? frame.minY : (window.contentView?.bounds.height ?? 0) - frame.maxY
-    let card = CGRect(x: frame.minX, y: y, width: frame.width, height: frame.height)
-    present(state, store: store, windowId: windowId, shell: nil, inline: slot, card: card, fullscreenTabId: full)
-    if let full, let host = hosts[windowId], host.inline === slot, let scope = host.receipt(), scope.peek.tabId != full {
-      host.dismiss(scope)
-    }
-  }
-  #endif
 
   static func install(_ state: BrowserState, shell: WindowShellView, fullscreenTabId: String?) {
     guard TabPoolHost.available, let store = WorkspaceWrites.store, shell.window != nil else { return }
@@ -230,9 +148,6 @@ enum NativePeek {
       end(host)
     }
     loads[windowId] = nil
-    #if !SOLARA_NATIVE_ONLY
-    fullscreen[windowId] = nil
-    #endif
   }
 
   static func backdropChanged(_ windowId: String) { hosts[windowId]?.refreshBackdrop() }
@@ -283,18 +198,6 @@ enum NativePeek {
       shell.view(in: .peek) === host.view, !host.view.needsLayout else { return false }
     return TabSlots.shared.container(for: .peek(windowId)) === host.view.pageSlot
   }
-
-  #if !SOLARA_NATIVE_ONLY
-  #if DEBUG
-  static func devRemountDismissingInline(_ windowId: String) -> Bool {
-    guard let host = hosts[windowId], let slot = host.inline, let parent = slot.superview,
-      let scope = host.receipt(), host.dismiss(scope) else { return false }
-    slot.removeFromSuperview()
-    parent.addSubview(slot)
-    return true
-  }
-  #endif
-  #endif
 
   static func sample(_ windowId: String) -> [String: Any]? {
     guard let host = hosts[windowId], let content = host.view.window?.contentView else { return nil }
@@ -662,96 +565,3 @@ private final class PeekHost {
     else { view.removeFromSuperview() }
   }
 }
-
-#if !SOLARA_NATIVE_ONLY
-@MainActor
-final class InlinePeekSlotView: ExpoView, InlinePeekSlot {
-  let onPlacement = EventDispatcher()
-  var windowId: String? {
-    didSet {
-      guard oldValue != windowId else { return }
-      NativePeek.detachInline(self, windowId: oldValue)
-      NativePeek.attachInline(self)
-    }
-  }
-  var backdrop = "" {
-    didSet { if oldValue != backdrop, let windowId { NativePeek.backdropChanged(windowId) } }
-  }
-  private weak var pageSlot: NSView?
-  private var placement: Placement?
-  private(set) var isReady = false
-
-  private struct Placement: Equatable {
-    let tabId: String
-    let sourceId: String
-    let size: NSSize
-    let fullscreen: Bool
-  }
-
-  override func viewDidMoveToWindow() {
-    super.viewDidMoveToWindow()
-    if window == nil { NativePeek.detachInline(self, windowId: windowId) }
-    else { NativePeek.attachInline(self) }
-  }
-
-  override func setFrameSize(_ size: NSSize) {
-    super.setFrameSize(size)
-    if bounds.size != size { setBoundsSize(size) }
-    needsLayout = true
-  }
-
-  override func layout() {
-    super.layout()
-    refresh()
-  }
-
-  override func didUpdateReactSubviews() {
-    mountGuests()
-  }
-
-  override func hitTest(_ point: NSPoint) -> NSView? {
-    let local = convert(point, from: superview)
-    guard bounds.contains(local), !isHiddenOrHasHiddenAncestor else { return nil }
-    return subviews.reversed().lazy.compactMap { $0.hitTest(local) }.first
-  }
-
-  func propsDidUpdate() {
-    isReady = true
-    refresh()
-  }
-
-  func refresh() {
-    guard isReady, let windowId else { return }
-    if bounds.size != frame.size { setBoundsSize(frame.size) }
-    NativePeek.refreshInline(windowId: windowId)
-  }
-
-  func placeGuests(in slot: NSView, peek: Peek, fullscreen: Bool) {
-    pageSlot = slot
-    let next = Placement(tabId: peek.tabId, sourceId: peek.sourceId, size: slot.bounds.size, fullscreen: fullscreen)
-    guard next != placement else { return }
-    placement = next
-    onPlacement(["tabId": next.tabId, "sourceId": next.sourceId, "width": next.size.width, "height": next.size.height, "fullscreen": fullscreen])
-  }
-
-  func removeGuests() {
-    pageSlot = nil
-    guard placement != nil else { return }
-    placement = nil
-    onPlacement(["tabId": NSNull()])
-  }
-
-  private func mountGuests() {
-    guard let pageSlot, let placement, let guests = value(forKey: "reactSubviews") as? [NSView] else { return }
-    for guest in guests where guest.superview !== pageSlot && guest.value(forKey: "nativeID") as? String == placement.tabId {
-      pageSlot.addSubview(guest)
-    }
-  }
-
-  func makeBackdrop() -> NSView? {
-    guard let data = backdrop.data(using: .utf8),
-      let props = (try? JSONSerialization.jsonObject(with: data)) as? NSDictionary else { return nil }
-    return EarlyBackdrop.make(props)
-  }
-}
-#endif

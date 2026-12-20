@@ -14,7 +14,7 @@ enum NativeSyncedWindows {
     guard let row = store.state.windows[window], let anchor = NativeWindowShell.host(window)?.shell,
       anchor.window != nil else { return }
     let profile = row.profileId
-    let names = Dictionary((SyncModule.presentation?.list("devices") ?? []).compactMap(SyncAdapter.device).map { ($0.id, $0.name) },
+    let names = Dictionary((SyncDriver.presentation?.list("devices") ?? []).compactMap(SyncAdapter.device).map { ($0.id, $0.name) },
       uniquingKeysWith: { first, _ in first })
     let list = store.state.primaryTabs[profile]
     let offers = store.state.windowOffers(profile, now: Date().timeIntervalSince1970 * 1000).filter { $0.origin != list?.objectDevice }
@@ -98,7 +98,7 @@ enum NativeSyncedWindows {
     let profile = Settings.defaultProfileID
     let offers = store.state.windowOffers(profile)
     guard let first = offers.first else { return false }
-    let names = Dictionary((SyncModule.presentation?.list("devices") ?? []).compactMap(SyncAdapter.device).map { ($0.id, $0.name) },
+    let names = Dictionary((SyncDriver.presentation?.list("devices") ?? []).compactMap(SyncAdapter.device).map { ($0.id, $0.name) },
       uniquingKeysWith: { first, _ in first })
     let list = SyncedWindowList(offers: offers, names: names, profile: profile, action: { _, _, _, _ in })
     return render(list, to: directory.appendingPathComponent("window-offers.png"))

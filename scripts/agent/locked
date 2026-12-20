@@ -1,12 +1,12 @@
 #!/bin/bash
-# The shared locks agents take in this checkout (xcodebuild, pod install, the Chromium build).
+# The shared locks agents take in this checkout (xcodebuild, the Chromium build).
 #
 #   scripts/agent/locked <name> [--wait SECS] [--as WHO] -- <command> [args…]   run one command holding it
 #   scripts/agent/locked <name> --take WHO [--ttl MIN] [--wait SECS]              hold it across several calls
 #   scripts/agent/locked <name> --release WHO                                   give back a --take
 #   scripts/agent/locked -h | --help                                            this text
 #
-# <name> is xcodebuild, pod, chromium, perflab (any timing measurement: benches, profiles; one at a time) or uitest.
+# <name> is xcodebuild, chromium, perflab (any timing measurement: benches, profiles; one at a time) or uitest.
 #   - uitest: one instance-launching UI test at a time across all agents. scripts/lib/instance.mjs takes it by
 #     itself on its first launch and holds it until that test and every instance it launched have exited (so after
 #     `ac launch`, until that instance quits); a node process it starts inherits the hold (AC_UITEST_STATE), and a
@@ -20,14 +20,9 @@
 #     AC_UITEST_WAIT (default 480 s) bounds the wait. The gate quits an instance, naming who launched it, once it has
 #     held the lock 10 minutes after its launcher exited (an `ac launch` left open) or 60 minutes while its launcher
 #     still runs (a hung test, which then fails); AC_UITEST_MAX_HOLD=<minutes>, set before the launch, raises both.
-#   - xcodebuild is one lock per derived data: builds with different -derivedDataPath run in parallel (the Podfile and
-#     the build phases keep each build's writes in its own folder); two into the same one take turns. A command
+#   - xcodebuild is one lock per derived data: builds with different -derivedDataPath run in parallel; two into the same one take turns. A command
 #     without -derivedDataPath (one run through `sh -c`, say) takes the single shared xcodebuild lock.
 #     scripts/agent/build-app is the quiet way to build the app.
-#   - pod covers pod install, pnpm install and edits to apps/browser/package.json; chromium covers ~/chromium-build.
-#   - The Pods directory is a readers-writer lock between them: any number of xcodebuild commands read it at once,
-#     a pod command rewrites it alone. A pod command waits for running builds to finish, and builds that start
-#     meanwhile wait for it, so it isn't starved.
 # The old pattern (`until mkdir /tmp/ac-<name>.lock; …; rmdir`)
 # left the lock behind whenever the shell was killed before its rmdir (a tool timeout, ⌃C), and every
 # other agent then waited forever. Here:
@@ -59,7 +54,7 @@ usage() {
 }
 
 name="${1:-}"
-case "$name" in -h | --help) help ;; xcodebuild | pod | chromium | perflab | uitest) ;; *) usage ;; esac
+case "$name" in -h | --help) help ;; xcodebuild | chromium | perflab | uitest) ;; *) usage ;; esac
 shift
 wait=500 as="" take="" release="" ttl=60
 while [[ $# -gt 0 && "$1" != "--" ]]; do
@@ -127,31 +122,6 @@ held_by_caller() {
   return 1
 }
 
-rw_perl='
-use Fcntl qw(:flock);
-my ($mode, $path, $timeout, @cmd) = @ARGV;
-open(my $fh, ">>", $path) or die "locked: cannot open $path: $!\n";
-my $deadline = time + ($timeout > 0 ? $timeout : 1);
-my $said = 0;
-until (flock($fh, ($mode eq "EX" ? LOCK_EX : LOCK_SH) | LOCK_NB)) {
-  if (time >= $deadline) {
-    print STDERR $mode eq "EX"
-      ? "locked: app builds still read the Pods after ${timeout}s; run this again once they finish\n"
-      : "locked: a pod install still rewrites the Pods after ${timeout}s\n";
-    exit 76;
-  }
-  print STDERR $mode eq "EX" ? "locked: waiting for running app builds to finish (they read the Pods)\n"
-    : "locked: waiting for a pod install to finish\n" unless $said++;
-  sleep 2;
-}
-my $pid = fork;
-defined $pid or die "locked: fork: $!\n";
-if (!$pid) { close $fh; exec { $cmd[0] } @cmd; die "locked: cannot run $cmd[0]: $!\n"; }
-for my $sig (qw(INT TERM HUP)) { $SIG{$sig} = sub { kill $sig, $pid }; }
-waitpid($pid, 0);
-exit(($? & 127) ? 128 + ($? & 127) : $? >> 8);
-'
-
 run() {
   AC_LOCKED_HELD="${AC_LOCKED_HELD:+$AC_LOCKED_HELD
 }$$ $kernel" AC_LOCKED_AS="$as" "$@" &
@@ -178,12 +148,6 @@ if [[ -z "${AC_LOCKED_INNER:-}" ]]; then
   fi
   start=$(now)
   deadline=$((start + wait))
-  if [[ $name == xcodebuild && -z "$take$release" ]]; then
-    AC_LOCKED_NO_RW=1 "$0" pod --wait "$wait" -- true 2>/dev/null || {
-      echo "locked: a pod install still holds the pod lock after ${wait}s; see $root/ac-pod.holder" >&2
-      exit 75
-    }
-  fi
   opts=(--wait "$wait" --ttl "$ttl")
   [[ -n "$take" ]] && opts+=(--take "$take")
   [[ -n "$as" ]] && opts+=(--as "$as")
@@ -213,16 +177,6 @@ fi
 deadline=${AC_LOCKED_DEADLINE:-$(($(now) + wait))}
 unset AC_LOCKED_INNER AC_LOCKED_DEADLINE
 
-rw=()
-if [[ -z "${AC_LOCKED_NO_RW:-}" && $# -gt 0 ]]; then
-  case $name in
-    pod) rw=(perl -e "$rw_perl" EX "$root/ac-pods.rw") ;;
-    xcodebuild) held_by_caller "$root/ac-pod.lockf" >/dev/null || rw=(perl -e "$rw_perl" SH "$root/ac-pods.rw") ;;
-  esac
-fi
-unset AC_LOCKED_NO_RW
-rw_timeout() { local left=$((deadline - $(now))); ((left < 1)) && left=1; echo "$left"; }
-
 if [[ -n "$release" ]]; then
   if taken_by "$release"; then
     rm -f "$holder"
@@ -242,7 +196,6 @@ fi
 
 if [[ -n "$as" ]] && taken_by "$as"; then
   renew
-  if [[ ${#rw[@]} -gt 0 ]]; then set -- "${rw[@]}" "$(rw_timeout)" "$@"; fi
   run "$@"
   status=$?
   taken_by "$as" && renew
@@ -288,5 +241,4 @@ trap cleanup EXIT
 record() { echo "pid $1 since $(date '+%H:%M:%S') in $PWD: ${cmd}" >"$holder"; }
 cmd="$*"
 on_start=record
-if [[ ${#rw[@]} -gt 0 ]]; then set -- "${rw[@]}" "$(rw_timeout)" "$@"; fi
 run "$@"

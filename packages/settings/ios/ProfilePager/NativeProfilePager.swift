@@ -1,9 +1,6 @@
 import AppKit
 import SolaraCore
 import SolaraShaders
-#if !SOLARA_NATIVE_ONLY
-import ExpoModulesCore
-#endif
 import Foundation
 import QuartzCore
 import SolaraModel
@@ -444,54 +441,6 @@ final class ProfileTintView: NSView {
     ["hidden": isHidden, "position": position, "pages": pages.enumerated().map { k, page in ["id": page.id, "opacity": Double(page.view.alphaValue), "look": page.look != nil] }]
   }
 }
-
-#if !SOLARA_NATIVE_ONLY
-public class ProfilePagerModule: Module {
-  public func definition() -> ModuleDefinition {
-    Name("SolaraProfilePager")
-
-    Function("active") { (windowId: String) -> Bool in
-      NativeWindowShell.enabled && NativeWindowShell.active(windowId)
-    }
-
-    AsyncFunction("switchTo") { (windowId: String, profileId: String) in
-      MainActor.assumeIsolated {
-        NativeProfilePager.select(windowId: windowId, profileId: profileId)
-      }
-    }.runOnQueue(.main)
-
-    AsyncFunction("step") { (windowId: String, delta: Int) in
-      MainActor.assumeIsolated {
-        if let host = NativeProfilePager.hosts[windowId] {
-          host.step(delta, wrap: true)
-        } else if let store = WorkspaceWrites.store, let window = ProfilePagerSelection(state: store.state, windowId: windowId),
-          let index = window.index, delta == -1 || delta == 1 {
-          let target = (index + delta + window.order.count) % window.order.count
-          _ = try? store.dispatch(Command("switchProfile", [.string(windowId), .string(window.order[target])]), origin: .native)
-        }
-      }
-    }.runOnQueue(.main)
-
-    AsyncFunction("describe") { (windowId: String) -> String in
-      MainActor.assumeIsolated { NativeProfilePager.describe(windowId) }
-    }.runOnQueue(.main)
-
-    AsyncFunction("devProfileWarmup") { (action: String) -> String in
-      #if DEBUG
-      return MainActor.assumeIsolated { NativeProfileWarmup.shared.dev(action) }
-      #else
-      return "null"
-      #endif
-    }.runOnQueue(.main)
-
-    #if DEBUG
-    AsyncFunction("devTrace") { (windowId: String, on: Bool) -> String in
-      MainActor.assumeIsolated { PagerTrace.toggle(windowId, on) }
-    }.runOnQueue(.main)
-    #endif
-  }
-}
-#endif
 
 #if DEBUG
 @MainActor

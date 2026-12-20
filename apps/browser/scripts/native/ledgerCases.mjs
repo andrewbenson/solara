@@ -21,7 +21,7 @@ const option = (name, fallback) => {
   return at < 0 ? fallback : args[at + 1];
 };
 const root = new URL("../../../../", import.meta.url);
-const ledger = await import(new URL("apps/browser/src/sync/passwordLedger.ts", root).href);
+const ledger = await import(new URL("apps/browser/test-fixtures/sync/passwordLedger.ts", root).href);
 const out = option("--out", new URL("native/SolaraKit/Tests/SolaraSyncTests/Cases/ledger.json.deflate", root).pathname);
 const runs = Number(option("--runs", "2000"));
 const firstSeed = Number(option("--seed", "1"));
@@ -166,7 +166,7 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
   });
   const text = JSON.stringify({ cases });
   writeFileSync(out, deflateRawSync(Buffer.from(text)));
-  if (!option("--out", null)) pinSources("Cases/ledger.json.deflate", ["apps/browser/src/sync/passwordLedger.ts"]);
+  if (!option("--out", null)) pinSources("Cases/ledger.json.deflate", ["apps/browser/test-fixtures/sync/passwordLedger.ts"]);
   const modes = cases.reduce((m, c) => ((m[c.output.judge.mode] = (m[c.output.judge.mode] ?? 0) + 1), m), {});
   const deleted = cases.filter((c) => c.output.judge.deletedBeforeUpgrade.length).length;
   const emptied = cases.filter((c) => c.output.judge.mode === "upgrade" && !c.input.local.length && c.input.records.some(([, r]) => r.v)).length;

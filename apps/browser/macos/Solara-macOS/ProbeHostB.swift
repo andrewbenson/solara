@@ -1367,11 +1367,7 @@ enum ProbeHostB {
       var result = await PageMuteRead.snapshot(id, webKit: tab.engine == "webkit", clear: action == "clearPageMute")
       result["stored"] = tab.muted
       result["ready"] = store.pageFacts(id)?.ready != nil
-      #if SOLARA_NATIVE_ONLY
       result["reactNative"] = false
-      #else
-      result["reactNative"] = ReactNativeLaunch.startsThisLaunch
-      #endif
       return result
     case "closeCommandPanel":
       guard Set(args.keys) == ["action", "windowId"] else { throw ProbeFailure.invalidArgument }

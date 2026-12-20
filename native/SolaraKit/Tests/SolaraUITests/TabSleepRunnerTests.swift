@@ -302,7 +302,7 @@ import Testing
     #expect(fixture.commands.isEmpty)
     #expect(issuer.protectionKnown(binding))
     let descriptor = try #require(fixture.pages.descriptors.first)
-    if !ReactNativeLaunch.startsThisLaunch { #expect(!runner.canFreeze(descriptor)) }
+    #expect(!runner.canFreeze(descriptor))
     runner.setMemoryPressure(.critical)
     #expect(await runner.sweep() == ["target0"])
     #expect(fixture.commands["target0"] == [.reasonsNotToSleep, Self.workProbe, .sleepIfEligible(false)])
@@ -473,7 +473,7 @@ import Testing
     let page = try #require(fixture.pages.descriptors.first)
     #expect(page.protectionKnown)
     #expect(page.ready?.browserId == 100)
-    #expect(runner.canFreeze(page) == ReactNativeLaunch.startsThisLaunch)
+    #expect(!runner.canFreeze(page))
     if timing.manual { #expect(await runner.sleepOnRequest("target0") == false) }
     else { #expect(await runner.sweep().isEmpty) }
     withExtendedLifetime((owner, replacementOwner)) {}

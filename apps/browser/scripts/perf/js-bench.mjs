@@ -4,17 +4,11 @@
 // (React commits and renders, store updates, native→JS tasks, timers, document writes), counted by the opt-in probe
 // in src/lib/perfProbe.ts. Gate recipe and the other benches: docs/perf/README.md.
 //
-//   node js-bench.mjs bundle <outDir> [--profiling 1]
-//       Builds the production JS bundle of the current tree (metro, --dev false) and compiles it with
-//       hermesc, as the Release build does. Prints sizes and the biggest packages. --profiling 1 bundles
-//       React's profiling renderer, which times each component's render (render-bench.mjs uses it).
 //   node js-bench.mjs run --app <Debug or Release Solara.app> --bundle <main.jsbundle> --label <name> [flags]
-//       Clones the app (APFS clone), swaps in the bundle, and for each run seeds a fresh data folder
 //       (seed.mjs: 200 tabs, 5000 history entries, 1000 bookmarks), launches a hidden instance, runs
 //       the scenarios of bench-app.js through the dev harness and quits it. Writes <out>/<label>.json.
 //       Native sidebar scenarios require native sidebar/pager ownership and test facilities with a scratch data dir.
 //       Release hover needs the native devSetPointer notification path (older Release apps return false).
-//       Debug apps use Metro; use Release with its matching production bundle for comparable JS costs.
 //       The bundle must match the app's NATIVE_API_VERSION; a release's own is <app>/Contents/Resources/main.jsbundle.
 //         --runs <n>           launches, one per run (default 5)
 //         --scenarios <a,b>    of: startup, persistence, idle, typing, switchTabs, openClose, scroll, pageLoad, hover,
@@ -85,8 +79,6 @@ import { writeSeed } from "./seed.mjs";
 import { NATIVE_WORK_REVISION, nativeWorkCounts, validateNativeWork, validateNativeWorkAppend } from "./native-work.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const appDir = resolve(here, "../..");
-const repo = resolve(appDir, "../..");
 const defaultOut = process.env.AC_PERF_OUT ?? "/tmp/ac-perf-js";
 const BENCH_REVISION = 9;
 
@@ -111,71 +103,6 @@ const pct = (xs, p) => {
 const sum = (o) => Object.values(o ?? {}).reduce((a, b) => a + b, 0);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export function bundle(outDir, { profiling = false } = {}) {
-  mkdirSync(outDir, { recursive: true });
-  const js = join(outDir, "main.js");
-  const hbc = join(outDir, "main.jsbundle");
-  const rn = join(repo, "node_modules/react-native-macos");
-  execFileSync(
-    process.execPath,
-    [
-      join(rn, "scripts/bundle.js"), "bundle", "--entry-file", "index.js", "--platform", "macos", "--dev", "false",
-      "--minify", "false", "--bundle-output", js, "--sourcemap-output", `${js}.map`, "--assets-dest", join(outDir, "assets"),
-      "--config-cmd", `'${process.execPath}' '${join(rn, "cli.js")}' config`,
-    ],
-    { cwd: appDir, stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, ...(profiling ? { AC_REACT_PROFILING: "1" } : {}) } },
-  );
-  const hermesc = join(appDir, "macos/Pods/hermes-engine/destroot/bin/hermesc");
-  execFileSync(hermesc, ["-emit-binary", "-max-diagnostic-width=80", "-O", "-out", hbc, js], { stdio: "inherit" });
-  const sizes = { js: statSync(js).size, hbc: statSync(hbc).size, packages: packageSizes(js) };
-  writeFileSync(join(outDir, "sizes.json"), JSON.stringify(sizes, null, 2));
-  console.log(`JS ${(sizes.js / 1024).toFixed(0)} KB, Hermes bytecode ${(sizes.hbc / 1024).toFixed(0)} KB`);
-  for (const [name, bytes] of Object.entries(sizes.packages).slice(0, 15)) console.log(`  ${(bytes / 1024).toFixed(0).padStart(6)} KB  ${name}`);
-  return sizes;
-}
-
-function packageSizes(js) {
-  const map = JSON.parse(readFileSync(`${js}.map`, "utf8"));
-  const lines = readFileSync(js, "utf8").split("\n");
-  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  const decode = (seg) => {
-    const out = [];
-    let value = 0;
-    let shift = 0;
-    for (const ch of seg) {
-      const d = chars.indexOf(ch);
-      value += (d & 31) << shift;
-      if (d & 32) shift += 5;
-      else {
-        out.push(value & 1 ? -(value >> 1) : value >> 1);
-        value = 0;
-        shift = 0;
-      }
-    }
-    return out;
-  };
-  const bytes = new Array(map.sources.length).fill(0);
-  let source = 0;
-  map.mappings.split(";").forEach((line, row) => {
-    let col = 0;
-    const segs = line ? line.split(",").map(decode) : [];
-    const cols = segs.map((seg) => (col += seg[0]));
-    const length = lines[row]?.length ?? 0;
-    segs.forEach((seg, i) => {
-      if (seg.length < 2) return;
-      source += seg[1];
-      bytes[source] += Math.max(0, (cols[i + 1] ?? length) - cols[i]);
-    });
-  });
-  const byPackage = {};
-  map.sources.forEach((src, i) => {
-    const m = /node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(src);
-    const key = m ? m[1] : /(apps\/browser\/src|packages\/[^/]+)/.exec(src)?.[1] ?? "other";
-    byPackage[key] = (byPackage[key] ?? 0) + bytes[i];
-  });
-  return Object.fromEntries(Object.entries(byPackage).sort((a, b) => b[1] - a[1]));
-}
-
 function pidsOf(binary) {
   const r = spawnSync("ps", ["-ww", "-ax", "-o", "pid=", "-o", "command="], { encoding: "utf8", timeout: 5000 });
   return r.stdout
@@ -196,13 +123,13 @@ const alive = (pid) => {
 
 
 export async function launch(app, dataDir, port, instrumentation = {}) {
+  if (!existsSync(join(app, "Contents/Resources/main.jsbundle"))) throw new Error("Expected an archived app with its own bundle");
   const binary = binaryOf(realpathSync(app));
   writeSwitches(dataDir, process.env.SOLARA_SWITCHES);
   if (pidsOf(binary).length) throw new Error(`an instance of ${app} is already running`);
   const env = {
     ...instrumentation,
     SOLARA_REACT_NATIVE: "1", SOLARA_BACKGROUND: "1", SOLARA_DRAW_WINDOWS: "1", SOLARA_DATA_DIR: dataDir, SOLARA_REMOTE_DEBUGGING_PORT: String(port),
-    SOLARA_JS_LOCATION: `localhost:${process.env.METRO_PORT ?? 8081}`,
     SOLARA_NATIVE_BOOKMARKS: process.env.SOLARA_NATIVE_BOOKMARKS ?? "1",
     ...(process.env.SOLARA_SWITCHES ? { SOLARA_SWITCHES: process.env.SOLARA_SWITCHES } : {}),
     ...Object.fromEntries(Object.entries(process.env).filter(([k]) => ["SOLARA_NATIVE_SHELL", "SOLARA_NATIVE_PAGES_POOL", "SOLARA_NATIVE_TOP_STRIP", "SOLARA_NATIVE_BOOKMARKS_BAR", "SOLARA_NATIVE_BOOKMARKS", "SOLARA_NATIVE_SERVICES", "SOLARA_NATIVE_SIDEBAR_ADDRESS"].includes(k))),
@@ -298,8 +225,7 @@ async function run() {
   rmSync(dirname(clone), { recursive: true, force: true });
   mkdirSync(dirname(clone), { recursive: true });
   execFileSync("cp", ["-cR", app, clone]);
-  const swapped = join(clone, "Contents/Resources/main.jsbundle");
-  cpSync(jsbundle, swapped);
+  if (!readFileSync(join(app, "Contents/Resources/main.jsbundle")).equals(readFileSync(jsbundle))) throw new Error("Use the archive’s own bundle");
   resignForBench(app, clone, { extra: ["com.apple.security.cs.allow-dyld-environment-variables"] });
   const watchdog = stallLibrary(join(out, "tools"));
   const version = execFileSync("/usr/libexec/PlistBuddy", ["-c", "Print CFBundleShortVersionString", join(clone, "Contents/Info.plist")], { encoding: "utf8" }).trim();
@@ -528,8 +454,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   if (command === "help" || command === "--help" || command === "-h" || "help" in flags) {
     const lines = readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1);
     console.log(lines.slice(0, lines.findIndex((l) => !l.startsWith("//"))).map((l) => l.replace(/^\/\/ ?/, "")).join("\n"));
-  } else if (command === "bundle") bundle(positional[0] ?? join(defaultOut, "bundle"), { profiling: !!flags.profiling });
-  else if (command === "run") await run();
+  } else if (command === "run") await run();
   else if (command === "compare") compare(positional[0], positional[1]);
   else if (command === "summary") {
     const report = JSON.parse(readFileSync(positional[0], "utf8"));
@@ -537,7 +462,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     writeFileSync(positional[0], JSON.stringify(report, null, 2));
     printSummary(report.summary);
   } else {
-    console.error("usage: js-bench.mjs bundle <outDir> [--profiling 1] | run --app … --bundle … --label … | compare <a.json> <b.json> | summary <a.json> (--help)");
+    console.error("usage: js-bench.mjs run --app … --bundle … --label … | compare <a.json> <b.json> | summary <a.json> (--help)");
     process.exit(64);
   }
 }

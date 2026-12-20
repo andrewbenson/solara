@@ -108,7 +108,7 @@ final class NativeNewTabPage: NSView {
 
   private func updateSyncMoveReminder() async {
     guard canShowSyncMoveNotice else { return }
-    let eligible = await SyncModule.canMoveSyncFolder()
+    let eligible = await SyncDriver.canMoveSyncFolder()
     guard !Task.isCancelled else { return }
     guard eligible else { dismissSyncMoveNotice(); return }
     guard canShowSyncMoveNotice, NativeNewTabNotices.shared.claimSyncFolderMoveNotice(at: Date()) else { return }

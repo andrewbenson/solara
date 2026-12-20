@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, copyFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
-import { frontApp, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, frontApp, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const [appArg, outArg] = args.filter((arg) => !arg.startsWith("--"));
@@ -199,7 +199,7 @@ const exercise = async (leg, label, windowId, tabId) => {
     await until("find opened", ({ find }) => find[tabId]?.open);
     const rows = await until("find mounted", async () => (await getBar(tabId)) && rendering(tabId));
     assert.equal(rows.length, 1, JSON.stringify(rows));
-    assert.equal((await instance.probe("storeUnavailable.state")).reactNativeStarted, false);
+    assertNativeLaunch(await instance.probe("storeUnavailable.state"));
 
     const focused = await until("find field focus", () => inspect(windowId).then((r) => /TextView|TextField/.test(r.firstResponder) && r));
     return { result, focused, rows };

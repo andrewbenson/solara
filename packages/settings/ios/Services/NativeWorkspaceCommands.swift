@@ -117,9 +117,6 @@ enum NativeWorkspaceCommands {
   }
 
   private static func openExternalLinks(_ urls: [String], pointer: NSPoint, profileId: String?) -> Bool {
-    #if !SOLARA_NATIVE_ONLY
-    guard !ReactNativeLaunch.startsThisLaunch || SolaraCoreHost.launchLinksReady else { return false }
-    #endif
     guard let store = WorkspaceWrites.store else { return false }
     guard let epoch = WindowHost.workspaceActivationEpoch else { return true }
     let generation = NativeStoreHandle.ownershipGeneration

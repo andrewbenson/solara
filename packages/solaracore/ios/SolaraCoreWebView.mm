@@ -358,21 +358,6 @@ static BOOL LandsInWebContent(NSEvent *event) {
   return !hit || InWebContent(hit);
 }
 
-#if !defined(SOLARA_NATIVE_ONLY)
-static NSNumber *ControlTag(NSResponder *responder) {
-  if (![responder isKindOfClass:NSView.class] || !((NSView *)responder).window || InWebContent((NSView *)responder)) return nil;
-  if (![responder respondsToSelector:NSSelectorFromString(@"reactTag")]) return nil;
-  id tag = [responder valueForKey:@"reactTag"];
-  return [tag isKindOfClass:NSNumber.class] && [tag integerValue] > 0 ? tag : nil;
-}
-
-static NSNumber *ControlKeyTarget(NSEvent *event) {
-  const NSEventModifierFlags chord = NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption;
-  if (event.isARepeat || (event.keyCode != 49 && event.keyCode != 36 && event.keyCode != 76) || (event.modifierFlags & chord)) return nil;
-  return ControlTag(event.window.firstResponder);
-}
-#endif
-
 static void RecordControlPress(NSTimeInterval at, NSInteger window, NSNumber *target) {
   NSMutableArray<NSDictionary *> *presses = ControlPresses();
   NSMutableDictionary *press = [@{@"at" : @(at), @"window" : @(window)} mutableCopy];
@@ -381,34 +366,13 @@ static void RecordControlPress(NSTimeInterval at, NSInteger window, NSNumber *ta
   if (presses.count > kControlPressesKept) [presses removeObjectAtIndex:0];
 }
 
-#if !defined(SOLARA_NATIVE_ONLY)
-static BOOL (*gReactPerformPress)(id, SEL);
-
-static void InstallAccessibilityPressRecord() {
-  Class reactView = NSClassFromString(@"RCTView");
-  Method method = reactView ? class_getInstanceMethod(reactView, @selector(accessibilityPerformPress)) : nil;
-  if (!method || gReactPerformPress) return;
-  IMP recording = imp_implementationWithBlock(^BOOL(NSView *view) {
-    if (NSNumber *target = ControlTag(view)) RecordControlPress(NSProcessInfo.processInfo.systemUptime, view.window.windowNumber, target);
-    return gReactPerformPress(view, @selector(accessibilityPerformPress));
-  });
-  gReactPerformPress = (BOOL (*)(id, SEL))method_setImplementation(method, recording);
-}
-#endif
-
 static void InstallControlPressMonitor() {
   static id monitor;
   if (monitor) return;
-#if !defined(SOLARA_NATIVE_ONLY)
-  InstallAccessibilityPressRecord();
-#endif
   monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseUp | NSEventMaskKeyDown
                                                   handler:^NSEvent *(NSEvent *event) {
                                                     if (!event.window) return event;
                                                     if (event.type == NSEventTypeKeyDown) {
-#if !defined(SOLARA_NATIVE_ONLY)
-                                                      if (NSNumber *target = ControlKeyTarget(event)) RecordControlPress(event.timestamp, event.windowNumber, target);
-#endif
                                                     } else if (!LandsInWebContent(event)) {
                                                       RecordControlPress(event.timestamp, event.windowNumber, nil);
                                                     }
@@ -1179,30 +1143,6 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
                                                                                seconds:seconds > 0 ? seconds : kNeighbourPagesAwakeSeconds
                                                                              committed:![note.userInfo[@"speculative"] boolValue]];
                                               }];
-#if !defined(SOLARA_NATIVE_ONLY)
-  [NSNotificationCenter.defaultCenter addObserverForName:@"RCTBridgeWillReloadNotification"
-                                                  object:nil
-                                                   queue:nil
-                                              usingBlock:^(NSNotification *) {
-                                                void (^park)(void) = ^{
-                                                  NSMapTable<NSString *, SolaraCoreWebView *> *views = [NSMapTable strongToWeakObjectsMapTable];
-                                                  NSMutableDictionary<NSString *, SolaraCoreTab *> *handed = [NSMutableDictionary dictionary];
-                                                  for (SolaraCoreWebView *view in LiveViews().allObjects) {
-                                                    if (!view->_tab || view->_tab.closed || !view->_transferKey.length || view.owned) continue;
-                                                    view->_handingOff = YES;
-                                                    [views setObject:view forKey:view->_transferKey];
-                                                    handed[view->_transferKey] = view->_tab;
-                                                  }
-                                                  [SolaraCoreTabParking holdAcrossReload:handed
-                                                                                expired:^(NSString *key, SolaraCoreTab *tab) {
-                                                                                  if (SolaraCoreWebView *view = [views objectForKey:key]; view && view->_tab == tab)
-                                                                                    view->_handingOff = NO;
-                                                                                }];
-                                                };
-                                                if (NSThread.isMainThread) park();
-                                                else dispatch_async(dispatch_get_main_queue(), park);
-                                              }];
-#endif
 }
 
 - (instancetype)initWithFrame:(NSRect)frameRect {

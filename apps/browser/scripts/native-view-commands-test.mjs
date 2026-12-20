@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appArg, outputArg] = process.argv.slice(2);
 assert.ok(appArg && outputArg, "usage: node apps/browser/scripts/native-view-commands-test.mjs <Debug app> <fresh output directory>");
@@ -36,7 +36,7 @@ async function until(label, accept, ms = 12000) {
 }
 
 async function handledNatively(label) {
-  assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false, `${label}: React Native started`);
+  assertNativeLaunch(await app.probe("storeUnavailable.state"));
 }
 
 function pass(label, details = {}) {

@@ -1,12 +1,12 @@
-import { explicitWorkspaceFixture } from "../../src/test-native/workspaceFixture";
+import { explicitWorkspaceFixture } from "../../test-fixtures/test-native/workspaceFixture";
 import type { Download } from "@solara/solaracore";
 import type { StateCreator } from "zustand";
 import type { BrowserState } from "./legacyWorkspace";
 import { engineProfile, isIncognitoProfile, privateSession } from "./model";
 import { linkProfileOf } from "./small";
 import type { FindState, NewTabTarget, WindowUi } from "./types";
-import { commandBarFocus, expectFocus } from "../../src/lib/focusClaims";
-import { nativeSafeMode, nativeWrite } from "../../src/store/nativeStore";
+import { commandBarFocus, expectFocus } from "../../test-fixtures/lib/focusClaims";
+import { nativeSafeMode, nativeWrite } from "../../test-fixtures/store/nativeStore";
 
 export type UiSlice = {
   ui: {

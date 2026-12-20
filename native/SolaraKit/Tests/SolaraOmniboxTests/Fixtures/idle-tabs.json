@@ -1,9 +1,8 @@
 {
   "sourceHashes": {
-    "../../../apps/browser/src/components/omnibox/dropdownStart.ts": "df0e20cbdcaf63e009241de5fe35c22143ae743049ba80fef2ce6acca0ab6cdc",
-    "../../../apps/browser/src/store/tabShare.ts": "ee03b5b69bd1c612b8d79cae71ff573f7d3e48fd1c5c9b1310abd6b0cc4c8cc3",
-    "../../../apps/browser/src/store/pinMirror.ts": "a95487e81a04948ab720f4e46425b221d716852f1c08bbde998f3a24ab50e454",
-    "../../../apps/browser/src/components/sidebar/actions.ts": "c2316868b0e3f4d3a0e8fbee67d3c8a86313c46cdda2b188359ce88616099392",
+    "../../../apps/browser/test-fixtures/workspace/tabShare.ts": "4e1aec8038c127cc3b00b3a7f480af3c4822a334708ab2457119c2b1836a6b96",
+    "../../../apps/browser/test-fixtures/workspace/pinMirror.ts": "bcdb2dca4ef4b9e9f28f87f31f648239fdf599994a872376248c0ba17a2e3f9c",
+    "../../../apps/browser/test-fixtures/components/sidebar/actions.ts": "51c80d8c20f6f2604bbc979a9e81f26774c9c79e91d77d92979f06cfbf05aa68",
     "../../../packages/core/src/openTabs.ts": "097b0cfa7d407fd3f5222330e92f7b4b1b3425f1ff66671a92ec7362f3f17740"
   },
   "cases": [

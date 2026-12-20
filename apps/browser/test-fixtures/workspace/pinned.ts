@@ -5,13 +5,13 @@ import { makeTab, newId, pinnedFirst, without } from "./model";
 import { groupChoiceKey, noteRemotePinDeletion, orderChoiceKey, placeChoiceKey, type PinSyncEntry } from "./organize";
 import { adoptParkedPins, parkWindowPins } from "./parkedPins";
 import { arrangeParked, arrangePinnedArea, parkedAnchors, parkedAreaKeys, pinnedAnchors, pinnedAreaKeys } from "./pinnedArea";
-import { fromSync } from "../../src/store/pinOrderChoices";
+import { fromSync } from "../../test-fixtures/store/pinOrderChoices";
 import { pinnedGroupMembers } from "./pinHomes";
 import { pinKeyOf } from "./pinMirror";
 import { removeTabs } from "./tabs";
 import { tileFolderOf, withTileFolder } from "./tileFolders";
 import type { Tab, TabGroup, TileFolder } from "./types";
-import { fromLegacy } from "../../src/legacy";
+import { fromLegacy } from "../legacy";
 
 const inTodaysNames = (adapter: Adapter): Adapter => ({
   ...adapter,

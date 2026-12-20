@@ -1,8 +1,8 @@
 import { canonical, type Adapter, type Clock } from "@solara/sync";
 import { useBrowser, type BrowserState } from "./legacyWorkspace";
 import { pinnedGroupMembers } from "./pinHomes";
-import { applyingFromSync } from "../../src/store/syncOrigin";
-import type { EditJournal } from "../../src/sync/editJournal";
+import { applyingFromSync } from "../../test-fixtures/store/syncOrigin";
+import type { EditJournal } from "../../test-fixtures/sync/editJournal";
 
 export type JournaledAdapter = {
   scope: string;

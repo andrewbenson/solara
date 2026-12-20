@@ -183,13 +183,13 @@ async function environment(prefix, sharedFolderOps) {
     chooseFolder: async () => null,
   };
   globalThis.acTestNativeModules = { SolaraSyncAdapter: native };
-  await import(pathToFileURL(join(app, "src/test-loader.mjs")).href);
+  await import(pathToFileURL(join(app, "test-fixtures/test-loader.mjs")).href);
   registerHooks({
     load(url, context, next) {
       const loaded = next(url, context);
       if (loaded.source == null) return loaded;
       let source = typeof loaded.source === "string" ? loaded.source : new TextDecoder().decode(loaded.source);
-      if (url.includes("/src/sync/engine.ts")) {
+      if (url.includes("/test-fixtures/sync/engine.ts")) {
         if (process.env.ORACLE_ENGINE) source = readFileSync(process.env.ORACLE_ENGINE, "utf8");
         source = source.replace(
           "if (profiles.length && (await probeExtensionSync(profiles[0]!))) watchExtensionIntents(profiles);",
@@ -216,7 +216,7 @@ async function environment(prefix, sharedFolderOps) {
           }
         }
         source += `\nglobalThis.__engineMemory = () => ({ loaded, doc, savedJson, stateGeneration: typeof stateGeneration === "undefined" ? null : stateGeneration, written: typeof written !== "undefined" && !!written, compactNext: typeof compactNext !== "undefined" && compactNext, journal, forcePasswords, running, again, sealing: !!sealing, passwords: Object.fromEntries([...passwordAdapters].map(([k, a]) => [k, a.__replayMemory?.() ?? null])), extensions: [...extensionAdapters.keys()] });\nglobalThis.__engineUi = useSync;\nglobalThis.__engineBaselines = () => baselines;\n`;
-      } else if (url.endsWith("/src/sync/adapters.ts")) {
+      } else if (url.endsWith("/test-fixtures/sync/adapters.ts")) {
         source = source.replace('  return {\n    prefix: "pw:",', '  return {\n    __replayMemory: () => ({ lastRead, quietUntil, created: [...created] }),\n    prefix: "pw:",');
       } else if (url.endsWith("/test-fixtures/workspace/model.ts")) {
         source += "\nglobalThis.__modelMemory = { read: () => ({ launch, counter, navSeq }) };\n";
@@ -242,21 +242,21 @@ async function environment(prefix, sharedFolderOps) {
     recordCall("probeExtensionSync", [profile], answer);
     return answer;
   };
-  const shell = await import(pathToFileURL(join(app, "src/test-native/index.ts")).href);
+  const shell = await import(pathToFileURL(join(app, "test-fixtures/test-native/index.ts")).href);
   shell.current.device = prefix || "local";
   shell.passwordStores.set(shell.current.device, new Map());
   shellFake.logins = () => [...shell.passwordStores.get(shell.current.device).values()];
   if (process.env.ORACLE_REDESIGN) {
     const marks = new WeakMap();
     const loginData = () => shell.passwordStores.get(shell.current.device);
-    const { withSealedPasswords } = await import(pathToFileURL(join(app, "src/sync/redesign/fakeSeal.mjs")).href);
+    const { withSealedPasswords } = await import(pathToFileURL(join(app, "test-fixtures/sync/redesign/fakeSeal.mjs")).href);
     withSealedPasswords(native, () => shell.solaraCoreNativeModules.SolaraCEF, () => marks.get(loginData()) ?? null);
     globalThis.acTestEngineCall = (name, _profile, args) => {
       if (name !== "ac_passwords_mark") return undefined;
       marks.set(loginData(), args.value);
       return { ok: true };
     };
-    (await import(pathToFileURL(join(app, "src/sync/redesignSwitch.ts")).href)).syncRedesign.on = true;
+    (await import(pathToFileURL(join(app, "test-fixtures/sync/redesignSwitch.ts")).href)).syncRedesign.on = true;
   }
   const disk = new Map();
   const staged = new Map();
@@ -327,9 +327,9 @@ async function environment(prefix, sharedFolderOps) {
     })();
     return holds(opened("sync-journal.nns")?.journal?.[scope]) || holds(batches) || holds(state?.[scope]?.journal);
   };
-  const { sealedState } = await import(pathToFileURL(join(app, "src/sync/sealedState.mjs")).href);
+  const { sealedState } = await import(pathToFileURL(join(app, "test-fixtures/sync/sealedState.mjs")).href);
   const { useBrowser } = await import(pathToFileURL(join(app, "test-fixtures/workspace/legacyWorkspace.ts")).href);
-  const { encodeArgs } = await import(pathToFileURL(join(app, "../../packages/store/src/encode.ts")).href);
+  const { encodeArgs } = await import(pathToFileURL(join(app, "../../apps/browser/test-fixtures/modules/store/encode.ts")).href);
   const S = () => useBrowser.getState();
   S().hydrate({});
   useBrowser.setState({ bookmarksReady: { default: true }, historyReady: { default: true }, history: { default: [] } });
@@ -356,7 +356,7 @@ async function environment(prefix, sharedFolderOps) {
     inFlight.splice(0);
     heldNatives.clear();
     nativeGates.splice(0);
-    engine = await import(`${pathToFileURL(join(app, "src/sync/engine.ts")).href}?${prefix}${++launches}`);
+    engine = await import(`${pathToFileURL(join(app, "test-fixtures/sync/engine.ts")).href}?${prefix}${++launches}`);
     const ui = globalThis.__engineUi;
     unsubscribe = ui.subscribe((state) => calls?.push({ publish: plain(state) }));
   };

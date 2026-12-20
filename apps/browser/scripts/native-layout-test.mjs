@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 import { validateWindowContract } from "./perf/native-work.mjs";
 
 const appPath = process.argv[2];
@@ -114,7 +114,7 @@ async function nativeChecks() {
   assert.deepEqual(await browserIdentities(), splitBrowsers);
   pages = splitPages;
   pageRegistrations = splitRegistrations;
-  assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false);
+  assertNativeLaunch(await app.probe("storeUnavailable.state"));
   for (const changes of [{ sidebarIconsOnly: true }, { tabLayout: "top" }, { tabLayout: "sidebar", sidebarIconsOnly: false, addressBar: "sidebar" }, { addressBar: "toolbar" }]) {
     await layout("settings", { settings: changes });
     await sleep(700);

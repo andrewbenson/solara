@@ -43,7 +43,7 @@ import { createServer as createHttpsServer } from "node:https";
 import { basename, join, resolve } from "node:path";
 import { X509Certificate, createHash, createSign, generateKeyPairSync, randomUUID } from "node:crypto";
 import { crc32, deflateSync, inflateSync } from "node:zlib";
-import { attach as attachInstance, crashReportsForInstance, devtools, launch as launchInstance, onScreenWindows as windowsOf, reporter, screenLocked, session as fixtureSession, sleep, temporaryData } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, attach as attachInstance, crashReportsForInstance, devtools, launch as launchInstance, onScreenWindows as windowsOf, reporter, screenLocked, session as fixtureSession, sleep, temporaryData } from "../../../scripts/lib/instance.mjs";
 
 // MARK: What each check needs
 
@@ -809,7 +809,7 @@ const bookmarkRefusals = async () => {
   out.push((await drive("bookmarkRefusals")).library, !(await instance.probe("storeUnavailable.state")).reactNativeStarted);
   return { out, same: before === (await writerSnapshot("default")).document };
 };
-const nativeOnly = async () => assert.equal((await instance.probe("storeUnavailable.state")).reactNativeStarted, false);
+const nativeOnly = async () => assertNativeLaunch(await instance.probe("storeUnavailable.state"));
 const mediaRows = async (kind, windowId) => (await drive("mediaRows", { kind, ...(windowId ? { windowId } : {}) })).json;
 const commandMenu = ({ command, windowId, arg }) => drive("workspaceCommand", { command, windowId: windowId ?? mainWindow, argument: arg });
 const nativePage = async tabId => drive("pageDetails", { tabId });

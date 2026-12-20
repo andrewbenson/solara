@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { inflateSync } from "node:zlib";
-import { launch, reporter, screenLocked, screenLockedPending, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, launch, reporter, screenLocked, screenLockedPending, session, sleep } from "../../../scripts/lib/instance.mjs";
 import { fixturePage } from "../../../scripts/lib/fixture-html.mjs";
 import { mediaPickerFrames } from "./lib/media-picker-frames.mjs";
 
@@ -78,7 +78,7 @@ const media = () => mediaProbe(app, "w1", nativePollDeadline === null ? 5000 : 1
 const drive = (...args) => media().drive(...args);
 const settle = sleep;
 const probe = (kind) => media().rows(kind);
-const nativeOnly = async () => assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false);
+const nativeOnly = async () => assertNativeLaunch(await app.probe("storeUnavailable.state"));
 const hover = (p) => media().hover("w1", p);
 const click = (p) => media().click("w1", p);
 const indicator = (shown) => drive("mediaIndicator", { shown });

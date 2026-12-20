@@ -27,21 +27,21 @@ public enum SyncSuiteProbe {
     let profile = Settings.defaultProfileID
     switch action {
     case "create":
-      let error = await SyncModule.createFromSettings(folder: folder, inspectionID: nil)
+      let error = await SyncDriver.createFromSettings(folder: folder, inspectionID: nil)
       return ["ok": error == nil, "error": error as Any? ?? NSNull()]
     case "reviewFolderMove":
-      let review = try await SyncModule.reviewSyncFolderMove()
+      let review = try await SyncDriver.reviewSyncFolderMove()
       return ["eligible": review != nil, "devices": (review?.devices ?? []).map {
         ["id": $0.id, "name": $0.name, "version": $0.version as Any? ?? NSNull()]
       }]
     case "moveFolder":
       guard env["SOLARA_SYNC_CONTAINER_DOCUMENTS"] != nil,
-        let review = try await SyncModule.reviewSyncFolderMove() else { return ["ok": false] }
-      let error = await SyncModule.moveSyncFolder(installation: review.installation)
+        let review = try await SyncDriver.reviewSyncFolderMove() else { return ["ok": false] }
+      let error = await SyncDriver.moveSyncFolder(installation: review.installation)
       return ["ok": error == nil, "error": error as Any? ?? NSNull()]
     case "stop":
-      guard let installation = SyncModule.presentation?["installation"] as? String, let deleteData = args["deleteData"] as? Bool else { return ["ok": false] }
-      return ["ok": await SyncModule.stopFromSettings(deleteData: deleteData, installation: installation)]
+      guard let installation = SyncDriver.presentation?["installation"] as? String, let deleteData = args["deleteData"] as? Bool else { return ["ok": false] }
+      return ["ok": await SyncDriver.stopFromSettings(deleteData: deleteData, installation: installation)]
     case "workspace":
       guard let method = args["method"] as? String, workspace.contains(method),
         let raw = args["parameters"] as? [Any] else { return ["error": "invalid command"] }
@@ -65,7 +65,7 @@ public enum SyncSuiteProbe {
     case "view":
       let state = store.state
       let bookmark = try? NativeBookmarkWriter.snapshot(profile: profile)
-      let presentation = SyncModule.presentation ?? [:]
+      let presentation = SyncDriver.presentation ?? [:]
       let tabRows: [[String: Any]] = state.tabs.values.map {
         ["id": $0.id, "url": $0.url, "pinnedUrl": $0.pinnedUrl as Any? ?? NSNull(), "pinned": $0.pinned,
          "row": $0.pinnedAsRow == true, "unloaded": $0.unloaded == true]
@@ -135,7 +135,7 @@ public enum SyncSuiteProbe {
     case "passwords", "savePassword", "deletePassword":
       return await passwordFixture(action, args)
     case "folderEvidence":
-      return try await SyncModule.driverFolderEvidence(args["scope"] as? String ?? "")
+      return try await SyncDriver.driverFolderEvidence(args["scope"] as? String ?? "")
     default:
       return ["error": "unknown sync suite action"]
     }
@@ -190,7 +190,7 @@ public enum SyncSuiteProbe {
       }
       return ["ok": true]
     case "syncRead":
-      return ["items": await SyncModule.rekeyFixtureDigests(profile) as Any? ?? NSNull()]
+      return ["items": await SyncDriver.rekeyFixtureDigests(profile) as Any? ?? NSNull()]
     case "read":
       _ = await passwords.unlockPasswords(profile: profile)
       var logins: [[String: String]] = []

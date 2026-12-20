@@ -52,9 +52,6 @@ enum NativeMedia {
       MainActor.assumeIsolated {
         guard let status = CliPillIndicator.shared.status else { return }
         cliShownLock.withLock { cliShownValue = status.shown }
-        #if !SOLARA_NATIVE_ONLY
-        action("", "cliIndicator", "", ["shown": status.shown])
-        #endif
       }
     }
     let seeded = CliPillIndicator.shared.status?.shown
@@ -71,15 +68,6 @@ enum NativeMedia {
     mounted.append((kind, windowId, entry))
     return { mounted.removeAll { $0.view === entry } }
   }
-
-  #if !SOLARA_NATIVE_ONLY
-  static func action(_ windowId: String, _ name: String, _ tabId: String = "", _ extra: [String: Any] = [:]) {
-    let payload = MediaPayload(extra)
-    Task { @MainActor in
-      _ = await SettingsAdapters.js("media.action", windowId, name, tabId, payload.value)
-    }
-  }
-  #endif
 
   static func probe(kind: String, windowId: String) -> String {
     if kind == "media.pictureInPicture" {
@@ -178,14 +166,6 @@ final class WeakMediaView {
   init(_ value: NSView) { self.value = value }
 }
 
-#if !SOLARA_NATIVE_ONLY
-struct MediaPayload: @unchecked Sendable {
-  let value: [String: Any]
-
-  init(_ value: [String: Any]) { self.value = value }
-}
-#endif
-
 #if SOLARA_PROBES
 @MainActor
 public enum MediaRead {
@@ -195,7 +175,6 @@ public enum MediaRead {
     let text = NativeMedia.probe(kind: "media.pictureInPicture", windowId: "")
     return (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] ?? [:]
   }
-
 
   public static func labels(view: NSView) -> [String: String] {
     let labels: [String: String]

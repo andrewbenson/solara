@@ -1,0 +1,2 @@
+#include "Identity.xcconfig"
+SWIFT_INCLUDE_PATHS = $(inherited) "$(BUILT_PRODUCTS_DIR)" "$(SRCROOT)/../../../native/SolaraKit/Sources/SolaraDurability/include" "$(BUILD_DIR)/../../SourcePackages/checkouts/GRDB.swift/Sources/GRDBSQLite" "$(BUILD_DIR)/../../../../../SourcePackages/checkouts/GRDB.swift/Sources/GRDBSQLite"

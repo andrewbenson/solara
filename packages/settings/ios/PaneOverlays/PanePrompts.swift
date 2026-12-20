@@ -111,10 +111,6 @@ enum PanePrompts {
         MainActor.assumeIsolated { activatedAt = ProcessInfo.processInfo.systemUptime }
       }
     }
-    #if !SOLARA_NATIVE_ONLY
-    _ = SettingsJS.shared.observe(topic) { value in applyWindows(value) }
-    applyWindows(SettingsJS.shared.latestValue(topic))
-    #endif
     PaneOverlayLook.start { NativePaneOverlays.refresh($0) }
     NotificationCenter.default.addObserver(forName: CliPillIndicator.changed, object: CliPillIndicator.shared, queue: .main) { _ in
       MainActor.assumeIsolated { cliIndicatorChanged() }
@@ -940,18 +936,6 @@ enum PanePrompts {
     update(tabId, page)
   }
 
-  #if !SOLARA_NATIVE_ONLY
-  private static func js(_ name: String, _ args: Any...) {
-    Task { @MainActor in
-      do {
-        _ = try await SettingsJS.shared.invoke(name, args)
-      } catch {
-        NSLog("[pane prompts] %@ failed: %@", name, String(describing: error))
-      }
-    }
-  }
-  #endif
-
   private static func setPage(_ tabId: String, _ page: PanePromptPage) {
     let hadPermission = pages[tabId]?.permission != nil
     let hasPermission = page.permission != nil
@@ -1025,14 +1009,6 @@ enum PanePrompts {
   static func endNativeWindow(_ windowId: String) {
     windows[windowId] = nil
   }
-
-  #if !SOLARA_NATIVE_ONLY
-  private static func applyWindows(_ value: Any?) {
-    guard ReactNativeLaunch.startsThisLaunch else { return }
-    windows = ((value as? [String: Any])?["windows"] as? [String: Any] ?? [:]).compactMapValues { $0 as? [String: Any] }
-    refreshAll()
-  }
-  #endif
 
   private static var cliDrawn: Bool { cliShown || cliHideUntil > ProcessInfo.processInfo.systemUptime }
 

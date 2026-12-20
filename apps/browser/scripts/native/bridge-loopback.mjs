@@ -50,7 +50,7 @@ function ask(request) {
   return line;
 }
 
-const { docs: shellDocs } = withData ? await import(new URL("../../src/test-native/shell.ts", import.meta.url).href) : { docs: null };
+const { docs: shellDocs } = withData ? await import(new URL("../../test-fixtures/test-native/shell.ts", import.meta.url).href) : { docs: null };
 const docs = () => shellDocs;
 const FILES = ["session.json", "downloads.json"];
 

@@ -1,3 +1,4 @@
+import { assertNativeLaunch } from "../../../scripts/lib/instance.mjs";
 import { bookmarkProbe } from "../../../scripts/lib/bookmark-probe.mjs";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -77,7 +78,7 @@ export function bookmarkOwnershipAcceptance(host) {
         const response = await host.engine("engineCall", name, "", '{"ops":[]}');
         assert.equal(typeof JSON.parse(response).error, "string");
       }
-      assert.equal((await current().probe("storeUnavailable.state")).reactNativeStarted, false);
+      assertNativeLaunch(await current().probe("storeUnavailable.state"));
       assert.deepEqual((await snapshot()).document, initial.document);
       const id = await add("Native activation fact");
       const after = await snapshot();
@@ -95,7 +96,7 @@ export function bookmarkOwnershipAcceptance(host) {
       });
       const beforeReload = await projection();
       await drive("extensionRefresh");
-      assert.equal((await current().probe("storeUnavailable.state")).reactNativeStarted, false);
+      assertNativeLaunch(await current().probe("storeUnavailable.state"));
       await ready();
       const afterReload = await projection();
       assert.equal(afterReload.owner, beforeReload.owner, "refreshing the extension catalog preserves the native owner");

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const HELP = "node apps/browser/scripts/group-panel-test.mjs <Debug Solara.app> <scratch dir>";
 const args = process.argv.slice(2);
@@ -66,7 +66,7 @@ try {
     assert.deepEqual([...current.rows].sort(), ["a", "b", "c"]);
     assert.equal(current.frame[2], 264);
     assert.ok(Math.abs(current.frame[3] - 194.5) <= 0.5);
-    assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false);
+    assertNativeLaunch(await app.probe("storeUnavailable.state"));
     await capture("all");
   });
   await check("pointer entry focuses search, typing filters, and Return chooses the matching tab", async () => {

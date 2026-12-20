@@ -122,7 +122,7 @@ try {
     if (!near(info.card, [6, 38, w - 12, h - 44])) throw new Error(`card ${info.card} in ${info.bounds}`);
     if (!near(info.bar, [0, 0, w, 38])) throw new Error(`bar ${info.bar}`);
     if (info.blankBarHit !== "SolaraUI.LittleSolaraDragStrip") throw new Error(`a click on the bar's blank part reaches ${info.blankBarHit}, not the drag strip`);
-    const bars = Number((await app.probe("storeUnavailable.state")).reactNativeStarted);
+    const bars = Number((await app.probe("storeUnavailable.state")).reactNativeStarted ?? false);
     if (bars) throw new Error(`Little Solara still mounts ${bars} React Native window or card producers`);
     return { slots, card: info.card, bounds: info.bounds, blankBarHit: info.blankBarHit };
   });

@@ -1,5 +1,5 @@
 const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
-const { startClosingWindow, stopClosingWindow } = await import("../../src/store/closingWindows.ts");
+const { startClosingWindow, stopClosingWindow } = await import("../../test-fixtures/workspace/closingWindows.ts");
 
 const S = () => useBrowser.getState();
 

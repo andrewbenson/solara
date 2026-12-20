@@ -1,7 +1,4 @@
 import AppKit
-#if !SOLARA_NATIVE_ONLY
-import ExpoModulesCore
-#endif
 import SolaraCore
 import SolaraEngine
 import SolaraModel
@@ -12,94 +9,6 @@ import SolaraUI
 import SwiftUI
 import Synchronization
 
-#if !SOLARA_NATIVE_ONLY
-public class PagesModule: Module {
-  public func definition() -> ModuleDefinition {
-    Name("SolaraPages")
-
-    Function("available") { () -> Bool in
-      NativeSettingsHandle.active
-    }
-
-    AsyncFunction("bookmarkScale") { (operation: String, value: String?) -> String in
-      MainActor.assumeIsolated { NativePageView.bookmarkScale(operation, value) }
-    }.runOnQueue(.main)
-
-    AsyncFunction("devPages") { () -> String in
-      MainActor.assumeIsolated { NativePageView.devState() }
-    }.runOnQueue(.main)
-
-    #if DEBUG
-    AsyncFunction("devHistoryPage") { (profile: String, query: String, cursor: String?, limit: Int, promise: Promise) in
-      nonisolated(unsafe) let reply = promise
-      Task { @MainActor in
-        guard ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] == "1",
-          ProcessInfo.processInfo.environment["SOLARA_DATA_DIR"]?.isEmpty == false else {
-          reply.reject("ERR_HISTORY_PAGE", "Scratch instance required")
-          return
-        }
-        guard NativeHistoryCatalog.catalog.supportsHistoryPages else {
-          reply.resolve(nil)
-          return
-        }
-        do {
-          let page = try await NativeHistoryCatalog.catalog.queryHistoryPage(engineProfile: profile, query: query, cursor: cursor, limit: limit)
-          reply.resolve(String(decoding: try JSONEncoder().encode(page), as: UTF8.self))
-        } catch {
-          reply.reject("ERR_HISTORY_PAGE", String(describing: error))
-        }
-      }
-    }.runOnQueue(.main)
-
-    AsyncFunction("devHistorySelect") { (tabId: String, url: String) -> Bool in
-      MainActor.assumeIsolated {
-        guard ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] == "1",
-          ProcessInfo.processInfo.environment["SOLARA_DATA_DIR"]?.isEmpty == false else { return false }
-        return NativePageView.devHistorySelect(tabId: tabId, url: url)
-      }
-    }.runOnQueue(.main)
-
-    AsyncFunction("devHistoryMutation") { (windowId: String, action: String, url: String?) -> Bool in
-      MainActor.assumeIsolated {
-        guard SolaraCoreTestHooksAllowed(), ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] == "1" else { return false }
-        return NativePageView.devHistoryMutation(windowId: windowId, action: action, url: url)
-      }
-    }.runOnQueue(.main)
-
-    AsyncFunction("devBookmarkForm") { (windowId: String, id: String, popover: Bool) -> String in
-      MainActor.assumeIsolated {
-        guard ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] == "1",
-          ProcessInfo.processInfo.environment["SOLARA_DATA_DIR"]?.isEmpty == false else { return "environment" }
-        return popover ? NativeBookmarkForms.showExisting(windowId: windowId, id: id) : NativeBookmarkForms.showEditor(windowId: windowId, id: id)
-      }
-    }.runOnQueue(.main)
-    #endif
-
-    AsyncFunction("devDropTarget") { (windowNumber: Int, x: Double, y: Double, type: String) -> String in
-      MainActor.assumeIsolated { DropProbe.json(DropProbe.target(windowNumber: windowNumber, x: x, y: y, type: type)) }
-    }.runOnQueue(.main)
-
-    AsyncFunction("devViewFrame") { (windowNumber: Int, needle: String) -> String in
-      MainActor.assumeIsolated { DropProbe.json(DropProbe.frame(windowNumber: windowNumber, classContains: needle)) }
-    }.runOnQueue(.main)
-
-    AsyncFunction("devPageHover") { (key: String?) in
-      MainActor.assumeIsolated { NativePageView.devHover(key) }
-    }.runOnQueue(.main)
-
-    View(NativePageExpoView.self) {
-      Events("onPageEvent")
-
-      Prop("kind") { (view: NativePageExpoView, v: String) in MainActor.assumeIsolated { view.page.setKind(v) } }
-      Prop("internalTabId") { (view: NativePageExpoView, v: String?) in MainActor.assumeIsolated { view.page.setInlineTab(v) } }
-      Prop("state") { (view: NativePageExpoView, v: String) in MainActor.assumeIsolated { view.page.setState(v) } }
-
-      AsyncFunction("focusSearch") { (view: NativePageExpoView) in MainActor.assumeIsolated { view.page.focusSearch() } }.runOnQueue(.main)
-    }
-  }
-}
-#endif
-
 @MainActor
 enum PageNetwork {
   static let favicons = PageFavicons(
@@ -108,25 +17,6 @@ enum PageNetwork {
     },
     bundled: { name in NativeSettingsWindow.bundledSiteIcon(name) })
 }
-
-#if !SOLARA_NATIVE_ONLY
-final class NativePageExpoView: ExpoView {
-  let onPageEvent = EventDispatcher()
-  let page = NativePageView(frame: .zero)
-
-  required init(appContext: AppContext? = nil) {
-    super.init(appContext: appContext)
-    page.onPageEvent = { [weak self] body in self?.onPageEvent(body) }
-    page.frame = bounds
-    page.autoresizingMask = [.width, .height]
-    addSubview(page)
-  }
-
-  override func hitTest(_ point: NSPoint) -> NSView? {
-    page.isDisplaying ? super.hitTest(point) : nil
-  }
-}
-#endif
 
 final class NativePageView: NSView {
   var onPageEvent: ([String: Any]) -> Void = { _ in }

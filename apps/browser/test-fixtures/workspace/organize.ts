@@ -1,4 +1,4 @@
-import { explicitWorkspaceFixture } from "../../src/test-native/workspaceFixture";
+import { explicitWorkspaceFixture } from "../../test-fixtures/test-native/workspaceFixture";
 import type { StateCreator } from "zustand";
 import type { BrowserState } from "./legacyWorkspace";
 import { autoGroupName } from "./groupNames";
@@ -11,7 +11,7 @@ import { lastUsedOf, sharedLastUsed } from "./tabShare";
 import { activated, apply, removeTabs, withNewTab } from "./tabs";
 import { clickedSelection, dropping, type ClickMods, type Drop } from "./drops";
 import type { BrowserWindow, ClosedGroup, ClosedTab, NestedGroupSnapshot, Tab, TabGroup, TileFolder } from "./types";
-import { nativeWrite } from "../../src/store/nativeStore";
+import { nativeWrite } from "../../test-fixtures/store/nativeStore";
 
 export type TabPlacement = {
   pinned: boolean;

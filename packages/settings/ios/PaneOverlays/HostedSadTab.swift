@@ -68,11 +68,7 @@ private final class HostedSadTabEntry {
     view.onAction = { [weak self] action in
       guard let self, !ended, !tabId.isEmpty, view.showing != nil else { return }
       let tabId = tabId
-      #if !SOLARA_NATIVE_ONLY
-      Task { @MainActor in _ = await SettingsAdapters.js("pane.sadTab", windowId, tabId, action.rawValue) }
-      #else
       PanePrompts.sadTabAction(windowId, tabId, action)
-      #endif
     }
   }
 

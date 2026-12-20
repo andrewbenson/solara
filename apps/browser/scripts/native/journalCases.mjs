@@ -23,7 +23,7 @@ const option = (name, fallback) => {
   return at < 0 ? fallback : args[at + 1];
 };
 const root = new URL("../../../../", import.meta.url);
-const journal = await import(new URL("apps/browser/src/sync/editJournal.ts", root).href);
+const journal = await import(new URL("apps/browser/test-fixtures/sync/editJournal.ts", root).href);
 const out = option("--out", new URL("native/SolaraKit/Tests/SolaraSyncTests/Cases/journal.json.deflate", root).pathname);
 const runs = Number(option("--runs", "1500"));
 const firstSeed = Number(option("--seed", "1"));
@@ -162,7 +162,7 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
   });
   const text = JSON.stringify({ cases, unions });
   writeFileSync(out, deflateRawSync(Buffer.from(text)));
-  if (!option("--out", null)) pinSources("Cases/journal.json.deflate", ["apps/browser/src/sync/editJournal.ts"]);
+  if (!option("--out", null)) pinSources("Cases/journal.json.deflate", ["apps/browser/test-fixtures/sync/editJournal.ts"]);
   const fallbacks = cases.reduce((m, c) => ((m[c.steps[0].fallback] = (m[c.steps[0].fallback] ?? 0) + 1), m), {});
   console.log(`${cases.length} journal scripts, ${unions.length} union cases, ${(text.length / 1e6).toFixed(1)} MB, fallbacks ${JSON.stringify(fallbacks)}`);
 }

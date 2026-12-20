@@ -138,7 +138,7 @@ try {
   await reset();
 
   await rep.check(`${tag}-mounts`, async () => {
-    const fibers = { reactNativeStarted: Number((await app.probe("storeUnavailable.state")).reactNativeStarted) };
+    const fibers = { reactNativeStarted: Number((await app.probe("storeUnavailable.state")).reactNativeStarted ?? false) };
     const counts = Object.values(fibers);
     if (counts.some((n) => n > 0)) throw new Error(JSON.stringify(fibers));
     const d = (await inspect("w1")).description;

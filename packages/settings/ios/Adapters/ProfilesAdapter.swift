@@ -121,7 +121,7 @@ final class ProfilesAdapter: ProfilesServices {
     }
   }
 
-  func adoptProfileTheme(_ id: String) -> Bool { SyncModule.acknowledgeProfileTheme(id) }
+  func adoptProfileTheme(_ id: String) -> Bool { SyncDriver.acknowledgeProfileTheme(id) }
 
   func holdThemedWindowsKeyLook(_ on: Bool) { ThemedWindows.holdKeyLook(on) }
 

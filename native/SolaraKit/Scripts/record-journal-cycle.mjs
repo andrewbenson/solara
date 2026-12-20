@@ -5,7 +5,7 @@ import "./legacy-bookmark-harness.mjs";
 const [path, ...extra] = process.argv.slice(2);
 assert.ok(path && !extra.length, "Pass a synthetic fixture output path");
 const load = (path) => import(new URL(path, import.meta.url));
-await load("../../../apps/browser/src/test-loader.mjs");
+await load("../../../apps/browser/test-fixtures/test-loader.mjs");
 
 let time = 1_800_000_000_000;
 Date.now = () => time;
@@ -62,7 +62,7 @@ const native = {
 };
 globalThis.acTestNativeModules = { SolaraSyncAdapter: native };
 
-const shell = await load("../../../apps/browser/src/test-native/index.ts");
+const shell = await load("../../../apps/browser/test-fixtures/test-native/index.ts");
 const { useBrowser } = await load("../../../apps/browser/test-fixtures/workspace/legacyWorkspace.ts");
 const subscribe = useBrowser.subscribe;
 const subscriptions = [];
@@ -74,8 +74,8 @@ useBrowser.subscribe = (...args) => {
 function disconnectBrowser() {
   for (const unsubscribe of subscriptions.splice(0)) unsubscribe();
 }
-const { syncRedesign } = await load("../../../apps/browser/src/sync/redesignSwitch.ts");
-const { BATCH_PREFIX, DELTA_PREFIX } = await load("../../../apps/browser/src/sync/stateDeltas.ts");
+const { syncRedesign } = await load("../../../apps/browser/test-fixtures/sync/redesignSwitch.ts");
+const { BATCH_PREFIX, DELTA_PREFIX } = await load("../../../apps/browser/test-fixtures/sync/stateDeltas.ts");
 const store = shell.shellNativeModules.SolaraShell;
 const save = store.saveDocument;
 store.saveDocument = async (name, text) => {
@@ -103,7 +103,7 @@ for (const cohort of ["legacy", "sealed"]) {
   activeTimers.clear();
   useBrowser.getState().hydrate({});
   useBrowser.setState({ bookmarksReady: { default: true } });
-  const engine = await load(`../../../apps/browser/src/sync/engine.ts?journal-recording=${cohort}`);
+  const engine = await load(`../../../apps/browser/test-fixtures/sync/engine.ts?journal-recording=${cohort}`);
   engine.startSync();
   assert.ok("ok" in (await engine.turnOnSync("/fixture")));
   await engine.syncNow();
@@ -131,7 +131,7 @@ for (const cohort of ["legacy", "sealed"]) {
   const after = { metadata: shell.docs.get("sync.json"), files: disk() };
   const periodic = scheduled().delay;
   disconnectBrowser();
-  const live = await load(`../../../apps/browser/src/sync/engine.ts?journal-restart=${cohort}`);
+  const live = await load(`../../../apps/browser/test-fixtures/sync/engine.ts?journal-restart=${cohort}`);
   activeTimers.clear();
   live.startSync();
   await settle();

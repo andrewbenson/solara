@@ -174,7 +174,6 @@ private final class NativeBatterySaver {
   private var negotiating = false
   private var appliedMode: String?
   private var revision = 0
-  private var sweeping = false
   private var activeTotal: Double = 0
   private var activeSince: Double?
   private var hiddenAt: [PageRegistration: Double] = [:]
@@ -232,7 +231,6 @@ private final class NativeBatterySaver {
     }
     stopTimer = TabSleepRunner.scheduleTicks(30_000) { [weak self] in
       self?.negotiate()
-      self?.sweep()
     }
     reconcile()
     track()
@@ -250,7 +248,6 @@ private final class NativeBatterySaver {
     warmTask?.cancel()
     warmTask = nil
     negotiating = false
-    sweeping = false
     appliedMode = nil
     enabled = nil
     chromeOwns = false
@@ -391,52 +388,5 @@ private final class NativeBatterySaver {
   private func thaw() {
     freezes.thaw()
     streak.removeAll()
-  }
-
-  private func sweep() {
-    guard ReactNativeLaunch.startsThisLaunch, current, enabled == true, !chromeOwns, !negotiating, !sweeping else { return }
-    sweeping = true
-    let stamp = revision
-    guard let epoch = TabSleepPermissionFeed.workspaceEpoch() else { sweeping = false; return }
-    track()
-    SolaraCoreServices.tasks { _ in }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
-      guard let self, self.current, self.revision == stamp, TabSleepPermissionFeed.workspaceEpoch() == epoch,
-        self.enabled == true, !self.chromeOwns else {
-        self?.sweeping = false
-        return
-      }
-      SolaraCoreServices.tasks { [weak self] tasks in
-        let rows = (tasks as? [[String: Any]] ?? []).compactMap { row -> (Double, [Int])? in
-          guard let cpu = row["cpu"] as? Double, cpu >= 0, let ids = row["browserIds"] as? [Int] else { return nil }
-          return (cpu, ids)
-        }
-        Task { @MainActor in
-          guard TabSleepPermissionFeed.workspaceEpoch() == epoch else { self?.sweeping = false; return }
-          self?.finishSweep(rows, revision: stamp)
-        }
-      }
-    }
-  }
-
-  private func finishSweep(_ tasks: [(Double, [Int])], revision stamp: Int) {
-    sweeping = false
-    guard current, revision == stamp, enabled == true, !chromeOwns, !negotiating else { return }
-    let descriptors = pages.descriptors
-    let shown = runner.shownPages
-    let shownBrowsers = Set(descriptors.filter { shown.contains($0.tabID) }.compactMap { $0.ready?.browserId })
-    var cpu: [Int: Double] = [:]
-    for (load, ids) in tasks where shownBrowsers.isDisjoint(with: ids) {
-      for id in ids { cpu[id] = max(cpu[id] ?? 0, load) }
-    }
-    let now = activeClock
-    for page in descriptors {
-      guard !shown.contains(page.tabID), let browser = page.ready?.browserId else { continue }
-      let registration = page.registration
-      streak[registration] = (cpu[browser] ?? 0) >= 10 ? (streak[registration] ?? 0) + 1 : 0
-      guard (streak[registration] ?? 0) >= 2, now - (hiddenAt[registration] ?? now) >= 60,
-        runner.canFreeze(page) else { continue }
-      freezes.freeze(registration)
-    }
   }
 }

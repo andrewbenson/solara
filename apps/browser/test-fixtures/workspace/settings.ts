@@ -1,4 +1,4 @@
-import { explicitWorkspaceFixture } from "../../src/test-native/workspaceFixture";
+import { explicitWorkspaceFixture } from "../../test-fixtures/test-native/workspaceFixture";
 import {
   allEngines,
   controllingExtensionEngine,
@@ -14,10 +14,10 @@ import {
 import type { ShortcutPrecedence } from "@solara/shell";
 import type { PageEngine } from "@solara/solaracore";
 import type { StateCreator } from "zustand";
-import type { DeveloperModeState } from "../../src/lib/developerMode";
+import type { DeveloperModeState } from "../../test-fixtures/lib/developerMode";
 import type { BrowserState } from "./legacyWorkspace";
-import { applyingFromSync } from "../../src/store/syncOrigin";
-import { nativeWrite } from "../../src/store/nativeStore";
+import { applyingFromSync } from "../../test-fixtures/store/syncOrigin";
+import { nativeWrite } from "../../test-fixtures/store/nativeStore";
 
 export type SearchEngineId = string;
 

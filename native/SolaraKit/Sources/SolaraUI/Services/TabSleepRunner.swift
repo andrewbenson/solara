@@ -345,13 +345,7 @@ public final class TabSleepRunner {
     }
   }
 
-  public func canFreeze(_ descriptor: PageDescriptor) -> Bool {
-    store.sequence {
-      guard ReactNativeLaunch.startsThisLaunch, isAvailable(), workspaceEpoch() != nil,
-        let tab = store.state.tabs[descriptor.tabID], eligibleDescriptor(descriptor.tabID) == descriptor else { return false }
-      return !store.state.downloads.contains { $0.isDownloading && !$0.paused && ($0.profile == nil || $0.profile == store.state.engineProfile(tab.profileId)) }
-    }
-  }
+  public func canFreeze(_ descriptor: PageDescriptor) -> Bool { false }
 
   public var shownPages: Set<String> { store.sequence { shownIDs(store.state) } }
 

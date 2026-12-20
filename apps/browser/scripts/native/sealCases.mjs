@@ -23,8 +23,8 @@ const option = (name, fallback) => {
 };
 const root = new URL("../../../../", import.meta.url);
 const { canonical } = await import(new URL("packages/sync/src/canon.ts", root).href);
-const { choice, digest } = await import(new URL("apps/browser/src/sync/notes.ts", root).href);
-const { digestOf } = await import(new URL("apps/browser/src/sync/passwordLedger.ts", root).href);
+const { choice, digest } = await import(new URL("apps/browser/test-fixtures/sync/notes.ts", root).href);
+const { digestOf } = await import(new URL("apps/browser/test-fixtures/sync/passwordLedger.ts", root).href);
 const out = option("--out", new URL("packages/sync/tests/fixtures/seal-cases.json.deflate", root).pathname);
 const runs = Number(option("--runs", "4000"));
 const firstSeed = Number(option("--seed", "1"));
@@ -71,6 +71,6 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
   });
   const text = JSON.stringify({ cases });
   writeFileSync(out, deflateRawSync(Buffer.from(text)));
-  if (!option("--out", null)) pinSources("seal-cases", ["packages/sync/src/canon.ts", "apps/browser/src/sync/notes.ts", "apps/browser/src/sync/passwordLedger.ts"]);
+  if (!option("--out", null)) pinSources("seal-cases", ["packages/sync/src/canon.ts", "apps/browser/test-fixtures/sync/notes.ts", "apps/browser/test-fixtures/sync/passwordLedger.ts"]);
   console.log(`${cases.length} seal cases, ${(text.length / 1e6).toFixed(1)} MB`);
 }

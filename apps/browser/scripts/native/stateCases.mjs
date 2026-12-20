@@ -22,7 +22,7 @@ const option = (name, fallback) => {
   return at < 0 ? fallback : args[at + 1];
 };
 const root = new URL("../../../../", import.meta.url);
-const readable = await import(new URL("apps/browser/src/sync/readable.ts", root).href);
+const readable = await import(new URL("apps/browser/test-fixtures/sync/readable.ts", root).href);
 const out = option("--out", new URL("native/SolaraKit/Tests/SolaraSyncTests/Cases/state.json.deflate", root).pathname);
 const runs = Number(option("--runs", "3000"));
 const firstSeed = Number(option("--seed", "1"));
@@ -114,7 +114,7 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
   });
   const text = JSON.stringify({ cases });
   writeFileSync(out, deflateRawSync(Buffer.from(text)));
-  if (!option("--out", null)) pinSources("Cases/state.json.deflate", ["apps/browser/src/sync/readable.ts"]);
+  if (!option("--out", null)) pinSources("Cases/state.json.deflate", ["apps/browser/test-fixtures/sync/readable.ts"]);
   const ok = cases.filter((c) => c.verdicts.scope).length;
   console.log(`${cases.length} state cases, ${ok} readable, ${cases.length - ok} rejected`);
 }

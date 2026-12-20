@@ -36,19 +36,20 @@ test("synthetic persistence serializes seeded history without a workspace histor
   assert.equal(result.history.bytes, JSON.stringify(fixture).length);
 });
 
-test('JS benchmark launches Debug against its selected Metro port', async () => {
+test('JS benchmark launches an archived bundle without Metro', async () => {
   let args;
   const start = source.indexOf('export async function launch(');
   const end = source.indexOf('\nconst UBO_ID', start);
   const context = vm.createContext({
-    binaryOf: () => '/bench/Solara.app/Contents/MacOS/Solara', realpathSync: (path) => path,
+    join, existsSync: () => true, binaryOf: () => '/bench/Solara.app/Contents/MacOS/Solara', realpathSync: (path) => path,
     writeSwitches() {}, pidsOf: () => args ? [42] : [],
     process: { env: { METRO_PORT: '8189' } },
     uiGateLaunching: async () => {}, uiGateWatch() {},
     execFileSync: (_command, argv) => { args = argv; }, sleep: async () => {},
   });
   await vm.runInContext(`${source.slice(start, end).replaceAll('export ', '')}\nlaunch('/bench/Solara.app', '/scratch/data', 9222)`, context);
-  assert.ok(args.includes('SOLARA_JS_LOCATION=localhost:8189'));
+  assert.ok(args.includes('SOLARA_REACT_NATIVE=1'));
+  assert.ok(!args.some(arg => arg.startsWith('SOLARA_JS_LOCATION=')));
 });
 
 test('JS startup and launch retain complete stalls when a checkpoint spans more than three seconds', async () => {
@@ -69,7 +70,7 @@ test('JS startup and launch retain complete stalls when a checkpoint spans more 
     resignForBench: (_app, _clone, options) => assert.ok(options.extra.includes('com.apple.security.cs.allow-dyld-environment-variables')),
     stallLibrary: () => '/scratch/tools/main-thread-stalls.dylib',
     startServer: async () => ({ close() {} }),
-    readFileSync: () => 'return 1;', here: '/scripts', writeSeed() {}, smallSession() {},
+    readFileSync: path => path.endsWith('.jsbundle') ? Buffer.from('archive') : 'return 1;', here: '/scripts', writeSeed() {}, smallSession() {},
     writeFileSync: (path, text, options) => {
       if (path.endsWith('/.solara-probe-scratch')) probeMarker = { path, text, options };
       else report = JSON.parse(text);

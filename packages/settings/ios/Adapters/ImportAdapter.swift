@@ -358,7 +358,7 @@ final class ImportRunEngine: ImportEngine {
     let environment = ProcessInfo.processInfo.environment
     if environment["SOLARA_DATA_DIR"]?.isEmpty == false, environment["SOLARA_IMPORT_TEST_ACK"] == "rejectTheme" { return nil }
     #endif
-    return await SyncModule.prepareImportedProfileThemeAcknowledgement(profile)
+    return await SyncDriver.prepareImportedProfileThemeAcknowledgement(profile)
   }
 
   func importPullRequestsFolder(profile: String, source: String) async {

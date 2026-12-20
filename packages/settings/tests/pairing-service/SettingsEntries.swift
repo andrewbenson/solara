@@ -20,15 +20,13 @@ final class SettingsJS {
 
 @MainActor
 enum SettingsAdapters {
-  static var onCall: ((String) -> Void)?
-  static var pending: CheckedContinuation<Any?, Never>?
   static func js(_ name: String, _ arguments: Any...) async -> Any? {
-    onCall?(name)
-    return await withCheckedContinuation { pending = $0 }
+    await SyncDriver.hold()
+    return nil
   }
   static func jsThrowing(_ name: String, _ arguments: Any...) async throws -> Any? {
-    onCall?(name)
-    return await withCheckedContinuation { pending = $0 }
+    await SyncDriver.hold()
+    return nil
   }
 }
 
@@ -68,16 +66,16 @@ struct SettingsEntries {
     _ = try owner.armTrusted()
     var failures = 0
     var calls = 0
-    SettingsAdapters.onCall = { _ in
+    SyncDriver.onCall = {
       calls += 1
-      if owner.snapshot.trusted { failures += 1; print("ASSERTION FAILED: actual Settings entry reached JS before native invalidation") }
+      if owner.snapshot.trusted { failures += 1; print("ASSERTION FAILED: actual Settings entry reached the driver before native invalidation") }
     }
     let adapter = SyncAdapter()
     let task = Task { @MainActor in
       switch action {
       case "outer":
         adapter.invalidatePairing("stop")
-        _ = await SettingsAdapters.js("fixture")
+        await SyncDriver.hold()
       case "stop": _ = await adapter.stopSync(deleteData: false, installation: "fixture")
       case "folder": _ = await adapter.chooseSyncFolder()
       case "rekey": _ = await adapter.enterRecoveryPhrase(folder: folder.path, text: "fixture")
@@ -86,11 +84,11 @@ struct SettingsEntries {
       }
     }
     let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-    while SettingsAdapters.pending == nil, ContinuousClock.now < deadline { await Task.yield() }
-    if SettingsAdapters.pending == nil { failures += 1; print("ASSERTION FAILED: Settings entry never reached held JS") }
+    while SyncDriver.pending == nil, ContinuousClock.now < deadline { await Task.yield() }
+    if SyncDriver.pending == nil { failures += 1; print("ASSERTION FAILED: Settings entry never reached the held driver") }
     if calls != 1 { failures += 1; print("ASSERTION FAILED: Settings entry dispatched more than once") }
-    SettingsAdapters.pending?.resume(returning: nil)
-    SettingsAdapters.pending = nil
+    SyncDriver.pending?.resume()
+    SyncDriver.pending = nil
     await task.value
     print("Completed Settings native entry: 1 test, 3 assertions, \(failures) failures")
     exit(failures == 0 ? 0 : 1)

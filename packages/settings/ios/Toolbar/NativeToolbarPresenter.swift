@@ -184,12 +184,6 @@ final class NativeToolbarPresenter {
     target = (page.tab.profileId, page.tab.createdAt)
     holder = page.tab.pageIn
     opener = page.tab.openerId
-    #if !SOLARA_NATIVE_ONLY
-    if input.editing && !page.developer && endedEditRequest != input.editRequest {
-      endedEditRequest = input.editRequest
-      Task { @MainActor in _ = await SettingsAdapters.js("toolbar.endEdit", tabId, input.editRequest) }
-    }
-    #endif
     let engine = state.engineProfile(page.bookmarkProfile)
     observeBookmarks(engine)
     let bookmarked = bookmarkMembership(page.tab.url, engine: engine)

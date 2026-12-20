@@ -1,8 +1,5 @@
 import AppKit
 import SolaraCore
-#if !SOLARA_NATIVE_ONLY
-import ExpoModulesCore
-#endif
 
 public final class ImportService: @unchecked Sendable {
   public static let shared = ImportService()
@@ -215,42 +212,6 @@ public final class ImportService: @unchecked Sendable {
     String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
   }
 }
-
-#if !SOLARA_NATIVE_ONLY
-public class ImportModule: Module {
-  private var importer: Importer { ImportService.importer }
-
-  public func definition() -> ModuleDefinition {
-    Name("SolaraImportAdapter")
-
-    AsyncFunction("listBrowsers") { (promise: Promise) in
-      self.run(promise) { try ImportService.json(self.importer.discovery.list()) }
-    }
-
-    #if DEBUG
-    Function("devSecretRequests") { () -> [[String: String]] in ImportService.secretRequests }
-    Function("devResetSecretRequests") { ImportService.secretRequestLog.reset() }
-    #endif
-
-    AsyncFunction("importPasswordsCSV") { (path: String, promise: Promise) in
-      self.run(promise) { try ImportService.json(PasswordsCSV.load(ImportService.fileURL(path))) }
-    }
-
-    AsyncFunction("chooseImportFile") { (kind: String, promise: Promise) in
-      guard kind == "passwordsCSV" else { return promise.resolve(nil) }
-      Task { @MainActor in promise.resolve(await ImportService.chooseFile(kind)) }
-    }.runOnQueue(.main)
-  }
-
-  private func run(_ promise: Promise, _ body: @escaping () throws -> String?) {
-    ImportService.work.async {
-      do { promise.resolve(try body()) }
-      catch let error as ImportError { promise.reject(error.code, error.description) }
-      catch { promise.reject("unreadable", error.localizedDescription) }
-    }
-  }
-}
-#endif
 
 #if DEBUG
 final class SecretRequestLog: @unchecked Sendable {

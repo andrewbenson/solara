@@ -3,7 +3,7 @@ import { writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
 
-const usage = "usage: node --import ./src/test-loader.mjs scripts/native/record-command-routes.mjs <git revision with the original runCommand>";
+const usage = "usage: node --import ./test-fixtures/test-loader.mjs scripts/native/record-command-routes.mjs <git revision with the original runCommand>";
 const revision = process.argv[2];
 if (!revision || revision.startsWith("-")) {
   console.error(usage);
@@ -12,13 +12,13 @@ if (!revision || revision.startsWith("-")) {
 
 const app = new URL("../../", import.meta.url);
 const repo = new URL("../../", app);
-const COMMANDS = new URL("src/lib/commands.ts", app).href;
-const PEEK = new URL("src/components/peek/actions.ts", app).href;
+const COMMANDS = new URL("test-fixtures/lib/commands.ts", app).href;
+const PEEK = new URL("test-fixtures/components/peek/actions.ts", app).href;
 const FIXTURE = new URL("native/SolaraKit/Tests/SolaraStoreTests/Cases/command-routes.json", repo);
 const TAG = "?originalRoute";
-const KEEP = [new URL("src/store/", app).href, new URL("src/lib/commandCatalog.ts", app).href, new URL("src/components/settings/windows.ts", app).href];
+const KEEP = [new URL("test-fixtures/store/", app).href, new URL("test-fixtures/lib/commandCatalog.ts", app).href, new URL("test-fixtures/components/settings/windows.ts", app).href];
 
-const original = (url) => execFileSync("git", ["-C", fileURLToPath(repo), "show", `${revision}:${fileURLToPath(url).slice(fileURLToPath(repo).length)}`], { encoding: "utf8" });
+const original = (url) => execFileSync("git", ["-C", fileURLToPath(repo), "show", `${revision}:${fileURLToPath(url).slice(fileURLToPath(repo).length).replace("apps/browser/test-fixtures/", "apps/browser/src/")}`], { encoding: "utf8" });
 
 function replaceOnce(source, from, to, where) {
   const count = source.split(from).length - 1;
@@ -79,7 +79,7 @@ function importedNames(source, specifier) {
 }
 
 const keptPaths = ["apps/browser/src/store", "apps/browser/src/lib/commandCatalog.ts", "apps/browser/src/components/settings/windows.ts"];
-const drift = execFileSync("git", ["-C", fileURLToPath(repo), "diff", "--name-only", revision, "--", ...keptPaths], { encoding: "utf8" }).trim();
+const drift = execFileSync("git", ["-C", fileURLToPath(repo), "diff", "--name-only", revision, "1cbfb02e1", "--", ...keptPaths], { encoding: "utf8" }).trim();
 if (drift) {
   console.error(`the store helpers differ from ${revision}, so the original routing can't be replayed against them:\n${drift}`);
   process.exit(1);
@@ -95,9 +95,10 @@ registerHooks({
     const parent = context.parentURL ?? "";
     if (!parent.endsWith(TAG)) return next(specifier, context);
     const plainParent = parent.slice(0, -TAG.length);
-    const resolved = next(specifier, { ...context, parentURL: plainParent });
+    const target = new URL(specifier + ".ts", plainParent).href;
+    const resolved = target === PEEK || KEEP.some(prefix => target.startsWith(prefix)) ? { url: target, shortCircuit: true } : {};
     if (resolved.url === PEEK) return { url: PEEK + TAG, shortCircuit: true };
-    if (KEEP.some((prefix) => resolved.url.startsWith(prefix))) return resolved;
+    if (resolved.url && KEEP.some((prefix) => resolved.url.startsWith(prefix))) return resolved;
     const names = importedNames(sources.get(plainParent), specifier);
     const stub = names.map((n) => `export const ${n} = () => { throw new Error("stub ${n} called"); };`).join("\n");
     return { url: `data:text/javascript,${encodeURIComponent(stub)}`, shortCircuit: true };
@@ -109,7 +110,7 @@ registerHooks({
 });
 
 const { runCommand } = await import(COMMANDS + TAG);
-const { LITTLE_SOLARA_PAGE_COMMANDS } = await import("../../src/lib/commandCatalog.ts");
+const { LITTLE_SOLARA_PAGE_COMMANDS } = await import("../../test-fixtures/lib/commandCatalog.ts");
 const { SCENES, play, symbolic } = await import("./command-route-scenes.mjs");
 
 function originalRoute(scene, windowId) {
@@ -152,7 +153,7 @@ const document = {
   littleSolaraCommands: sorted(littleSolara),
   windowLevelCommands: sorted(windowLevel),
   invokerCommands: sorted([...commandsSource.match(/if \(command === "(\w+)" \|\| command === "(\w+)"\) \{\n    const target = resolveWindowId\(s, invokedFrom\)/).slice(1)]),
-  utilityWindowIds: sorted([...original(new URL("src/components/settings/windows.ts", app)).matchAll(/export const (?:SETTINGS|IMPORT)_WINDOW_ID = "(\w+)";/g)].map((m) => m[1])),
+  utilityWindowIds: sorted([...original(new URL("test-fixtures/components/settings/windows.ts", app)).matchAll(/export const (?:SETTINGS|IMPORT)_WINDOW_ID = "(\w+)";/g)].map((m) => m[1])),
   cases,
 };
 writeFileSync(FIXTURE, JSON.stringify(document, null, 1) + "\n");

@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ApplyRefusal } from "@solara/sync";
-import { validProfileId } from "../../src/store/profiles.ts";
+import { validProfileId } from "../../test-fixtures/store/profiles.ts";
 const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
-const adapters = await import("../../src/sync/adapters.ts");
-const { DEFAULT_SETTINGS } = await import("../../src/store/settings.ts");
+const adapters = await import("../../test-fixtures/sync/adapters.ts");
+const { DEFAULT_SETTINGS } = await import("../../test-fixtures/store/settings.ts");
 
 const S = () => useBrowser.getState();
 const RUNS = Number(process.env.ADAPTER_FUZZ_RUNS ?? 40);
@@ -205,8 +205,8 @@ test("device tabs over random windows, tabs and peeks", () => {
   }
 });
 
-const pinned = await import("../../src/sync/pinned.ts");
-const tileFolders = await import("../../src/store/tileFolders.ts");
+const pinned = await import("../../test-fixtures/sync/pinned.ts");
+const tileFolders = await import("../../test-fixtures/workspace/tileFolders.ts");
 const { Clock, emptyScope, syncScope } = await import("@solara/sync");
 
 const PIN_URLS = ["https://mail.example/", "https://cal.example/inbox", "https://docs.example/", "https://news.example/#top", "netnyahoo://settings", "https://row.example/", ""];
@@ -436,19 +436,20 @@ for (let run = 0; run < Math.max(2, Math.floor(RUNS / 4)); run++) {
   test(`pinned area: two Macs edit pins at random and sync, run ${run}`, () => pinnedPair(run));
 }
 
-const nativeFake = await import("../../src/test-native/index.ts");
-const { bookmarkUuidFor } = await import("../../src/store/bookmarks.ts");
+const nativeFake = await import("../../test-fixtures/test-native/index.ts");
+const { bookmarkUuidFor, ensureRoots } = await import("../../test-fixtures/workspace/bookmarks.ts");
+const { seedBookmarkProjection } = await import("../../test-fixtures/test-native/bookmarkProjection.ts");
 const HOSTED_BATCH = 5;
 const BOOKMARK_KEYS = ["k1", "k2", "k3", "Ünï", "bar", "other", "a1b2c3d4-0000-4000-8000-000000000000", "folderA", "folderB"];
 const POS = ["a", "b", "b", "c", "m", "z", "", "a0", "\u{1F600}", 5, null];
 
 function bookmarksRun(run) {
   const k = kit(21000 + run);
-  useBrowser.setState({ bookmarks: { nodes: {}, roots: {} } });
+  const [document] = ensureRoots({ nodes: {}, roots: {} }, "default");
   S().hydrate({});
   const s = S();
-  const roots = s.bookmarks.roots.default;
-  const nodes = { ...s.bookmarks.nodes };
+  const roots = document.roots.default;
+  const nodes = { ...document.nodes };
   const ids = [];
   const folders = [roots.bar, roots.other];
   for (let i = 0; i < k.pick([0, 2, 6, 12]); i++) {
@@ -464,7 +465,7 @@ function bookmarksRun(run) {
     if (folder) folders.push(id);
     ids.push(id);
   }
-  useBrowser.setState({ bookmarks: { ...s.bookmarks, nodes }, bookmarksReady: { default: k.chance(0.9) } });
+  seedBookmarkProjection(useBrowser, { ...document, nodes }, k.chance(0.9));
   const keyed = ["bar", "other", ...BOOKMARK_KEYS, ...ids];
   const base = new Map(keyed.filter(() => k.chance(0.4)).map((key) => [`bm:${key}`, { p: k.pick(["bar", "other", ...BOOKMARK_KEYS]), pos: k.pick(["a", "b", "m", "z", "c0"]) }]));
   const adapter = adapters.bookmarksAdapter("default");

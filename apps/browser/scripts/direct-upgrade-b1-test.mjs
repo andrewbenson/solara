@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join, resolve } from "node:path";
-import { launch, session, sleep, isAlive, uiGateLaunching, uiGateWatch } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, launch, session, sleep, isAlive, uiGateLaunching, uiGateWatch } from "../../../scripts/lib/instance.mjs";
 import { fixtureChainTag, sealLocalFixture } from "../../../packages/sync/scripts/local-sync-fixture.mjs";
 import { syncSuite } from "../../../packages/sync/scripts/sync-suite.mjs";
 
@@ -131,6 +131,7 @@ async function capture(version) {
   assert.ok(!existsSync(dir), "the archive must start with fresh scratch data");
   mkdirSync(dir, { recursive: true });
   assert.equal(bundleVersion(app), version);
+  if (version === "0.4.0" || version === "0.4.10") assert.ok(existsSync(join(app, "Contents/Resources/main.jsbundle")), "missing historical bundle");
   execFileSync("codesign", ["--verify", "--strict", app]);
   seedLegacyDocuments(dir, version);
   seedSync(dir, version);
@@ -254,7 +255,7 @@ async function verify(version) {
     app = await start({ SOLARA_LAUNCH_SWITCHES_OPTION: "1" });
     const safe = await until("safe mode store", () => app.probe("storeUnavailable.state"), (result) => result.storeOpened);
     assert.equal(safe.safeMode, true);
-    assert.equal(safe.reactNativeStarted, false);
+    assertNativeLaunch(safe);
     const held = await snapshot();
     assert.ok(!archivedTab(held), "safe mode skips the archive workspace");
     assert.ok(held.downloads.finished > 0, "safe mode admits legacy downloads");
@@ -343,8 +344,8 @@ async function verifyInterrupted() {
   mkdirSync(data, { recursive: true, mode: 0o700 });
   write(data, ".solara-probe-scratch", "");
   const capture = join(data, "writer.json");
-  execFileSync(process.execPath, ["--no-warnings", "--import", "./src/test-loader.mjs", "--test",
-    "--test-name-pattern=interrupted first checkpoint after Stop", "src/sync/engineRecovery.test.mjs"], {
+  execFileSync(process.execPath, ["--no-warnings", "--import", "./test-fixtures/test-loader.mjs", "--test",
+    "--test-name-pattern=interrupted first checkpoint after Stop", "test-fixtures/sync/engineRecovery.test.mjs"], {
     cwd: new URL("../", import.meta.url), env: { ...process.env, SOLARA_CHECKPOINT_CAPTURE: capture },
   });
   const { metadata, batches, remote } = json(data, "writer.json");

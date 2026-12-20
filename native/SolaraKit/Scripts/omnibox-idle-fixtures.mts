@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { openTabsByUse } from "../../../apps/browser/src/store/tabShare.ts";
-import { tabTitle } from "../../../apps/browser/src/components/sidebar/actions.ts";
+import { openTabsByUse } from "../../../apps/browser/test-fixtures/workspace/tabShare.ts";
+import { tabTitle } from "../../../apps/browser/test-fixtures/components/sidebar/actions.ts";
 import { recentTabSuggestions } from "../../../packages/core/src/openTabs.ts";
 
 const tab = (id, windowId, url, lastActiveAt, extra = {}) => ({ id, windowId, profileId: "default", url, title: `Title ${id}`, favicon: null, pinned: false, createdAt: 0, lastActiveAt, ...extra });
@@ -52,7 +52,7 @@ const cases = inputs.map(input => {
   const fallbackPayload = { tabs: Object.values(tabs), windows: Object.values(Object.fromEntries(input.windows.map(w => [w.id, w]))), peeks: Object.fromEntries(Object.entries(input.peeks).map(([windowId, peek]) => [windowId, peek.tabId])), shared: input.shared };
   return { ...input, fallbackPayload, active: active ?? null, expected: recentTabSuggestions(rows, { exclude: active }) };
 });
-const sources = ["../../../apps/browser/src/components/omnibox/dropdownStart.ts", "../../../apps/browser/src/store/tabShare.ts", "../../../apps/browser/src/store/pinMirror.ts", "../../../apps/browser/src/components/sidebar/actions.ts", "../../../packages/core/src/openTabs.ts"];
+const sources = ["../../../apps/browser/test-fixtures/workspace/tabShare.ts", "../../../apps/browser/test-fixtures/workspace/pinMirror.ts", "../../../apps/browser/test-fixtures/components/sidebar/actions.ts", "../../../packages/core/src/openTabs.ts"];
 const output = JSON.stringify({ sourceHashes: Object.fromEntries(sources.map(path => [path, createHash("sha256").update(readFileSync(new URL(path, import.meta.url))).digest("hex")])), cases }, null, 2) + "\n";
 const path = process.argv.find(arg => arg.startsWith("--out="))?.slice(6) ?? new URL("../Tests/SolaraOmniboxTests/Fixtures/idle-tabs.json", import.meta.url);
 if (process.argv.includes("--verify")) assert.equal(readFileSync(path, "utf8"), output);

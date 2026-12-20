@@ -1,1 +1,0 @@
-export { isInternalTab } from "./urls";

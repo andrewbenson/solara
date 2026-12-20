@@ -40,7 +40,7 @@ if phase == 'red':
     baseline_source = subprocess.check_output(['git', '-C', str(repo), 'show', args.baseline + ':packages/settings/ios/Adapters/SyncAdapter.swift']).decode()
     if 'func invalidatePairing(' not in baseline_source:
         baseline_source += '\nextension SyncAdapter { func invalidatePairing(_ reason: String) {} }\n'
-    source.write_text(baseline_source)
+    source.write_text(baseline_source.replace("SyncModule", "SyncDriver"))
 print('Native Settings entry source SHA256 ' + hashlib.sha256(source.read_bytes()).hexdigest() + ' phase=' + phase, flush=True)
 objects = [products / (name + '.o') for name in ['SolaraUI', 'SolaraModel', 'SolaraStore', 'SolaraOmnibox', 'SolaraEngine', 'SolaraLive', 'SolaraProbes']]
 binary = out / ('entries-' + phase)

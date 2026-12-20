@@ -11,7 +11,7 @@ test("fixed-input harvest preserves declarations and replaces stale inputs on re
   const root = mkdtempSync(join(tmpdir(), "session-harvest-"));
   try {
     const harvest = () => {
-      const run = spawnSync(process.execPath, ["--no-warnings", new URL("./replay.mjs", import.meta.url).pathname, "--harvest", join(root, "corpus"), "--out", join(root, "replay"), new URL("../../src/store/fullScreenWindows.test.mjs", import.meta.url).pathname], { encoding: "utf8", timeout: 60_000 });
+      const run = spawnSync(process.execPath, ["--no-warnings", new URL("./replay.mjs", import.meta.url).pathname, "--harvest", join(root, "corpus"), "--out", join(root, "replay"), new URL("../../test-fixtures/store/fullScreenWindows.test.mjs", import.meta.url).pathname], { encoding: "utf8", timeout: 60_000 });
       assert.equal(run.status, 0, run.stderr);
     };
     const verify = () => {

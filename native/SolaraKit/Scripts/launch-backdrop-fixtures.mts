@@ -9,10 +9,10 @@ import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-await import("../../../apps/browser/src/test-loader.mjs");
-const { launchBackdrop } = await import("../../../apps/browser/src/lib/launchBackdrop.ts");
-const { PROFILE_COLORS } = await import("../../../apps/browser/src/lib/theme.ts");
-const { startingTheme } = await import("../../../apps/browser/src/lib/profileTheme.ts");
+await import("../../../apps/browser/test-fixtures/test-loader.mjs");
+const { launchBackdrop } = await import("../../../apps/browser/test-fixtures/lib/launchBackdrop.ts");
+const { PROFILE_COLORS } = await import("../../../apps/browser/test-fixtures/lib/theme.ts");
+const { startingTheme } = await import("../../../apps/browser/test-fixtures/lib/profileTheme.ts");
 
 const args = process.argv.slice(2);
 if (args.includes("--help") || args.includes("-h")) {

@@ -2,13 +2,13 @@
 
 const pure = process.argv.length === 3 && process.argv[2] === "core-counts";
 const { useBrowser } = pure ? {} : await import("../../test-fixtures/workspace/legacyWorkspace.ts");
-const { sidebarEntries, groupEntries } = pure ? {} : await import("../../src/components/sidebar/entries.ts");
-const { groupLabel } = pure ? {} : await import("../../src/store/organize.ts");
-const strip = pure ? {} : await import("../../src/components/layout/stripGroups.ts");
-if (!pure) await import("../../src/test-native/index.ts");
+const { sidebarEntries, groupEntries } = pure ? {} : await import("../../test-fixtures/components/sidebar/entries.ts");
+const { groupLabel } = pure ? {} : await import("../../test-fixtures/store/organize.ts");
+const strip = pure ? {} : await import("../../test-fixtures/components/layout/stripGroups.ts");
+if (!pure) await import("../../test-fixtures/test-native/index.ts");
 const core = await import("../../../../packages/core/src/index.ts");
 const { buildSeed } = await import("./seed.mjs");
-const { knownHosts } = pure ? {} : await import("../../src/components/omnibox/knownHosts.ts");
+const { knownHosts } = pure ? {} : await import("../../test-fixtures/components/omnibox/knownHosts.ts");
 const { readFileSync } = await import("node:fs");
 const { countOps } = await import("./ops.mjs");
 

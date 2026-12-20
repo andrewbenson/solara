@@ -328,12 +328,7 @@ final class NativeSiteMenu {
     let captured = context
     guard matches(captured, scope: scope) else { return .null }
     if !NativeStoreHandle.ownsWorkspace {
-      #if !SOLARA_NATIVE_ONLY
-      let result = await SettingsAdapters.js("site.page", captured["tabId"]?.string ?? "", method, args, captured.foundation)
-      return matches(captured, scope: scope) ? NativeSiteControls.json(result) : .null
-      #else
       return .null
-      #endif
     }
     guard let scope, let issuer = PageIssuer.shared,
       let command = try? PageCommand.decode(method: method, args: args.map { try PageValue(any: $0) }) else { return .null }
@@ -400,25 +395,13 @@ final class NativeSiteMenu {
       switch action {
       case "copy", "share":
         let options: JSONValue = ["tabId": .string(tabId), "anchor": .array([rect.minX, rect.minY, rect.width, rect.height].map { .number(Double($0)) })]
-        #if !SOLARA_NATIVE_ONLY
-        let captured = context
-        #endif
         dismiss()
         guard NativeLinkCommands.perform(action == "copy" ? "copyUrl" : "share", arg: options.text(), windowId: windowId) else {
-          #if !SOLARA_NATIVE_ONLY
-          Task { await legacyAction(action, args: ["rect": [rect.minX, rect.minY, rect.width, rect.height]], captured: captured) }
-          #endif
           return
         }
       case "find":
-        #if !SOLARA_NATIVE_ONLY
-        let captured = context
-        #endif
         dismiss()
         if !NativeStoreHandle.ownsWorkspace {
-          #if !SOLARA_NATIVE_ONLY
-          Task { await legacyAction(action, captured: captured) }
-          #endif
           return
         }
         let request = Int(Date().timeIntervalSince1970 * 1000)
@@ -450,22 +433,7 @@ final class NativeSiteMenu {
 
   private func updateSettings(_ changed: JSONObject) {
     if let model = NativeSettingsHandle.model { model.update(changed); return }
-    #if !SOLARA_NATIVE_ONLY
-    let captured = context
-    let source = scope
-    Task {
-      guard !NativeStoreHandle.ownsWorkspace, matches(captured, scope: source) else { return }
-      _ = await SettingsAdapters.js("site.settings", captured["tabId"]?.string ?? "", captured.foundation, JSONValue.object(changed).foundation)
-    }
-    #endif
   }
-
-  #if !SOLARA_NATIVE_ONLY
-  private func legacyAction(_ action: String, args: [String: Any] = [:], captured: JSONValue) async {
-    guard !NativeStoreHandle.ownsWorkspace else { return }
-    _ = await SettingsAdapters.js("site.action", captured["tabId"]?.string ?? "", action, args, captured.foundation)
-  }
-  #endif
 
   private func pickPermission(_ type: String) {
     let captured = context
@@ -493,11 +461,6 @@ final class NativeSiteMenu {
         if let source {
           _ = try? NativeStoreHandle.store?.dispatch(Command("updateTab", [.string(source.tab.id), ["muted": .bool(choice == "block")]]), origin: .native)
         }
-        #if !SOLARA_NATIVE_ONLY
-        if source == nil, !NativeStoreHandle.ownsWorkspace {
-          _ = await SettingsAdapters.js("site.muted", captured["tabId"]?.string ?? "", captured.foundation, choice == "block")
-        }
-        #endif
         _ = await page("setMuted", [choice == "block"], scope: source)
       }
     }

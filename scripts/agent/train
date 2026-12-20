@@ -96,12 +96,17 @@ def build_once(n, config, who):
     log = f"{REPO}/apps/browser/build-train/build-app.log"
     rec.update(done=True, ok=p.returncode == 0, log=log, seconds=round(time.time() - started))
     if p.returncode == 0:
-        m = re.findall(r"(/\S+?\.app)\b", text)
+        m = re.findall(r"^app: (/.+\.app)$", text, re.M)
         src = m[-1] if m else None
-        dst = f"{OUT}/{n:04d}-{config}/{os.path.basename(src)}"
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        subprocess.run(["cp", "-cR", src, dst], check=False)
-        rec["app"] = dst
+        if not src or not os.path.isdir(src):
+            rec.update(ok=False, errors="Missing built app")
+        else:
+            dst = f"{OUT}/{n:04d}-{config}/{os.path.basename(src)}"
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            if subprocess.run(["cp", "-cR", src, dst]).returncode:
+                rec.update(ok=False, errors="Could not copy built app")
+            else:
+                rec["app"] = dst
     else:
         rec["errors"] = "\n".join(l for l in text.splitlines() if "error" in l.lower())[-4000:]
     json.dump(rec, open(f"{BUILDS}/{n:04d}-{config}.json", "w"))

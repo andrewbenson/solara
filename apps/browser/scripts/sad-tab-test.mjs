@@ -3,7 +3,7 @@ import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { devtools, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, devtools, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const appArg = args.find((a) => !a.startsWith("--"));
@@ -86,7 +86,7 @@ const verify = async (windowId, tabId, mode) => {
       (mode === "crashed" ? ["Reload"] : ["Exit Page", "Wait"]).every((title) =>
         near(nativeFrame(overlay.controls.find((control) => control.id === title)?.frame), info.controls[title]));
   });
-  assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false);
+  assertNativeLaunch(await app.probe("storeUnavailable.state"));
   return info;
 };
 const launchFixture = async (tag) => {

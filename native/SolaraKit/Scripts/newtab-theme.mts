@@ -1,5 +1,5 @@
 const HELP = `Writes SolaraUI's New Tab theme tokens, Sources/SolaraUI/NewTab/NewTabThemeTokens.swift, from the dark and
-light themes in apps/browser/src/lib/theme.ts.
+light themes in apps/browser/test-fixtures/lib/theme.ts.
 
   node native/SolaraKit/Scripts/newtab-theme.mts           write the file
   node native/SolaraKit/Scripts/newtab-theme.mts --check   exit 1 if the file is out of date
@@ -17,7 +17,7 @@ if (process.argv.includes("-h") || process.argv.includes("--help")) {
 }
 
 const here = dirname(fileURLToPath(import.meta.url));
-const source = readFileSync(join(here, "../../../apps/browser/src/lib/theme.ts"), "utf8");
+const source = readFileSync(join(here, "../../../apps/browser/test-fixtures/lib/theme.ts"), "utf8");
 const keys = [
   "textPrimary", "textSecondary", "textTertiary", "placeholder", "selection", "chipBorder", "chipText", "rowHover", "rowSelected",
   "commandBarSelected", "commandBarHover", "goButton", "goButtonText", "goButtonIdle", "ntpBarSolid", "ntpBarBorder", "toolbarHover",

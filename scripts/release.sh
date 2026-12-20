@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ "${1:-}" == --native ]]; then
-  shift
-  exec "$(dirname "$0")/agent/native-build" archive "$@"
-fi
 
 usage="usage: scripts/release.sh <version> [--channel stable|nightly] [--unsigned] [--rc] [--phased <seconds>] [--phase build|sign|check]"
 version="${1:?$usage}"
@@ -86,8 +82,8 @@ if [ "$unsigned" = 0 ]; then
     notary_auth=(--keychain-profile "$notary_profile")
   fi
 fi
-"$root/scripts/verify-pods.sh"
-sparkle="${SPARKLE_BIN:-$macos/Pods/Sparkle/bin}"
+node "$root/scripts/lib/native-sources.mjs"
+sparkle=$("$root/scripts/lib/sparkle-tools.sh" "${RELEASE_BUILD_DIR:-$app_dir/build-release}/SparkleTools")
 sparkle_key_file="${SPARKLE_KEY_FILE:-}"
 if [ "$phase" = build ] || [ "$phase" = check ]; then
   :
@@ -248,8 +244,8 @@ if [ "$phase" = check ]; then
 fi
 
 pbx="$macos/Solara.xcodeproj/project.pbxproj"
-project_version="$(sed -n 's/.*MARKETING_VERSION = "\{0,1\}\([^";]*\)"\{0,1\};/\1/p' "$pbx" | sort -u)"
-project_build="$(sed -n 's/.*CURRENT_PROJECT_VERSION = \(.*\);/\1/p' "$pbx" | sort -u)"
+project_version="$(sed -n 's/.*MARKETING_VERSION = "\{0,1\}\([^";]*\)"\{0,1\};.*/\1/p' "$pbx" | sort -u)"
+project_build="$(sed -n 's/.*CURRENT_PROJECT_VERSION = \([^;]*\);.*/\1/p' "$pbx" | sort -u)"
 version_settings=()
 [[ "$project_build" =~ ^[0-9]+$ ]] || die "CURRENT_PROJECT_VERSION must be one consistent integer"
 release_build="$project_build"
@@ -364,8 +360,8 @@ if [ "$phase" != sign ]; then
     archive_signing=(-allowProvisioningUpdates)
   fi
   echo "==> Archive"
-  (cd "$app_dir" && SOLARACORE_FRAMEWORK="$framework_src" "$root/scripts/agent/locked" pod --wait 1800 -- \
-    "$root/scripts/verify-pods.sh" -- "$root/scripts/agent/locked" xcodebuild --wait 1800 -- xcodebuild -workspace macos/Solara.xcworkspace -scheme Solara-macOS \
+  [[ -z "${SOLARA_NATIVE_ENGINE_ARCHIVE:-}" ]] || die "use the release engine provenance path for archives"
+  (cd "$app_dir" && SOLARACORE_FRAMEWORK="$framework_src" "$root/scripts/agent/locked" xcodebuild --wait 1800 -- xcodebuild -workspace macos/Solara.xcworkspace -scheme Solara-macOS -onlyUsePackageVersionsFromResolvedFile -skipPackageUpdates -hideShellScriptEnvironment \
     -configuration Release -destination 'generic/platform=macOS' ARCHS=arm64 SOLARACORE_STAGE_DIR="$build/SolaraCoreFramework" \
     ${version_settings[@]+"${version_settings[@]}"} AC_UPDATE_CHANNEL="$channel" \
     ${extra_build_settings[@]+"${extra_build_settings[@]}"} \
@@ -462,8 +458,6 @@ sign --options restrict,library,kill,runtime "$fwv/Helpers/app_mode_loader"
 sign "$fw"
 "$solaracore/scripts/write-engine-pair.sh" "$app" "" "" "" finalize
 cp "$app/Contents/Resources/solara-engine-pair.plist" "$dist/solara-engine-pair.plist"
-[ -d "$app/Contents/Frameworks/hermes.framework" ] \
-  && sign --preserve-metadata=identifier,entitlements,flags,runtime "$app/Contents/Frameworks/hermes.framework"
 if [ "$unsigned" = 1 ]; then
   sign --preserve-metadata=entitlements,flags,runtime "$app"
 else
@@ -662,7 +656,7 @@ cp "$zip" "$updates/"
 if [ -n "$sparkle_key_file" ]; then
   key="$sparkle_key_file"
 else
-  "$root/scripts/verify-pods.sh"
+  sparkle=$("$root/scripts/lib/sparkle-tools.sh" "$build/SparkleTools")
   key="$(mktemp -d)/sparkle-key"
   trap 'rm -rf "$(dirname "$key")" "$base_feed"' EXIT
   "$sparkle/generate_keys" --account "$sparkle_account" -x "$key" >/dev/null 2>&1 || die "could not export the Sparkle EdDSA key"

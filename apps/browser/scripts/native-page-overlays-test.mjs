@@ -55,7 +55,7 @@ try {
     assert.fail(`${label}: ${JSON.stringify(last)}`);
   };
   const state = () => app.probe("storeUnavailable.state", {}, { timeout: 2000 });
-  await until("native launch state", state, (value) => value.reactNativeStarted === false, 15000);
+  await until("native launch state", state, (value) => value.nativeOnly === true || value.reactNativeStarted === false, 15000);
   const pageReady = () => until("fixture page", read, (state) => tab(state)?.title === "OVERLAY FIXTURE", 18000);
   await pageReady();
   await probe("input.key", { key: ",", keyCode: 43, modifiers: ["command"] });

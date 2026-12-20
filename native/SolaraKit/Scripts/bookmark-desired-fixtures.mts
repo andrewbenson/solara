@@ -5,15 +5,15 @@ import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = process.env.SOLARA_REPO_ROOT ? pathToFileURL(`${process.env.SOLARA_REPO_ROOT}/`) : new URL("../../../", import.meta.url);
-const source = new URL("apps/browser/src/", root);
+const source = new URL("apps/browser/test-fixtures/", root);
 const bridgeURL = new URL("lib/bookmarks.ts", source).href;
 const legacyModules = new Map([
-  "apps/browser/src/lib/bookmarks.ts",
-  "apps/browser/src/store/bookmarks.ts",
-  "apps/browser/src/sync/adapters.ts",
-  "packages/settings/src/index.ts",
-  "apps/browser/src/store/bookmarkProjection.ts",
-].map(path => [new URL(path, root).href, new URL(`legacy-bookmarks/${path}`, import.meta.url)]));
+  "apps/browser/test-fixtures/lib/bookmarks.ts",
+  "apps/browser/test-fixtures/store/bookmarks.ts",
+  "apps/browser/test-fixtures/sync/adapters.ts",
+  "apps/browser/test-fixtures/modules/settings/index.ts",
+  "apps/browser/test-fixtures/store/bookmarkProjection.ts",
+].map(path => [new URL(path, root).href, new URL(`legacy-bookmarks/${path.replace("apps/browser/test-fixtures/modules/settings/", "packages/settings/src/").replace("apps/browser/test-fixtures/", "apps/browser/src/")}`, import.meta.url)]));
 registerHooks({
   load(url, context, next) {
     if (url === bridgeURL) {
@@ -21,7 +21,7 @@ registerHooks({
       const exports = "\nexport { applyOps, flatFromStore, flatFromEngine, launchTrees, adopt, readTree, pushTree, pushFailed, sendOps, stateOf, engines };\n";
       return { format: "module", source: stripTypeScriptTypes(original + exports), shortCircuit: true };
     }
-    if (legacyModules.has(url)) return { format: "module", source: stripTypeScriptTypes(readFileSync(legacyModules.get(url), "utf8")), shortCircuit: true };
+    if (legacyModules.has(url)) return { format: "module", source: stripTypeScriptTypes(readFileSync(legacyModules.get(url), "utf8").replace(/^export \* from "\.\/(newTab|hosted|omnibox|pages|prompt|toolbar)";$/gm, "")), shortCircuit: true };
     return next(url, context);
   },
 });

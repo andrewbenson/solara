@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 const rounds = Number(process.argv[2] ?? 200);
 const repeats = Number(process.argv[3] ?? 3);
 const retired = (n) => {
-  const r = spawnSync("/usr/bin/time", ["-l", process.execPath, "--no-warnings", "--predictable", "--import", "./src/test-loader.mjs", "scripts/perf/micro-bench.mjs", `suggest-keys=${n}`], { encoding: "utf8" });
+  const r = spawnSync("/usr/bin/time", ["-l", process.execPath, "--no-warnings", "--predictable", "--import", "./test-fixtures/test-loader.mjs", "scripts/perf/micro-bench.mjs", `suggest-keys=${n}`], { encoding: "utf8" });
   const m = /(\d+)\s+instructions retired/.exec(r.stderr);
   if (!m) throw new Error(`no "instructions retired": ${r.stderr.slice(-300)}`);
   return Number(m[1]);

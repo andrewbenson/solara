@@ -1,30 +1,7 @@
 import AppKit
 import SolaraShell
-#if !SOLARA_NATIVE_ONLY
-import ExpoModulesCore
-#endif
 import Foundation
 import SolaraUI
-
-#if !SOLARA_NATIVE_ONLY
-public class DownloadsModule: Module {
-  public func definition() -> ModuleDefinition {
-    Name("SolaraDownloads")
-
-    AsyncFunction("devHoverShifts") { () -> String in
-      MainActor.assumeIsolated { DownloadsHoverShifts.check() }
-    }.runOnQueue(.main)
-
-    AsyncFunction("devLastFileDrag") { () -> [String] in
-      #if DEBUG
-      return MainActor.assumeIsolated { DownloadsDrags.lastPaths }
-      #else
-      return []
-      #endif
-    }.runOnQueue(.main)
-  }
-}
-#endif
 
 @MainActor
 enum DownloadsHoverShifts {

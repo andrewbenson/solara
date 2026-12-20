@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 import { pageProbe } from "../../../scripts/lib/page-probe.mjs";
 import { fixturePage } from "../../../scripts/lib/fixture-html.mjs";
 
@@ -100,7 +100,7 @@ try {
     assert.ok(card.frame.height > 0 && at("three")(state));
     const rows = card.controls.filter(({ id }) => id !== "Show Full History").sort((a, b) => a.frame.y - b.frame.y);
     assert.deepEqual(rows.map(({ id }) => id), ["TWO", "ONE"]);
-    assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false);
+    assertNativeLaunch(await app.probe("storeUnavailable.state"));
     return { card: card.frame, rows: rows.map(({ id }) => id) };
   });
 

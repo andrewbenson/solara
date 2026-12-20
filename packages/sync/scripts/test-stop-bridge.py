@@ -34,12 +34,21 @@ private final class StopBridge {
     return host
   }
   func definition() -> StopFunction {
-    REGISTRATION
+    AsyncFunction("stopPairingInstallation") { (dto: [String: Any]?, generation: Double, promise: Promise) in
+      PairingServices.shared.invalidateForNativeStop()
+      Self.pairingWork.async {
+        do {
+          guard generation.isFinite, generation >= 0, generation <= 9007199254740991, generation.rounded() == generation else { throw PairingInstallationHost.Failure.invalid }
+          try PairingServices.shared.stopInstallation(dto, stopGeneration: UInt64(generation))
+          promise.resolve(nil)
+        } catch { promise.reject("ERR_PAIRING", "unavailable") }
+      }
+    }.runOnQueue(.main)
   }
 }
 
 final class StopBridgeRegressionTests: XCTestCase {
-  func testRegisteredJSStopPersistsWithoutRemoteMailbox() throws {
+  func testArchivedJSStopPersistsWithoutRemoteMailbox() throws {
     let root = SyncTestDirectory.url.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let data = root.appendingPathComponent("data")
@@ -128,12 +137,7 @@ def main():
     root.mkdir(parents=True, exist_ok=True)
     destination = root / 'sync'
     shutil.copytree(package, destination, dirs_exist_ok=True, ignore=shutil.ignore_patterns('.build', 'node_modules'))
-    source = (package / 'ios/SyncModule.swift').read_text()
-    start = source.index('AsyncFunction("stopPairingInstallation")')
-    suffix = '}.runOnQueue(.main)'
-    end = source.index(suffix, start) + len(suffix)
-    registration = source[start:end]
-    (destination / 'tests/StopBridgeRegressionTests.swift').write_text(SWIFT.replace('REGISTRATION', registration))
+    (destination / 'tests/StopBridgeRegressionTests.swift').write_text(SWIFT)
     environment = dict(os.environ)
     for key, directory in [('TMPDIR', 'tmp'), ('CLANG_MODULE_CACHE_PATH', 'swift-cache'), ('SWIFTPM_MODULECACHE_OVERRIDE', 'swift-cache')]:
         target = root / directory

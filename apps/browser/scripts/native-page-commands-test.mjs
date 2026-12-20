@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
-import { launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appArg, outputArg] = process.argv.slice(2);
 assert.ok(appArg && outputArg, "usage: node apps/browser/scripts/native-page-commands-test.mjs <Debug app> <fresh output directory>");
@@ -88,7 +88,7 @@ async function until(label, accept, ms = 12000) {
 
 async function handledNatively(label) {
   await sleep(200);
-  assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false, label);
+  assertNativeLaunch(await app.probe("storeUnavailable.state"));
 }
 
 function pass(label, details = {}) {

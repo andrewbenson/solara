@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer, request as httpRequest } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
@@ -361,39 +360,6 @@ export function session({ profiles = ["Personal"], windows = [{}], tabs = [], ..
   };
 }
 
-async function metroProxyMain(data, metroPort) {
-  const proxy = createServer((req, res) => {
-    const up = httpRequest({ host: "127.0.0.1", port: metroPort, path: req.url, method: req.method, headers: req.headers }, (r) => {
-      res.writeHead(r.statusCode ?? 502, r.headers);
-      r.pipe(res);
-    });
-    up.on("error", () => res.destroy());
-    req.pipe(up);
-  });
-  proxy.on("upgrade", (req, socket) => socket.destroy());
-  await new Promise((r) => proxy.listen(0, "127.0.0.1", r));
-  process.stdout.write(`${proxy.address().port}\n`);
-  let seen = Date.now();
-  setInterval(() => {
-    let pid = null;
-    try { pid = JSON.parse(readFileSync(join(data, "instance.json"), "utf8")).pid; } catch {}
-    if (pid && isAlive(pid)) seen = Date.now();
-    else if (Date.now() - seen > (pid ? 60_000 : 5 * 60_000)) process.exit(0);
-  }, 2000);
-}
-async function startMetroProxy(data, metroPort) {
-  const child = spawn(process.execPath, [here, "--metro-proxy", data, String(metroPort)], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
-  const port = await new Promise((r, j) => {
-    let out = "";
-    child.stdout.on("data", (d) => { out += d; if (out.includes("\n")) r(Number(out.trim())); });
-    child.on("exit", (code) => j(new Error(`the Metro proxy exited (${code})`)));
-    setTimeout(() => j(new Error("the Metro proxy didn't start")), 5000);
-  });
-  child.stdout.destroy();
-  child.unref();
-  return { pid: child.pid, port, metroPort };
-}
-
 export async function devtools(target, { name = target.url } = {}) {
   const ws = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((r, j) => ((ws.onopen = r), (ws.onerror = () => j(new Error(`DevTools connection to ${name} failed`)))));
@@ -532,7 +498,7 @@ class Instance {
 
   eval(body, { timeout = 20000 } = {}) {
     if (this.reactNative === false)
-      return Promise.reject(new Error("the JS harness requires a launch with SOLARA_REACT_NATIVE=1; use native probes or page DevTools for a default launch"));
+      return Promise.reject(new Error("the JS harness requires an archived release with its original bundle; use native probes or page DevTools for a default launch"));
     const run = this.evalQueue.then(() => this.#eval(body, timeout));
     this.evalQueue = run.catch(() => {});
     return run;
@@ -570,7 +536,7 @@ class Instance {
       }
       await sleep(100);
     }
-    const source = this.js?.mode === "none" ? "its bundled JS" : this.js?.mode === "pinned" || this.js?.mode === "live" ? `Metro on :${this.js.metroPort}` : `JS from ${this.js?.mode}`;
+    const source = "its archived JS bundle";
     throw new Error(`the app's dev harness never answered (JS source: ${source}); last: ${last}`);
   }
 
@@ -610,8 +576,6 @@ class Instance {
     if (this.exited && quitEnded(how) && !this.keepData) quitData.add(this.data);
     const errors = this.jsErrors();
     if (errors) process.stderr.write(`JS errors the app caught and survived (${join(this.data, "js-errors.log")}):\n${errors}`);
-    if (this.js?.mode === "pinned" && (processInfo(this.js.pid)?.command ?? "").includes(`--metro-proxy ${this.data} `))
-      try { process.kill(this.js.pid); } catch {}
     return how;
   }
   async #quit({ timeout = 15000, graceful = true }) {
@@ -640,13 +604,14 @@ class Instance {
   }
 }
 
-export function bundledJsRefusal(app, { js = "pinned", ready } = {}) {
-  if (js !== "none" || ready === false || existsSync(join(app, "Contents/Resources/main.jsbundle"))) return null;
-  return `${app} has no bundled JS, so with js: "none" nothing would answer ready(): use a Release build, or drop js: "none" to load JS from Metro on METRO_PORT`;
+export function bundledJsRefusal(app, { js = "none" } = {}) {
+  if (js !== "none") return "Archived releases must use their own bundled JS";
+  if (!existsSync(join(app, "Contents/Resources/main.jsbundle"))) return `${app} has no bundled JS`;
+  return null;
 }
 
 export function launchWithReactNative(app, opts = {}) {
-  return launch(app, { ...opts, env: { ...opts.env, SOLARA_REACT_NATIVE: "1" } });
+  return launch(app, { ...opts, archivedBundle: true, env: { ...opts.env, SOLARA_REACT_NATIVE: "1", SOLARA_JS_LOCATION: null } });
 }
 
 export async function launch(app, opts = {}) {
@@ -657,11 +622,11 @@ export async function launch(app, opts = {}) {
   if (opts.urls?.length && (opts.env?.SOLARA_ACCEPT_EXTERNAL_URLS ?? "1") !== "1")
     throw new Error("refusing to hand URLs to a hidden instance without SOLARA_ACCEPT_EXTERNAL_URLS=1: it would forward them to the owner's running app");
   app = realPath(app);
-  const reactNative = (Object.hasOwn(opts.env ?? {}, "SOLARA_REACT_NATIVE")
-    ? opts.env.SOLARA_REACT_NATIVE : process.env.SOLARA_REACT_NATIVE) === "1";
-  const jsMode = opts.js ?? (reactNative ? "pinned" : "none");
-  const jsRefusal = reactNative && bundledJsRefusal(opts.runsFrom ? realPath(resolve(opts.runsFrom)) : app, { ...opts, js: jsMode });
+  const reactNative = opts.archivedBundle === true;
+  const jsRefusal = reactNative && bundledJsRefusal(opts.runsFrom ? realPath(resolve(opts.runsFrom)) : app, opts);
   if (jsRefusal) throw new Error(jsRefusal);
+  const location = !reactNative && opts.js && opts.js !== "none" ? opts.js : null;
+  if (location && !/^(localhost|127\.0\.0\.1):\d+$/.test(location)) throw new Error("only a loopback bundle detector is supported");
   const gate = await holdUiGate(uiGateKey(app));
   const data = resolve(opts.data ?? join(process.env.TMPDIR ?? "/tmp", `ac-instance-${process.pid}-${Date.now()}`));
   quitData.delete(data);
@@ -677,8 +642,6 @@ export async function launch(app, opts = {}) {
     if (opts.scratchMarker !== false) writeFileSync(join(data, ".solara-probe-scratch"), "", { flag: "wx", mode: 0o600 });
   }
   const canonicalData = realpathSync.native(data);
-  let previous = null;
-  try { previous = JSON.parse(readFileSync(join(data, "instance.json"), "utf8")); } catch {}
   for (const f of ["dev-eval.js", "dev-eval-result.json", "instance.json", "ui-gate-violation.log", "secure-input-suppressed.log"]) rmSync(join(data, f), { force: true });
   if (opts.session) writeFileSync(join(data, "session.json"), JSON.stringify(opts.session));
   if (opts.onboarded) writeFileSync(join(data, "onboarding.json"), JSON.stringify({ version: 1, completedAt: 1 }));
@@ -689,14 +652,7 @@ export async function launch(app, opts = {}) {
   let port = opts.port ? parsePort(opts.port) : await freePort();
   const busy = listenerPids(port);
   if (busy.length) throw new Error(`DevTools port ${port} is already in use by pid ${busy.join(", ")}`);
-  const metroPort = Number(opts.metroPort ?? process.env.METRO_PORT ?? 8081);
-  let js = { mode: jsMode, metroPort };
-  if (jsMode === "pinned") {
-    const kept = previous?.js;
-    js = kept?.mode === "pinned" && kept.metroPort === metroPort && isAlive(kept.pid) && listenerPids(kept.port).includes(kept.pid)
-      ? kept : { mode: "pinned", ...(await startMetroProxy(data, metroPort)) };
-  }
-  const location = jsMode === "pinned" ? `localhost:${js.port}` : jsMode === "live" ? `localhost:${metroPort}` : jsMode === "none" ? null : jsMode;
+  const js = { mode: "none" };
   const switches = [opts.switches].flat().filter(Boolean).join(" ");
   const env = {
     SOLARA_BACKGROUND: "1", SOLARA_DATA_DIR: canonicalData, SOLARA_REMOTE_DEBUGGING_PORT: opts.control ? null : String(port),
@@ -827,8 +783,7 @@ export function reporter(logFile, { name = "run" } = {}) {
 
 if (process.argv[1] === here) {
   const args = process.argv.slice(2);
-  if (args[0] === "--metro-proxy") await metroProxyMain(args[1], Number(args[2]));
-  else if (args[0] === "--self-test") {
+  if (args[0] === "--self-test") {
     const bin = "/tmp/Solara.app/Contents/MacOS/Solara";
     const cmd = (map) => (pid) => map[pid];
     assert.equal(parsePort("9474"), 9474);

@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // Hidden test instances from the shell (scripts/lib/instance.mjs): launch an instance, query native probes and pages, and quit it.
 //
-//   scripts/agent/ac launch <app> [--data DIR] [--port N] [--js pinned|live|none|host:port] [--env K=V]…
+//   scripts/agent/ac launch <app> [--data DIR] [--port N] [--archived] [--env K=V]…
 //                               [--switch S]… [--session FILE.json] [--onboarded] [--no-wait] [--runs-from APP] [--as NAME]
 //   scripts/agent/ac probe  <data dir> <command> ['<args JSON>'] [--timeout MS]   a native Debug probe
-//   scripts/agent/ac eval   <data dir> '<request or JS body>' [--timeout MS]      native JSON request or opted-in JS fallback
+//   scripts/agent/ac eval   <data dir> '<request or JS body>' [--timeout MS]      native JSON request or archived JS fallback
 //   scripts/agent/ac page   <data dir> <url part> '<expression>'  a page's DevTools Runtime.evaluate (awaited, by value)
 //   scripts/agent/ac quit   <data dir> [--kill]                   the app's quit, then SIGTERM, then SIGKILL
 //   scripts/agent/ac status [<data dir>]                          that instance, or every running instance of any build
@@ -12,8 +12,7 @@
 //
 // launch prints `pid port data log` and records the instance in <data>/instance.json; every other command finds it
 // there, and only ever signals that process (pid, start time and binary). The app runs hidden (SOLARA_BACKGROUND=1,
-// `open -g -n`). By default launch waits for DevTools (no Metro). Pass --env SOLARA_REACT_NATIVE=1
-// to use the JS harness. An opted-in Debug launch pins Metro by default; use --js none for a Release bundle.
+// `open -g -n`). By default launch waits for DevTools (no Metro). Use --archived only with an archived app and its own bundle.
 // ac eval also accepts a native probe request as JSON on Debug builds.
 // After a quit that ends the app, quit removes a data dir under $TMPDIR/ac-* (AC_KEEP_DATA=1 keeps it); a test
 // run removes those of the instances it quit when it exits 0.
@@ -42,7 +41,7 @@ const flags = {}, positional = [];
 for (let i = 0; i < rest.length; i++) {
   const a = rest[i];
   if (!a.startsWith("--")) positional.push(a);
-  else if (["--onboarded", "--no-wait", "--kill"].includes(a)) flags[a.slice(2)] = true;
+  else if (["--archived", "--onboarded", "--no-wait", "--kill"].includes(a)) flags[a.slice(2)] = true;
   else if (["--env", "--switch"].includes(a)) (flags[a.slice(2)] ??= []).push(rest[++i]);
   else flags[a.slice(2)] = rest[++i];
 }
@@ -62,8 +61,9 @@ try {
     if (!positional[0]) throw new Error("usage: ac launch <app> [--data DIR] …");
     if (flags.as) process.env.AC_LOCKED_AS = flags.as;
     const env = Object.fromEntries((flags.env ?? []).map((kv) => [kv.slice(0, kv.indexOf("=")), kv.slice(kv.indexOf("=") + 1)]));
-    const app = await launch(positional[0], {
-      data: flags.data, port: flags.port, js: flags.js, env, switches: flags.switch, onboarded: flags.onboarded,
+    const start = flags.archived ? (await import(lib)).launchWithReactNative : launch;
+    const app = await start(positional[0], {
+      data: flags.data, port: flags.port, env, switches: flags.switch, onboarded: flags.onboarded,
       session: flags.session ? JSON.parse(readFileSync(flags.session, "utf8")) : undefined, ready: !flags["no-wait"],
       runsFrom: flags["runs-from"],
     });

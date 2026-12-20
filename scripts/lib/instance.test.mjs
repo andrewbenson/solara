@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { binaryPids, binaryOf, bundledJsRefusal, commandIsBinary, crashReportsForInstance, isAlive, keepCrashReports, launch, realPath, reporter } from "./instance.mjs";
+import { binaryPids, binaryOf, bundledJsRefusal, launchWithReactNative, commandIsBinary, crashReportsForInstance, isAlive, keepCrashReports, launch, realPath, reporter } from "./instance.mjs";
 
 const lowerHome = (path) => path.replace(/^\/Users\/([^/]+)\/Developer\/Personal\//, "/Users/$1/Developer/personal/");
 
@@ -15,7 +15,7 @@ test("a binary matches its command line whatever the path's case", () => {
   assert.ok(!commandIsBinary("/Applications/Solara.app/Contents/MacOS/Solara", binary));
 });
 
-test("realPath gives the spelling on disk", () => {
+test("realPath gives the spelling on disk", { skip: process.platform !== "darwin" }, () => {
   const dir = mkdtempSync(join(tmpdir(), "instance-case-"));
   try {
     assert.equal(realPath(dir.toUpperCase().replace(/^\/PRIVATE/, "/private")), realPath(dir));
@@ -109,11 +109,11 @@ test("js: \"none\" refuses a build with no bundled JS before it takes the UI gat
   try {
     const app = join(dir, "Solara.app");
     mkdirSync(join(app, "Contents/Resources"), { recursive: true });
-    await assert.rejects(launch(app, { js: "none", data: join(dir, "data"), env: { SOLARA_REACT_NATIVE: "1" } }), /has no bundled JS/);
+    await assert.rejects(launchWithReactNative(app, { js: "none", data: join(dir, "data") }), /has no bundled JS/);
     assert.ok(!readdirSync(dir).includes("data"));
-    assert.equal(bundledJsRefusal(app, { js: "none", ready: false }), null);
-    assert.equal(bundledJsRefusal(app, {}), null);
-    assert.equal(bundledJsRefusal(app, { js: "live" }), null);
+    assert.match(bundledJsRefusal(app, { js: "none", ready: false }), /no bundled JS/);
+    assert.match(bundledJsRefusal(app, {}), /no bundled JS/);
+    assert.match(bundledJsRefusal(app, { js: "live" }), /own bundled JS/);
     writeFileSync(join(app, "Contents/Resources/main.jsbundle"), "");
     assert.equal(bundledJsRefusal(app, { js: "none" }), null);
   } finally {

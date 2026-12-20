@@ -28,13 +28,7 @@ if nc -z -G 2 127.0.0.1 "$port" 2>/dev/null; then
   echo "error: port $port is taken (CHANNEL_TEST_PORT)" >&2
   exit 1
 fi
-pods="$root/apps/browser/macos/Pods/Sparkle"
-if [[ "${SOLARA_NATIVE_TRIAL:-}" == 1 ]]; then
-  pods="$work/fw"
-  tools=$("$root/scripts/lib/sparkle-tools.sh" "$work/tools")
-else
-  tools="$pods/bin"
-fi
+tools=$("$root/scripts/lib/sparkle-tools.sh" "$work/tools")
 swiftc -O "$here/ed25519.swift" -o "$work/ed25519" 2>/dev/null
 public_key="$("$work/ed25519" generate "$work/key")"
 if [ "${SOLARA_RELEASE_UNSIGNED:-0}" = 1 ]; then
@@ -54,9 +48,16 @@ else
   [ -n "$identity" ] || { echo "error: no Apple Development identity to sign the test copies with" >&2; exit 1; }
 fi
 ditto "$old/Contents/Frameworks/Sparkle.framework" "$work/fw/Sparkle.framework"
-swiftc -O "$here/sparkle-host.swift" -F "$pods" -framework Sparkle -Xlinker -rpath -Xlinker "$work/fw" \
+frameworks="$work/fw"
+if [ ! -d "$frameworks/Sparkle.framework/Modules" ] || [ ! -d "$frameworks/Sparkle.framework/Headers" ]; then
+  frameworks="${SPARKLE_FRAMEWORK_DIR:?set SPARKLE_FRAMEWORK_DIR to matching Sparkle development frameworks for a stripped archive}"
+  for key in CFBundleVersion CFBundleShortVersionString; do
+    [ "$(/usr/libexec/PlistBuddy -c "Print :$key" "$frameworks/Sparkle.framework/Resources/Info.plist")" = "$(/usr/libexec/PlistBuddy -c "Print :$key" "$work/fw/Sparkle.framework/Resources/Info.plist")" ] || { echo "Sparkle $key does not match the old app" >&2; exit 1; }
+  done
+fi
+swiftc -O "$here/sparkle-host.swift" -F "$frameworks" -framework Sparkle -Xlinker -rpath -Xlinker "$work/fw" \
   -o "$work/sparkle-host" 2>"$work/swiftc.log" || { cat "$work/swiftc.log" >&2; exit 1; }
-swiftc -O "$here/version-order.swift" -F "$pods" -framework Sparkle -Xlinker -rpath -Xlinker "$work/fw" \
+swiftc -O "$here/version-order.swift" -F "$frameworks" -framework Sparkle -Xlinker -rpath -Xlinker "$work/fw" \
   -o "$work/version-order" 2>"$work/swiftc.log" || { cat "$work/swiftc.log" >&2; exit 1; }
 codesign --force --timestamp=none --sign "$identity" "$work/sparkle-host" "$work/version-order" 2>/dev/null
 

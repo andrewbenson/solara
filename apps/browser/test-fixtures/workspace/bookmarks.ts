@@ -1,5 +1,5 @@
 import type { StateCreator } from "zustand";
-import { LEGACY_BOOKMARK_SEED } from "../../src/legacy";
+import { LEGACY_BOOKMARK_SEED } from "../legacy";
 import type { BrowserState } from "./legacyWorkspace";
 import { engineProfile, without } from "./model";
 import type { BookmarkFolder, BookmarkNode, Bookmarks } from "./types";

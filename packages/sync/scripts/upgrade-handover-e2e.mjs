@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { misnamedFixtureBatch } from "./local-sync-fixture.mjs";
 import { credential, syncSuiteReady } from "./sync-suite.mjs";
-import { launch, sleep } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, launch, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const options = args.filter((arg) => arg.startsWith("--"));
@@ -62,7 +62,7 @@ async function start(name, app, env = {}) {
     env: { SOLARA_SYNC_DEFAULT_FOLDER: folder, SOLARA_TEST_REAUTH: "granted", ...(sealedRepair ? { SOLARA_SYNC_REDESIGN: "1" } : {}), ...env },
   });
   drivers[name] = await syncSuiteReady(peer[name]);
-  assert.equal((await peer[name].probe("storeUnavailable.state")).reactNativeStarted, false);
+  assertNativeLaunch(await peer[name].probe("storeUnavailable.state"));
 }
 
 const engine = async (name) => (await peer[name].probe("sync.status")).engine;

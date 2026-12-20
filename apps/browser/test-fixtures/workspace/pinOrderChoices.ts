@@ -1,5 +1,5 @@
-import { explicitWorkspaceFixture } from "../../src/test-native/workspaceFixture";
-import { applyingFromSync } from "../../src/store/syncOrigin";
+import { explicitWorkspaceFixture } from "../../test-fixtures/test-native/workspaceFixture";
+import { applyingFromSync } from "../../test-fixtures/store/syncOrigin";
 import { useBrowser, type BrowserState } from "./legacyWorkspace";
 import { isIncognitoProfile } from "./model";
 import { nextPinChoice, orderChoiceKey } from "./organize";

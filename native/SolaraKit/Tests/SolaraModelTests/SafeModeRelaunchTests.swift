@@ -78,10 +78,10 @@ import Testing
   }
 
   @Test(arguments: [false, true])
-  func relaunchPreservesExplicitReactNativeOff(development: Bool) {
-    let variable = ReactNativeLaunch.variable
+  func relaunchDropsGuestSwitches(development: Bool) {
+    let variable = "SOLARA_REACT_NATIVE"
     let off = Self.passed(Self.arguments([variable: "0"], development: development))
-    #expect(off == ["--env", "\(variable)=0"] + Self.tokenArguments + [Self.bundle])
+    #expect(off == Self.tokenArguments + [Self.bundle])
     let on = Self.passed(Self.arguments([variable: "1"], development: development))
     #expect(on == Self.tokenArguments + [Self.bundle])
   }
@@ -100,7 +100,7 @@ import Testing
     let release = Self.passed(Self.arguments(environment, development: false))
     #expect(release == Self.tokenArguments + [Self.bundle])
     let development = Self.passed(Self.arguments(environment, development: true))
-    #expect(development == ["--env", "SOLARA_JS_LOCATION=localhost:1"] + Self.tokenArguments + [Self.bundle])
+    #expect(development == Self.tokenArguments + [Self.bundle])
     #expect(!development.contains { $0.contains("SOLARA_TEST_") || $0.contains("DYLD_") })
     #expect(!(SafeModeRelaunch.passedVariables + SafeModeRelaunch.developmentVariables).contains { $0.hasPrefix("SOLARA_TEST_") })
   }

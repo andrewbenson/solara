@@ -13,7 +13,7 @@ Math.random = () => ((randomness = (Math.imul(randomness, 1664525) + 1013904223)
 
 const root = new URL("../../../", import.meta.url);
 const load = (path) => import(new URL(path, root));
-await load("apps/browser/src/test-loader.mjs");
+await load("apps/browser/test-fixtures/test-loader.mjs");
 
 const inspectModules = new Map([
   [new URL("packages/sync/src/scope.ts", root).href, `
@@ -22,7 +22,7 @@ export { applyAdapter as applyRecordedAdapter };
 export function scopeRuntime(state: ScopeState) {
   return { waitingAfterPull: waitingAfterPull.get(state), downloadingRecently: downloadingRecently.get(state) };
 }`],
-  [new URL("apps/browser/src/sync/ledgerPasswords.ts", root).href, `
+  [new URL("apps/browser/test-fixtures/sync/ledgerPasswords.ts", root).href, `
 let recordedLedgerWrite: Promise<boolean> | undefined;
 
 export async function settleRecordedLedgerWrite() {
@@ -101,7 +101,7 @@ async function runCycle({ retiring = false, interrupted } = {}, fixture) {`,
   return source;
 }
 
-const coordinatorURL = new URL("apps/browser/src/sync/engine.ts", root).href;
+const coordinatorURL = new URL("apps/browser/test-fixtures/sync/engine.ts", root).href;
 registerHooks({
   load(url, context, next) {
     const loaded = next(url, context);
@@ -122,7 +122,7 @@ registerHooks({
 
 let fixtureNative;
 let nativeWorkspace = false;
-const { requireNativeModule } = await load("apps/browser/src/test-native/expo.ts");
+const { requireNativeModule } = await load("apps/browser/test-fixtures/test-native/expo.ts");
 const fakeSettings = requireNativeModule("SolaraSettings");
 globalThis.acTestNativeModules = {
   SolaraSyncAdapter: {
@@ -150,16 +150,16 @@ globalThis.acTestNativeModules = {
 };
 const { ApplyRefusal, Clock, canonical, emptyScope, extensionsAdapter, scopeRuntime } = await load("packages/sync/src/index.ts");
 const { applyRecordedAdapter } = await load("packages/sync/src/scope.ts");
-const { passwordsAdapter } = await load("apps/browser/src/sync/adapters.ts");
-const { workspaceFixtureModule } = await load("apps/browser/src/test-native/workspaceFixture.ts");
+const { passwordsAdapter } = await load("apps/browser/test-fixtures/sync/adapters.ts");
+const { workspaceFixtureModule } = await load("apps/browser/test-fixtures/test-native/workspaceFixture.ts");
 const { useBrowser } = await load("apps/browser/test-fixtures/workspace/legacyWorkspace.ts");
-const { settleRecordedLedgerWrite } = await load("apps/browser/src/sync/ledgerPasswords.ts");
+const { settleRecordedLedgerWrite } = await load("apps/browser/test-fixtures/sync/ledgerPasswords.ts");
 const { newTileFolder } = await load("apps/browser/test-fixtures/workspace/tileFolders.ts");
 const { recordedPinProjection, recordedTileFolders } = await load("apps/browser/test-fixtures/workspace/pinned.ts");
-const { standDown, startNativeStore } = await load("apps/browser/src/store/nativeStore.ts");
-const { syncRedesign } = await load("apps/browser/src/sync/redesignSwitch.ts");
-const stub = await load("apps/browser/src/test-native/index.ts");
-const { engineProfile } = await load("apps/browser/src/store/model.ts");
+const { standDown, startNativeStore } = await load("apps/browser/test-fixtures/store/nativeStore.ts");
+const { syncRedesign } = await load("apps/browser/test-fixtures/sync/redesignSwitch.ts");
+const stub = await load("apps/browser/test-fixtures/test-native/index.ts");
+const { engineProfile } = await load("apps/browser/test-fixtures/store/model.ts");
 
 const S = () => useBrowser.getState();
 const device = "local";
@@ -638,7 +638,7 @@ async function record(mode) {
       }
     },
   });
-  const { recordedCycle } = await load("apps/browser/src/sync/engine.ts?recorded=" + mode);
+  const { recordedCycle } = await load("apps/browser/test-fixtures/sync/engine.ts?recorded=" + mode);
   const initial = { deviceId: device, clock: lastClock, joining, profiles: links, scopes: state, retired, removing };
   const cycle = recordedCycle(initial, {
     transport, observe, loaded: (engine) => loaded.includes(engine), extensions: () => extensions,

@@ -36,7 +36,7 @@ import Testing
 
   private func vectors() throws -> Vectors {
     let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-      .appendingPathComponent("../../../../apps/browser/src/lib/tabSleep.vectors.json").standardizedFileURL
+      .appendingPathComponent("../../../../apps/browser/test-fixtures/lib/tabSleep.vectors.json").standardizedFileURL
     return try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: file))
   }
 

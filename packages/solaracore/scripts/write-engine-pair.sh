@@ -5,12 +5,11 @@ repo=$(cd "$here/../../.." && pwd)
 app=$1
 framework="$app/Contents/Frameworks/Chromium Framework.framework/Versions/Current/Chromium Framework"
 resources="$app/Contents/Resources"
-js_api=$(sed -n 's/^export const NATIVE_API_VERSION = \([0-9]*\);$/\1/p' "$repo/apps/browser/src/nativeApi.tsx")
-app_api=$(sed -n 's/.*Constant("apiVersion") { () -> Int in \([0-9]*\) }.*/\1/p' "$repo/packages/shell/ios/AppModule.swift")
+app_api=$(sed -n 's/^  public static let nativeAPI = \([0-9]*\)$/\1/p' "$repo/packages/shell/ios/AppModule.swift")
 engine_api=$(sed -n 's/^#define AC_NOTIFICATIONS_NATIVE_API_VERSION \([0-9]*\)$/\1/p' "$repo/engine/chromium/src/chrome/browser/solara/public/ac_engine.h")
 protocol=$(sed -n 's/^#define AC_NOTIFICATIONS_PROTOCOL_VERSION \([0-9]*\)$/\1/p' "$repo/engine/chromium/src/chrome/browser/solara/public/ac_engine.h")
-[[ "$js_api" =~ ^[0-9]+$ && "$js_api" -ge 40 && "$app_api" == "$js_api" && "$engine_api" == 40 && "$protocol" == 2 ]] || {
-  echo "error: the notification artifact requires matching app/JS APIs >= 40 and notification engine API 40 / protocol 2 sources" >&2
+[[ "$app_api" =~ ^[0-9]+$ && "$app_api" -ge 40 && "$engine_api" == 40 && "$protocol" == 2 ]] || {
+  echo "error: the notification artifact requires app API >= 40 and notification engine API 40 / protocol 2 sources" >&2
   exit 1
 }
 [[ -f "$framework" ]] || { echo "error: no embedded Chromium framework" >&2; exit 1; }
@@ -24,7 +23,7 @@ if [[ "${5:-}" == finalize ]]; then
   [[ -f "$pair" ]] || { echo "error: archive has no app/engine pair manifest; rebuild the complete pair" >&2; exit 1; }
   for field in nativeApi notificationNativeApi notificationProtocol appBundleID appVersion appBuild; do
     case "$field" in
-      nativeApi) expected=$js_api ;;
+      nativeApi) expected=$app_api ;;
       notificationNativeApi) expected=$engine_api ;;
       notificationProtocol) expected=$protocol ;;
       appBundleID) expected=$bundle ;;
@@ -42,7 +41,7 @@ plutil -create xml1 "$temporary"
 plutil -insert appBundleID -string "$bundle" "$temporary"
 plutil -insert appVersion -string "$version" "$temporary"
 plutil -insert appBuild -string "$build" "$temporary"
-plutil -insert nativeApi -integer "$js_api" "$temporary"
+plutil -insert nativeApi -integer "$app_api" "$temporary"
 plutil -insert notificationNativeApi -integer "$engine_api" "$temporary"
 plutil -insert notificationProtocol -integer "$protocol" "$temporary"
 plutil -insert frameworkSHA256 -string "$framework_sha" "$temporary"

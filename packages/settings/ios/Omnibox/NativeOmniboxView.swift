@@ -30,12 +30,6 @@ final class NativeOmniboxView: NSView, FocusHandoffDestination {
   var panelReady: Bool { projection?.ready == true }
   nonisolated(unsafe) static var hosts: [String: WeakOmniboxHost] = [:]
 
-  #if !SOLARA_NATIVE_ONLY
-  private var driver: NativeOmniboxDriverView? {
-    NativeOmniboxDriverView.find(windowId: windowId, window: window)
-  }
-  #endif
-
   override var isFlipped: Bool { true }
 
   override init(frame: NSRect = .zero) {
@@ -247,19 +241,11 @@ final class NativeOmniboxView: NSView, FocusHandoffDestination {
   }
 
   func updateDriver() {
-    #if !SOLARA_NATIVE_ONLY
-    bar.fetcher = driver?.offline == true ? nil : NewTabNetwork.fetcher
-    #else
     bar.fetcher = NewTabNetwork.fetcher
-    #endif
     publishDriverState()
   }
 
   private func publishDriverState() {
-    #if !SOLARA_NATIVE_ONLY
-    guard let driver, driver.driven else { return }
-    driver.onDriverState(["json": driverStateJSON()])
-    #endif
   }
 
   private var panelCanAct: Bool {
@@ -271,9 +257,6 @@ final class NativeOmniboxView: NSView, FocusHandoffDestination {
   private func cancelBar() {
     guard panelCanAct else { return }
     if let model = bar.model, actions.cancel(model) { return }
-    #if !SOLARA_NATIVE_ONLY
-    driver?.onCancel(["nativeActions": false])
-    #endif
   }
 
   private func makeEvents() -> HeroBarEvents {
@@ -284,27 +267,13 @@ final class NativeOmniboxView: NSView, FocusHandoffDestination {
         store.state.tabs[tabId]?.newTabPlaceholder == true, store.state.settings.string("newTabOpens") != "commandBar" else { return }
       _ = try? store.dispatch(Command("settleNewTab", [.string(tabId)]), origin: .native)
     }
-    #if !SOLARA_NATIVE_ONLY
-    e.open = { [weak self] url, disposition in self?.driver?.onOpen(["url": url, "disposition": disposition.rawValue, "nativeActions": false]) }
-    e.switchTo = { [weak self] tab, url, disposition in self?.driver?.onSwitch(["tabId": tab, "url": url, "disposition": disposition.rawValue, "nativeActions": false]) }
-    e.runAction = { [weak self] id in self?.driver?.onAction(["id": id, "nativeActions": false]) }
-    e.runExtension = { [weak self] s in self?.driver?.onExtension(["suggestion": NewTabJSON.suggestion(s)]) }
-    e.removeHistory = { [weak self] url in self?.driver?.onRemoveHistory(["url": url]) }
-    #endif
     e.openChip = { [weak self] in
       guard let self else { return }
       if self.actions.ownsActions, let model = self.bar.model {
         NativeOmniboxActions.openChip(model, in: self.bar)
         return
       }
-      #if !SOLARA_NATIVE_ONLY
-      self.driver?.onOpenChip(["nativeActions": false])
-      #endif
     }
-    #if !SOLARA_NATIVE_ONLY
-    e.dictate = { [weak self] in self?.driver?.onDictate([:]) }
-    e.contextMenu = { [weak self] hasSelection, hasValue in self?.driver?.onContextMenu(["hasSelection": hasSelection, "hasValue": hasValue]) }
-    #endif
     e.journey = { [weak self] mark in
       guard let self else { return }
       if mark == .focused {
@@ -313,13 +282,7 @@ final class NativeOmniboxView: NSView, FocusHandoffDestination {
         }
         NativeWorkspaceCommands.panelDidFocus(self)
       }
-      #if !SOLARA_NATIVE_ONLY
-      self.driver?.onJourney(["mark": mark.rawValue, "tabId": self.tabId])
-      #endif
     }
-    #if !SOLARA_NATIVE_ONLY
-    e.latency = { [weak self] ms in self?.driver?.onLatency(["ms": ms]) }
-    #endif
     if FieldTimingMarks.queryProbeEnabled {
       let journey = e.journey
       e.journey = { mark in if mark != .keystroke && mark != .suggestions { journey(mark) } }
@@ -327,10 +290,6 @@ final class NativeOmniboxView: NSView, FocusHandoffDestination {
       e.queryJourney = { [weak self] mark, tabId, query, generation, ms in
         guard let self else { return }
         if mark == .keystroke { FieldTimingMarks.atPresent("omnibox:\(tabId):\(generation)", "suggest") }
-        #if !SOLARA_NATIVE_ONLY
-        self.driver?.onJourney(["mark": mark.rawValue, "tabId": tabId, "query": query, "generation": generation, "at": Date().timeIntervalSince1970 * 1000])
-        if let ms { self.driver?.onLatency(["ms": ms, "query": query, "generation": generation]) }
-        #endif
       }
     }
     e.keyShown = { [weak self] in
@@ -340,19 +299,10 @@ final class NativeOmniboxView: NSView, FocusHandoffDestination {
     e.done = { [weak self] reason in
       guard let self else { return }
       NativeExtensionActionPopup.omniboxSessionEnded(windowId: self.windowId)
-      #if !SOLARA_NATIVE_ONLY
-      self.driver?.onDone(["reason": reason?.rawValue ?? NSNull(), "nativeActions": false])
-      #endif
     }
     e.cancel = { [weak self] session in
       guard let self, self.panelCanAct, self.bar.model?.editingSession == session else { return }
-      #if !SOLARA_NATIVE_ONLY
-      let preserved = NativeExtensionActionPopup.preservesOmnibox(windowId: self.windowId)
-      #endif
       NativeExtensionActionPopup.omniboxSessionEnded(windowId: self.windowId)
-      #if !SOLARA_NATIVE_ONLY
-      if !preserved { self.driver?.onCancel(["nativeActions": false]) }
-      #endif
     }
     e.siteControls = { [weak self] in
       guard let self, let model = self.bar.model, self.actions.ownsActions,

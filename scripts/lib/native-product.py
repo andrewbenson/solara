@@ -5,7 +5,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-mac = Path(__file__).resolve().parents[2] / "apps/browser/native-macos"
+mac = Path(__file__).resolve().parents[2] / "apps/browser/macos"
 contract = json.loads((mac / "Native/contracts.json").read_text())
 contents = Path(sys.argv[1]) / "Contents"
 resources = contents / "Resources"
@@ -30,7 +30,7 @@ def plist(path):
 info = plist(contents / "Info.plist")
 check("RCTNewArchEnabled" not in info, "guest plist key")
 check(info["NSPrincipalClass"] == "BrowserCrApplication", "principal class")
-for key in plist(mac / "Native-Info.plist"):
+for key in plist(mac / "Solara-macOS/Info.plist"):
     if key not in ("CFBundleIconFile",):
         check(key in info, key)
 for name in ["Assets.car", "PrivacyInfo.xcprivacy", "Solara.sdef", "solara-cli-install.sh", "app-icon-solara.png",
@@ -80,7 +80,7 @@ check("SPUUpdater" in output("nm", "-uj", app), "updater compiled out")
 if len(sys.argv) > 2:
     baseline = Path(sys.argv[2]) / "Contents"
     old = plist(baseline / "Info.plist")
-    for key in plist(mac / "Native-Info.plist"):
+    for key in plist(mac / "Solara-macOS/Info.plist"):
         check(old.get(key) == info.get(key), key)
     excluded = set(contract["droppedPodProducts"]) | {"main.jsbundle"}
     for tree in ("Resources", "PlugIns", "Frameworks"):

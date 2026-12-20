@@ -3,7 +3,7 @@ import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const appArg = args.find((arg) => !arg.startsWith("--"));
@@ -37,7 +37,7 @@ const state = () => app.probe("workspace.commands", { action: "state" });
 const overlays = async () => (await app.snapshot({ windowId: "w1", fields: ["windows.paneOverlays"] })).windows[0].paneOverlays;
 const sidebar = (action, args = {}) => app.probe("sidebar.driver", { action, windowId: "w1", ...args });
 const handoff = (action, args = {}) => app.probe("window.handoff", { action, ...args });
-const nativeOnly = async () => assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false);
+const nativeOnly = async () => assertNativeLaunch(await app.probe("storeUnavailable.state"));
 try {
   for (const appearance of ["light", "dark"]) {
     await rep.check(`${appearance}-handoff`, async () => {

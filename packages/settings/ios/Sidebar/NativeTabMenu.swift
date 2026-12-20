@@ -482,7 +482,7 @@ enum NativeSidebarMenus {
   private static func countLabel(_ count: Int) -> String { "\(count) \(count == 1 ? "Tab" : "Tabs")" }
 
   private static func syncRoutes(_ profile: String) -> [RemoteTabsPresentation.Device] {
-    guard let presentation = SyncModule.presentation,
+    guard let presentation = SyncDriver.presentation,
       let raw = presentation.dict("remoteTabRecords"), let bytes = try? JSONSerialization.data(withJSONObject: raw),
       let records = (try? JSONValue.parse(bytes))?.object else { return [] }
     let devices = presentation.list("devices").compactMap(SyncAdapter.device)

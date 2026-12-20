@@ -50,23 +50,6 @@ enum SettingsAdapters {
     return nil
   }
 
-  #if !SOLARA_NATIVE_ONLY
-  @discardableResult
-  static func js(_ name: String, _ args: Any...) async -> Any? {
-    guard ReactNativeLaunch.startsThisLaunch else { return nil }
-    do {
-      return try await SettingsJS.shared.invoke(name, args)
-    } catch {
-      NSLog("[settings] %@ failed: %@", name, String(describing: error))
-      return nil
-    }
-  }
-
-  static func jsThrowing(_ name: String, _ args: Any...) async throws -> Any? {
-    try await SettingsJS.shared.invoke(name, args)
-  }
-  #endif
-
   static func copyText(_ text: String) {
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(text, forType: .string)

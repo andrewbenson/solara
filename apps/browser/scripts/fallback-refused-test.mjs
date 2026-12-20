@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appArg, outputArg, mode] = process.argv.slice(2);
 assert.ok(mode === undefined || mode === "--native-only", "unknown driver mode");
@@ -74,7 +74,7 @@ async function exercise(layout, chosen) {
         evidence.push({ name, before, after, log });
         writeFileSync(join(output, "evidence.json"), q(evidence));
         assert.deepEqual(after.native.fingerprints, before.native.fingerprints, `${name} leaves Swift workspace state unchanged`);
-        assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false);
+        assertNativeLaunch(await app.probe("storeUnavailable.state"));
         assert.ok(after.native.frozen, "the workspace remains frozen");
         assert.equal(after.native.renaming, null, "no native rename editor");
         assert.equal(after.native.sheet, false, "no sheet appeared");

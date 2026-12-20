@@ -75,9 +75,6 @@ constexpr double kRecordDelay = 1.0;
 constexpr double kUnclaimedSeconds = 15;
 constexpr double kClaimedSeconds = 5;
 constexpr double kPageLeavesPollSeconds = 0.1;
-#if !defined(SOLARA_NATIVE_ONLY)
-constexpr double kUntakenAfterContentSeconds = 2;
-#endif
 constexpr double kCoverCheckSeconds = 0.016;
 constexpr double kCoveredFailSafeSeconds = 1.5;
 constexpr double kOnScreenAfterCoveredSeconds = 0.05;
@@ -291,19 +288,6 @@ NSString *PicturePath(NSString *windowId) {
 
 NSView *DrawnContent(NSView *root) {
   if ([root respondsToSelector:NSSelectorFromString(@"drawsWholeWindow")] && [[root valueForKey:@"drawsWholeWindow"] boolValue]) return root;
-#if !defined(SOLARA_NATIVE_ONLY)
-  NSMutableArray<NSView *> *pending = [NSMutableArray arrayWithObject:root];
-  for (NSUInteger i = 0; i < pending.count && i < 64; i++) {
-    NSView *view = pending[i];
-    if (![NSStringFromClass(view.class) hasPrefix:@"RCT"]) {
-      [pending addObjectsFromArray:view.subviews];
-      continue;
-    }
-    for (NSView *child in view.subviews)
-      if (child.layer && NSEqualRects([child convertRect:child.bounds toView:root], root.bounds)) return child;
-    return root;
-  }
-#endif
   return root;
 }
 
@@ -1580,26 +1564,6 @@ CGImageRef TakePrefetched(NSString *windowId) {
   }
   s.root = root;
   ClearRootFill(s, root);
-#if !defined(SOLARA_NATIVE_ONLY)
-  if (s.contentObserver) [NSNotificationCenter.defaultCenter removeObserver:s.contentObserver];
-  __weak ACEarlyShown *weakShown = s;
-  s.contentObserver = [NSNotificationCenter.defaultCenter
-      addObserverForName:@"RCTContentDidAppearNotification"
-                  object:root
-                   queue:nil
-              usingBlock:^(NSNotification *) {
-                ACEarlyShown *shown = weakShown;
-                if (!shown) return;
-                [NSNotificationCenter.defaultCenter removeObserver:shown.contentObserver];
-                shown.contentObserver = nil;
-                if (!shown.tab) DropCover(shown);
-                HandOffPictures(shown);
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kUntakenAfterContentSeconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                  ACEarlyShown *later = weakShown;
-                  if (later && [Shown() containsObject:later]) Forget(later);
-                });
-              }];
-#endif
 }
 
 + (void)pageMoved:(SolaraCoreTab *)tab {

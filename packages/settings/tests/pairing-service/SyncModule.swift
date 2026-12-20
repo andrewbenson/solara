@@ -1,7 +1,7 @@
 import Foundation
 
 @MainActor
-public enum SyncModule {
+public enum SyncDriver {
   @MainActor public static func canMoveSyncFolder() async -> Bool { false }
 
   @MainActor public static func reviewSyncFolderMove() async throws -> (installation: String, devices: [SyncFolderMove.Device])? { nil }
@@ -10,19 +10,25 @@ public enum SyncModule {
 
   public static let nativeInstallationEnabled = false
   public static let presentation: [String: Any]? = nil
-  private static let unexpectedCall = "Expected a Settings dispatch to the held JS transport"
+  public static var onCall: (() -> Void)?
+  public static var pending: CheckedContinuation<Void, Never>?
+  public static func hold() async {
+    onCall?()
+    await withCheckedContinuation { pending = $0 }
+  }
+  private static let unexpectedCall = "Unexpected Settings dispatch"
 
   public static func settingsInstallation(_ id: String) -> (generation: Int, device: String)? {
     id == "fixture" ? (1, "fixture-device") : nil
   }
 
   public static func presentationUpdates() -> AsyncStream<String> { AsyncStream { $0.finish() } }
-  public static func chooseSyncFolder() async -> String? { preconditionFailure(unexpectedCall) }
-  public static func createFromSettings(folder: String, inspectionID: String?) async -> String? { preconditionFailure(unexpectedCall) }
+  public static func chooseSyncFolder() async -> String? { await hold(); return nil }
+  public static func createFromSettings(folder: String, inspectionID: String?) async -> String? { await hold(); return nil }
   public static func inspectSyncCreation(_ folder: String) async -> (id: String, folder: String, candidates: [String], completeness: String) { preconditionFailure(unexpectedCall) }
-  public static func recoverFromSettings(folder: String, phrase: String) async -> [String: Any] { preconditionFailure(unexpectedCall) }
+  public static func recoverFromSettings(folder: String, phrase: String) async -> [String: Any] { await hold(); return [:] }
   public enum StopResult: String { case stopped, deletionRefusedDuringPairing, refused }
-  public static func stopFromSettingsResult(deleteData: Bool, installation: String) async -> StopResult { preconditionFailure(unexpectedCall) }
+  public static func stopFromSettingsResult(deleteData: Bool, installation: String) async -> StopResult { await hold(); return .refused }
   public static func revealSyncDeletion(id: String) async { preconditionFailure(unexpectedCall) }
   public static func retrySyncDeletion(id: String) async { preconditionFailure(unexpectedCall) }
   public static func dismissSyncDeletion(id: String) { preconditionFailure(unexpectedCall) }

@@ -1,5 +1,5 @@
 import { confirm, readDocumentResult } from "@solara/shell";
-import { nativeSafeMode } from "../../src/store/nativeStore";
+import { nativeSafeMode } from "../../test-fixtures/store/nativeStore";
 import { engineProfile } from "./model";
 
 export function refuseSafeLegacyDeletion(kind: "bookmarks" | "history", matches: (contents: string) => boolean): boolean {

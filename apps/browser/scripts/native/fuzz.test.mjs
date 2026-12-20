@@ -6,8 +6,8 @@ import { fileURLToPath } from "node:url";
 globalThis.__DEV__ = false;
 
 const here = dirname(fileURLToPath(import.meta.url));
-const src = join(here, "../../src");
-const { useBrowser } = await import(join(src, "../test-fixtures/workspace/legacyWorkspace.ts"));
+const src = join(here, "../../test-fixtures");
+const { useBrowser } = await import(join(src, "workspace/legacyWorkspace.ts"));
 const { docs } = await import(join(src, "test-native/shell.ts"));
 const S = () => useBrowser.getState();
 

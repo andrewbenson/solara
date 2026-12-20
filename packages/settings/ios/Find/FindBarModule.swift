@@ -1,32 +1,9 @@
 import AppKit
-#if !SOLARA_NATIVE_ONLY
-import ExpoModulesCore
-#endif
 import SolaraCore
 import SolaraModel
 import SolaraShell
 import SolaraStore
 import SolaraUI
-
-#if !SOLARA_NATIVE_ONLY
-public class FindBarModule: Module {
-  public func definition() -> ModuleDefinition {
-    Name("SolaraFindBar")
-
-    #if DEBUG
-    AsyncFunction("devFindBar") { (windowId: String, tabId: String) -> String? in
-      MainActor.assumeIsolated {
-        guard SolaraCoreTestHooksAllowed(), let root = WindowHost.contentView(windowId),
-          let state = NativeFindBarView.inspect(root, tabId: tabId),
-          let data = try? JSONSerialization.data(withJSONObject: state) else { return nil }
-        return String(decoding: data, as: UTF8.self)
-      }
-    }.runOnQueue(.main)
-    #endif
-
-  }
-}
-#endif
 
 @MainActor
 final class NativeFindBarView: PanePopoverWrap {

@@ -1,25 +1,4 @@
-#if !SOLARA_NATIVE_ONLY
-import ExpoModulesCore
-#endif
 import Foundation
-
-#if !SOLARA_NATIVE_ONLY
-public class CliModule: Module {
-  public func definition() -> ModuleDefinition {
-    Name("SolaraCli")
-
-    Events("onInstallLine")
-
-    Function("installedVersion") { () -> String? in CliInstaller.installedVersion() }
-
-    AsyncFunction("install") { (promise: Promise) in
-      CliInstaller.shared.install(
-        onLine: { [weak self] line in self?.sendEvent("onInstallLine", ["line": line]) },
-        done: { promise.resolve($0) })
-    }
-  }
-}
-#endif
 
 public enum CliTool {
   public static var product: String { CliInstaller.product }

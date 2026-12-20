@@ -1,7 +1,7 @@
-import escapeHtmlText from "escape-html";
+const entities = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 
 export function escapeHtml(value) {
-  return escapeHtmlText(String(value));
+  return String(value).replace(/[&<>"']/g, character => entities[character]);
 }
 
 export function fixturePage(name, { title = name.toUpperCase(), bodyStyle = "", bodyPrefix = "" } = {}) {

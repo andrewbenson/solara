@@ -1,9 +1,6 @@
 import AppKit
 import SolaraShaders
 import SolaraShell
-#if !SOLARA_NATIVE_ONLY
-import ExpoModulesCore
-#endif
 import Foundation
 import SolaraModel
 import SolaraOmnibox
@@ -14,13 +11,6 @@ import SolaraUI
 @MainActor
 enum NativeWindowShell {
   private static var installed = false
-  #if !SOLARA_NATIVE_ONLY
-  private static var fallbackStoreListener: Int?
-  private static weak var fallbackStore: Store?
-  private static var latestFallbackRevision = -1
-  private static var fallbackGenerations: [String: UInt64] = [:]
-  private static var fallbackProjections: [String: WindowGuestProjection] = [:]
-  #endif
   private static let lifetimes: ShellLifetimes<ShellHost> = {
     let lifetimes = ShellLifetimes<ShellHost> { host in
       host.stop()
@@ -37,9 +27,6 @@ enum NativeWindowShell {
   private static let legacyObservation = OwnedStoreStartup()
   private static var nextGeneration: UInt64 = 0
   private static var latestRevision = -1
-  #if !SOLARA_NATIVE_ONLY
-  private static var pendingPreferenceSends: Set<String> = []
-  #endif
   nonisolated private static let activeIds = Mutex<Set<String>>([])
   nonisolated fileprivate static let layoutPreferences = Mutex<[String: (generation: UInt64, json: String)]>([:])
   nonisolated private static let nativeLayoutGenerations = Mutex<[String: UInt64]>([:])
@@ -53,19 +40,12 @@ enum NativeWindowShell {
   }
 
   nonisolated static var nativeLayout: Bool {
-    #if !SOLARA_NATIVE_ONLY
-    LaunchSwitches.shared.isOn(.nativeWindowLayout) && (NativePaneRoots.available || WindowHost.makeReactNativeView == nil) && mainOnTop
-    #else
     LaunchSwitches.shared.isOn(.nativeWindowLayout) && mainOnTop
-    #endif
   }
 
   nonisolated static var legacyLayoutReason: String? {
     if !enabled { return "native shell disabled" }
     if !NativeStoreHandle.opened { return "native workspace not opened" }
-    #if !SOLARA_NATIVE_ONLY
-    if WindowHost.makeReactNativeView != nil, !NativePaneRoots.available { return "pane guest factory unavailable" }
-    #endif
     if !mainOnTop { return "native page pool unavailable" }
     return nil
   }
@@ -81,9 +61,6 @@ enum NativeWindowShell {
   static func install() {
     guard !installed, let make = WindowHost.makeContentView else { return }
     installed = true
-    #if !SOLARA_NATIVE_ONLY
-    if WindowHost.makeReactNativeView != nil { installFallbackPreferences(make) }
-    #endif
     guard enabled, let makeWithFallback = WindowHost.makeContentView else { return }
     NativeLaunchWork.install()
     let prepare = WindowHost.prepareContent
@@ -95,13 +72,6 @@ enum NativeWindowShell {
       return true
     }
     NativeSplitChrome.start()
-    #if !SOLARA_NATIVE_ONLY
-    if WindowHost.makeReactNativeView != nil {
-      SettingsJS.shared.onConnect {
-        for id in lifetimes.ids { lifetimes.host(id)?.connectGuest() }
-      }
-    }
-    #endif
     if !nativeLayout {
       legacyObservation.install { store, isCurrent in
         #if SOLARA_PROBES
@@ -110,9 +80,6 @@ enum NativeWindowShell {
         let commits = ShellStoreCommits(isCurrent: isCurrent)
         let id = store.subscribe { commit in
           commits.receive(commit.state, revision: commit.rev)
-          #if !SOLARA_NATIVE_ONLY
-          NativePaneRoots.storeChanged()
-          #endif
         }
         return {
           store.unsubscribe(id)
@@ -133,11 +100,7 @@ enum NativeWindowShell {
       #if DEBUG || SOLARA_PERF_TRACE
       let rootTrace = LayoutTrace.begin("windowRoot", windowId)
       #endif
-      #if !SOLARA_NATIVE_ONLY
-      let root = WindowHost.makeWindowGuest(windowId, kind: "browser")
-      #else
       let root: NSView? = nil
-      #endif
       #if DEBUG || SOLARA_PERF_TRACE
       LayoutTrace.end(rootTrace)
       let shellTrace = LayoutTrace.begin("windowShell", windowId)
@@ -154,70 +117,6 @@ enum NativeWindowShell {
       return host.shell
     }
   }
-
-  #if !SOLARA_NATIVE_ONLY
-  private static func installFallbackPreferences(_ make: @escaping (String) -> NSView) {
-    WindowHost.makeContentView = { windowId in
-      if WindowGuestProjection.needsFallbackPreferences(windowKind: windowKind(windowId), shellEnabled: enabled),
-        NativeStoreHandle.ownsWorkspace {
-        nextGeneration += 1
-        fallbackGenerations[windowId] = nextGeneration
-        fallbackProjections[windowId] = nil
-        if let store = NativeStoreHandle.store {
-          store.sequence { updateFallbackPreferences(store.state, revision: store.rev) }
-        }
-      }
-      if !enabled, isBrowserWindow(windowId),
-        let guest = WindowHost.makeWindowGuest(windowId, kind: "browser") { return guest }
-      return make(windowId)
-    }
-    _ = NotificationCenter.default.addObserver(forName: Notification.Name("SolaraPrivateWindowClosed"), object: nil, queue: .main) { note in
-      guard let id = note.userInfo?["id"] as? String else { return }
-      MainActor.assumeIsolated { endFallbackPreferences(id) }
-    }
-    _ = NativeStoreHandle.subscribeLifecycle {
-      let store = NativeStoreHandle.ownsWorkspace ? NativeStoreHandle.store : nil
-      guard fallbackStore !== store else { return }
-      if let fallbackStoreListener { fallbackStore?.unsubscribe(fallbackStoreListener) }
-      fallbackStore = store
-      latestFallbackRevision = -1
-      fallbackStoreListener = store?.subscribe { [weak store] commit in
-        Task { @MainActor [weak store] in
-          guard let store, fallbackStore === store else { return }
-          updateFallbackPreferences(commit.state, revision: commit.rev)
-        }
-      }
-      if let store {
-        store.sequence { updateFallbackPreferences(store.state, revision: store.rev) }
-      } else {
-        for id in Array(fallbackGenerations.keys) { endFallbackPreferences(id) }
-      }
-    }
-    SettingsJS.shared.onConnect {
-      for id in fallbackGenerations.keys { sendPreferences(id) }
-    }
-  }
-
-  private static func updateFallbackPreferences(_ state: BrowserState, revision: Int) {
-    guard revision >= latestFallbackRevision else { return }
-    latestFallbackRevision = revision
-    for (id, generation) in fallbackGenerations {
-      guard let projection = WindowGuestProjection(state: state, windowId: id, nativeRail: false, legacyGuest: true, includePageMounts: true) else {
-        if fallbackProjections[id] != nil { endFallbackPreferences(id) }
-        continue
-      }
-      guard fallbackProjections[id] != projection else { continue }
-      fallbackProjections[id] = projection
-      publishPreferences(projection, windowId: id, generation: generation, revision: revision)
-    }
-  }
-
-  private static func endFallbackPreferences(_ id: String) {
-    guard let generation = fallbackGenerations.removeValue(forKey: id) else { return }
-    fallbackProjections[id] = nil
-    endPreferences(id, generation: generation)
-  }
-  #endif
 
   static func publishPreferences(_ projection: WindowGuestProjection, windowId: String, generation: UInt64, revision: Int) {
     let preferences = projection.preferences
@@ -238,9 +137,6 @@ enum NativeWindowShell {
       "pageMounts": projection.pageMounts.map { JSONValue.object($0.json).foundation } ?? NSNull()]
     guard let json = NativeTopStrip.json(values) else { return }
     layoutPreferences.withLock { $0[windowId] = (generation, json) }
-    #if !SOLARA_NATIVE_ONLY
-    sendPreferences(windowId)
-    #endif
     if projection.pageMounts?.needsPreparation == true, let store = NativeStoreHandle.store {
       DispatchQueue.main.async {
         guard NativeStoreHandle.ownsWorkspace, NativeStoreHandle.store === store,
@@ -254,24 +150,10 @@ enum NativeWindowShell {
     }
   }
 
-  #if !SOLARA_NATIVE_ONLY
-  static func sendPreferences(_ windowId: String) {
-    guard SettingsJS.shared.connected, pendingPreferenceSends.insert(windowId).inserted else { return }
-    Task { @MainActor in
-      pendingPreferenceSends.remove(windowId)
-      guard SettingsJS.shared.connected, let entry = layoutPreferences.withLock({ $0[windowId] }) else { return }
-      _ = await SettingsAdapters.js("window.layoutPreferences", windowId, entry.json)
-    }
-  }
-  #endif
-
   static func endPreferences(_ windowId: String, generation: UInt64) {
     layoutPreferences.withLock {
       if $0[windowId]?.generation == generation { $0[windowId] = nil }
     }
-    #if !SOLARA_NATIVE_ONLY
-    if SettingsJS.shared.connected { SettingsJS.shared.fire("window.layoutPreferencesEnded", windowId, generation) }
-    #endif
   }
 
   static func windowsChanged(_ state: BrowserState, revision: Int) {
@@ -336,9 +218,6 @@ final class ShellHost {
   private var observers: [NSObjectProtocol] = []
   private var contentSizer: NSObjectProtocol?
   private var closing: NSObjectProtocol?
-  #if !SOLARA_NATIVE_ONLY
-  private var panes: PaneRootsHost?
-  #endif
   private var profilePager: ProfilePagerHost?
   private var sidePanel: SidePanelHost?
   let ownsNativeLayout: Bool
@@ -368,18 +247,6 @@ final class ShellHost {
     guestProjection = next
     NativeWindowShell.publishPreferences(next, windowId: shell.windowId, generation: windowGeneration, revision: layoutRevision)
   }
-
-  #if !SOLARA_NATIVE_ONLY
-  func sendPreferences() {
-    NativeWindowShell.sendPreferences(shell.windowId)
-  }
-
-  func connectGuest() {
-    sendPreferences()
-    lastSentLayoutAnchors = nil
-    sendLayoutAnchors(toolbarReady: layoutToolbarReady)
-  }
-  #endif
 
   func projectSplitToolbars(_ input: WindowLayoutInput? = nil) {
     guard !layoutStopped, let guestProjection else { return }
@@ -423,18 +290,7 @@ final class ShellHost {
     }
     launchReadiness?.revision = { [weak self] in self?.layoutRevision ?? -1 }
     launchReadiness?.guestsReady = { [weak self] in
-      #if !SOLARA_NATIVE_ONLY
-      guard let self, let input = self.lastLayoutInput else { return false }
-      guard NativePaneRoots.active(windowId) else { return true }
-      let ids = input.split?.tabIds ?? input.selectedTabId.map { [$0] } ?? []
-      return ids.allSatisfy { id in
-        guard let slot = PaneOverlays.shared.container(windowId: windowId, tabId: id, layer: .rn) else { return false }
-        guard !slot.isHiddenOrHasHiddenAncestor else { return true }
-        return slot.subviews.contains { !$0.isHidden && !$0.bounds.isEmpty }
-      }
-      #else
       return self?.lastLayoutInput != nil
-      #endif
     }
     #if SOLARA_PROBES
     NativeWorkCounters.host(self, windowId: windowId, kind: "ShellHost") { (host: ShellHost) -> (Bool, Int) in
@@ -442,23 +298,6 @@ final class ShellHost {
       let closeSubscriptions = host.closing == nil ? 0 : 1
       let subscriptions = host.observers.count + contentSubscriptions + closeSubscriptions
       return (!host.probeStopped, subscriptions)
-    }
-    #endif
-    #if !SOLARA_NATIVE_ONLY
-    if let root {
-      if shell.reactOnTop, root.responds(to: Selector(("setPassThroughTouches:"))) { root.setValue(true, forKey: "passThroughTouches") }
-      shell.mount(.react, root)
-      let center = NotificationCenter.default
-      let appeared = Notification.Name("RCTContentDidAppearNotification")
-      observers.append(
-        center.addObserver(forName: appeared, object: root, queue: .main) { [weak self] _ in
-          MainActor.assumeIsolated {
-            guard let self, !self.layoutStopped else { return }
-            self.keepContentSized()
-            center.post(name: appeared, object: self.shell)
-          }
-        })
-      keepContentSized()
     }
     #endif
     shell.onWindow = { [weak self] window in
@@ -478,9 +317,6 @@ final class ShellHost {
       guard let self, !self.layoutStopped, let window = self.shell.window else { return }
       WindowCaptionLayout.refresh(in: window)
     }
-    #if !SOLARA_NATIVE_ONLY
-    panes = NativePaneRoots.start(windowId, prepareSelected: !ownsNativeLayout)
-    #endif
     profilePager = NativeProfilePager.start(shell)
     shell.onFrames = { [weak self] _ in
       guard let self else { return }
@@ -501,9 +337,6 @@ final class ShellHost {
         guard let self, !self.layoutStopped else { return }
         self.applyLayoutState(state, revision: revision)
         if !self.usesNativeGuests { self.layoutChrome?.apply(state: state, revision: revision) }
-        #if !SOLARA_NATIVE_ONLY
-        NativePaneRoots.storeChanged()
-        #endif
       }
       controller.onRemoved = { [weak self] in self?.onClose?() }
       controller.start()
@@ -585,11 +418,6 @@ final class ShellHost {
     sidePanel?.stop()
     sidePanel = nil
     NativePeek.windowEnded(shell.windowId, shell: shell)
-    #if !SOLARA_NATIVE_ONLY
-    NativeSidebarDock.setReactPeekRight(shell.windowId, 0)
-    if let panes { NativePaneRoots.end(shell.windowId, ifHost: panes) }
-    panes = nil
-    #endif
     profilePager?.stop()
     profilePager = nil
     for observer in observers { NotificationCenter.default.removeObserver(observer) }
@@ -615,25 +443,6 @@ final class ShellHost {
     #endif
   }
 
-  #if !SOLARA_NATIVE_ONLY
-  private func keepContentSized() {
-    guard !layoutStopped else { return }
-    if let contentSizer { NotificationCenter.default.removeObserver(contentSizer) }
-    contentSizer = nil
-    guard let root, let content = root.subviews.first(where: { NSStringFromClass(type(of: $0)).hasSuffix("RootContentView") }) else { return }
-    content.postsFrameChangedNotifications = true
-    contentSizer = NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: content, queue: .main) {
-      [weak root, weak content] _ in
-      MainActor.assumeIsolated {
-        guard let root, let content, content.superview === root, root.window != nil, !root.bounds.isEmpty, content.frame.size != root.bounds.size
-        else { return }
-        root.needsLayout = true
-        content.needsLayout = true
-      }
-    }
-  }
-  #endif
-
   func setSidePanel(_ state: SidePanelState?) {
     if sidePanel == nil {
       guard state != nil else { return }
@@ -658,11 +467,7 @@ final class ShellHost {
   func describe() -> [String: Any] {
     func rect(_ r: CGRect?) -> Any { r.map { [$0.minX, $0.minY, $0.width, $0.height] } ?? NSNull() }
     let f = shell.frames
-    #if !SOLARA_NATIVE_ONLY
-    let paneRoots: Any = NativePaneRoots.sample(shell.windowId) ?? NSNull()
-    #else
     let paneRoots = NSNull()
-    #endif
     return [
       "bounds": rect(shell.bounds),
       "trafficLights": [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].compactMap { kind -> [String: Any]? in
@@ -1082,17 +887,6 @@ extension ShellHost {
   }
 
   private func sendLayoutAnchors(toolbarReady: Bool) {
-    #if !SOLARA_NATIVE_ONLY
-    let generation = layoutGeneration
-    let reader = layoutReader
-    Task { @MainActor [weak self] in
-      guard let self, !self.layoutStopped, let reader, self.layoutReader == reader, self.layoutGeneration == generation,
-        SettingsJS.shared.connected, let batch = self.layoutAnchors.current, let payload = self.anchorPayload() else { return }
-      guard batch.shouldSendGuestProjection(after: self.lastSentLayoutAnchors, toolbarReady: toolbarReady) else { return }
-      self.lastSentLayoutAnchors = batch
-      _ = await SettingsAdapters.js("window.layoutAnchors", self.shell.windowId, payload)
-    }
-    #endif
   }
 
   private static func layoutRect(_ rect: CGRect) -> [CGFloat] { [rect.minX, rect.minY, rect.width, rect.height] }
@@ -1222,71 +1016,7 @@ public enum WindowShellRead {
   }
 
   public static func reactBlockers(windowId: String, step: Double) -> [[String: Any]]? {
-    #if !SOLARA_NATIVE_ONLY
-    NativeWindowShell.host(windowId)?.reactBlockers(step: CGFloat(step))
-    #else
     NativeWindowShell.host(windowId).map { _ in [] }
-    #endif
-  }
-}
-#endif
-
-#if DEBUG && !SOLARA_NATIVE_ONLY
-extension ShellHost {
-  func reactBlockers(step: CGFloat) -> [[String: Any]] {
-    guard shell.reactOnTop, let root = shell.view(in: .react), !root.isHidden, step > 0 else { return [] }
-    let frames = shell.frames
-    let areas = [frames.card, frames.sidebar?.offsetBy(dx: frames.sidebarShift, dy: 0), frames.topStrip].compactMap { $0 }.filter { !$0.isEmpty }
-    var found: [ObjectIdentifier: [String: Any]] = [:]
-    for area in areas {
-      for y in stride(from: area.minY + step / 2, to: area.maxY, by: step) {
-        for x in stride(from: area.minX + step / 2, to: area.maxX, by: step) {
-          guard let hit = root.hitTest(NSPoint(x: x, y: y)), Self.drawsNothing(hit), found[ObjectIdentifier(hit)] == nil else { continue }
-          let box = hit.convert(hit.bounds, to: shell)
-          found[ObjectIdentifier(hit)] = [
-            "class": NSStringFromClass(type(of: hit)),
-            "nativeID": (hit.responds(to: Selector(("nativeID"))) ? hit.value(forKey: "nativeID") as? String : nil) ?? NSNull(),
-            "testID": hit.accessibilityIdentifier(),
-            "reactTag": (hit.responds(to: Selector(("reactTag"))) ? hit.value(forKey: "reactTag") : nil) ?? NSNull(),
-            "frame": [box.minX, box.minY, box.width, box.height],
-            "at": [x, y],
-            "ancestors": Self.reactAncestors(of: hit, below: root),
-          ]
-        }
-      }
-    }
-    return Array(found.values)
-  }
-
-  private static func reactAncestors(of view: NSView, below root: NSView) -> [[Any]] {
-    var out: [[Any]] = []
-    for ancestor in sequence(first: view.superview, next: { $0?.superview }) {
-      guard let ancestor, ancestor !== root, ancestor.responds(to: Selector(("reactTag"))), let tag = ancestor.value(forKey: "reactTag") as? NSNumber else { break }
-      out.append([tag, ancestor.bounds.width, ancestor.bounds.height])
-    }
-    return out
-  }
-
-  private static func drawsNothing(_ view: NSView) -> Bool {
-    let name = NSStringFromClass(type(of: view))
-    guard name.hasPrefix("RCT"), !name.contains("Text"), !name.contains("Image") else { return false }
-    if view.responds(to: Selector(("backgroundColor"))), let color = view.value(forKey: "backgroundColor") as? NSColor, (color.usingColorSpace(.sRGB)?.alphaComponent ?? 1) > 0 { return false }
-    return view.layer?.contents == nil
-  }
-}
-#endif
-
-#if !SOLARA_NATIVE_ONLY
-enum ShellLayoutPush {
-  static func apply(_ given: [String: Any], to input: inout DockedLayoutInput, keepWidth: Bool = false) {
-    let number = { (key: String) in (given[key] as? NSNumber).map { CGFloat($0.doubleValue) } }
-    let flag = { (key: String) in (given[key] as? NSNumber)?.boolValue }
-    if let dock = number("dock") { input.dock = dock }
-    if !keepWidth, let width = number("sidebarWidth") { input.sidebarWidth = width }
-    if let topTabs = flag("topTabs") { input.topTabs = topTabs }
-    if let fullscreen = flag("fullscreen") { input.fullscreen = fullscreen }
-    if let addressBar = flag("addressBarInSidebar") { input.addressBarInSidebar = addressBar }
-    if let away = flag("away") { input.away = away }
   }
 }
 #endif
@@ -1339,300 +1069,6 @@ final class ShellStoreCommits: @unchecked Sendable {
     }
   }
 }
-
-#if !SOLARA_NATIVE_ONLY
-public class WindowShellModule: Module {
-  public func definition() -> ModuleDefinition {
-    Name("SolaraWindowShell")
-
-    #if DEBUG || SOLARA_PERF_TRACE
-    Function("layoutTrace") { (reset: Bool) -> String in
-      if let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "SolaraLayoutTraceFlush") {
-        unsafeBitCast(symbol, to: (@convention(c) () -> Void).self)()
-      }
-      return LayoutTrace.take(reset: reset)
-    }
-    AsyncFunction("layoutCommitted") { (editAt: Int) in
-      MainActor.assumeIsolated { SidebarLayoutWatch.committed(editAt: editAt) }
-    }.runOnQueue(.main)
-
-    Function("layoutTraceMark") { (stage: String, detail: String) in LayoutTrace.event("command", "\(stage) \(detail)") }
-    #endif
-
-    OnCreate {
-      if Thread.isMainThread {
-        MainActor.assumeIsolated { NativeWindowShell.install() }
-      } else {
-        DispatchQueue.main.async { MainActor.assumeIsolated { NativeWindowShell.install() } }
-      }
-    }
-
-    View(InlinePeekSlotView.self) {
-      Prop("windowId") { (view: InlinePeekSlotView, id: String) in MainActor.assumeIsolated { view.windowId = id } }
-      Prop("backdrop") { (view: InlinePeekSlotView, json: String) in MainActor.assumeIsolated { view.backdrop = json } }
-      Events("onPlacement")
-      OnViewDidUpdateProps { (view: InlinePeekSlotView) in FrameUpdates.readOnMain { view.propsDidUpdate() } }
-    }
-
-    View(NativeSidePanelSpacer.self) {
-      Prop("windowId") { (view: NativeSidePanelSpacer, id: String) in view.windowId = id }
-    }
-
-    Function("active") { (windowId: String) -> Bool in
-      NativeWindowShell.enabled && NativeWindowShell.active(windowId)
-    }
-
-    Function("nativeLayout") { (windowId: String) -> Bool in NativeWindowShell.nativeLayoutActive(windowId) }
-    Function("nativeLayoutGeneration") { (windowId: String) -> Double in Double(NativeWindowShell.nativeLayoutGeneration(windowId)) }
-
-    Function("layoutPreferences") { (windowId: String) -> String? in
-      NativeWindowShell.layoutPreferences.withLock { $0[windowId]?.json }
-    }
-
-    AsyncFunction("pageMountSuccessor") { (windowId: String, leaving: [String]) -> String? in
-      FrameUpdates.readOnMain {
-        guard NativeStoreHandle.ownsWorkspace,
-          let (tabId, split) = NativeStoreHandle.store?.pageMountSuccessor(windowId: windowId, leaving: leaving) else { return nil }
-        return NativeTopStrip.json(["tabId": tabId, "split": split.map { JSONValue.object($0.json).foundation } ?? NSNull()])
-      }
-    }.runOnQueue(.main)
-
-    Function("pagesPool") { () -> Bool in NativeSplitChrome.panesEnabled }
-    Function("paneRoots") { (windowId: String) -> Bool in NativePaneRoots.active(windowId) }
-    Function("paneFallbacks") { (windowId: String) -> String in NativePaneRoots.fallbackSnapshot(windowId) }
-    Function("paneFallbackState") { (windowId: String) -> String in NativePaneRoots.fallbackState(windowId) }
-    Function("admitPaneFallback") { (windowId: String, generation: Double, revision: Double) -> String in
-      guard generation.isFinite, revision.isFinite, generation >= 0, revision >= 0,
-        generation <= 9_007_199_254_740_991, revision <= 9_007_199_254_740_991,
-        generation.rounded(.towardZero) == generation, revision.rounded(.towardZero) == revision else { return "{}" }
-      return NativePaneRoots.admitFallbackSnapshot(windowId, windowGeneration: UInt64(generation), revision: UInt64(revision))
-    }
-
-    AsyncFunction("releasePaneFallback") { (windowId: String, tabId: String, generation: Double, lease: Double) in
-      MainActor.assumeIsolated {
-        guard generation.isFinite, generation >= 0, generation <= 9_007_199_254_740_991, generation.rounded(.towardZero) == generation,
-          lease.isFinite, lease > 0, lease <= 9_007_199_254_740_991, lease.rounded(.towardZero) == lease else { return }
-        NativePaneRoots.releaseFallback(windowId, tabId: tabId, generation: UInt64(generation), lease: UInt64(lease))
-      }
-    }.runOnQueue(.main)
-    Function("mainOnTop") { (windowId: String) -> Bool in NativeWindowShell.mainOnTop && NativeWindowShell.active(windowId) }
-
-    AsyncFunction("setBackdrop") { (windowId: String, json: String) in
-      FrameUpdates.readOnMain { NativeWindowShell.setBackdrop(windowId, json) }
-    }.runOnQueue(.main)
-
-
-    AsyncFunction("setLayout") { (windowId: String, layout: [String: Any]) in
-      nonisolated(unsafe) let given = layout
-      FrameUpdates.readOnMain {
-        guard let host = NativeWindowShell.host(windowId), !host.ownsNativeLayout else { return }
-        let shell = host.shell
-        if let right = given["peekRight"] as? NSNumber {
-          NativeSidebarDock.setReactPeekRight(windowId, CGFloat(right.doubleValue))
-        } else if given["sidebarWidth"] != nil {
-          NativeSidebarDock.setReactPeekRight(windowId, 0)
-        }
-        var layout = given
-        if !shell.widthDragActive, given["sidebarWidth"] is NSNumber, NativeSidebarDock.railShown(windowId) {
-          layout["sidebarWidth"] = SidebarRail.width
-        }
-        shell.update { ShellLayoutPush.apply(layout, to: &$0, keepWidth: shell.widthDragActive) }
-      }
-    }.runOnQueue(.main)
-
-    AsyncFunction("setModal") { (windowId: String, owner: String, shown: Bool) in
-      FrameUpdates.readOnMain { NativeWindowShell.host(windowId)?.shell.setModal(owner, shown: shown) }
-    }.runOnQueue(.main)
-
-    AsyncFunction("accessibilityReach") { (windowId: String) -> [String: Int]? in
-      FrameUpdates.readOnMain { NativeWindowShell.host(windowId)?.shell.accessibilityReach() }
-    }.runOnQueue(.main)
-
-    #if DEBUG
-    AsyncFunction("devCaptionIslandSnapshot") { (windowId: String, path: String) -> Bool in
-      FrameUpdates.readOnMain {
-        let environment = ProcessInfo.processInfo.environment
-        guard environment["SOLARA_BACKGROUND"] == "1", environment["SOLARA_DATA_DIR"]?.isEmpty == false,
-          let shell = NativeWindowShell.host(windowId)?.shell,
-          let frame = shell.window?.contentView?.superview,
-          let island = frame.subviews.compactMap({ $0 as? FullScreenIslandView }).first else { return false }
-        return island.devSnapshot(path)
-      }
-    }.runOnQueue(.main)
-
-    AsyncFunction("devCaptionIsland") { (windowId: String, reveal: Double, menuBottom: Double) -> String in
-      FrameUpdates.readOnMain {
-        let environment = ProcessInfo.processInfo.environment
-        guard environment["SOLARA_BACKGROUND"] == "1", environment["SOLARA_DATA_DIR"]?.isEmpty == false,
-          reveal.isFinite, menuBottom.isFinite,
-          let shell = NativeWindowShell.host(windowId)?.shell,
-          let window = shell.window, let frame = window.contentView?.superview,
-          let island = frame.subviews.compactMap({ $0 as? FullScreenIslandView }).first else { return "null" }
-        let payload = island.devReveal(CGFloat(reveal), menuBottom: CGFloat(menuBottom), fullscreen: true)
-        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return "null" }
-        return String(data: data, encoding: .utf8) ?? "null"
-      }
-    }.runOnQueue(.main)
-    #endif
-
-    AsyncFunction("devCover") { (windowId: String, rect: [Double]?, hidden: Bool?) -> Bool in
-      #if DEBUG
-      return FrameUpdates.readOnMain { ShellHoverDriver.devCover(windowId, rect: rect, hidden: hidden) }
-      #else
-      return false
-      #endif
-    }.runOnQueue(.main)
-
-    AsyncFunction("devRefusePaneRoot") { (tabId: String, refused: Bool) -> Bool in
-      #if DEBUG
-      return FrameUpdates.readOnMain {
-        if refused { NativePaneRoots.refusedTabs.insert(tabId) } else { NativePaneRoots.refusedTabs.remove(tabId) }
-        return true
-      }
-      #else
-      return false
-      #endif
-    }.runOnQueue(.main)
-
-    AsyncFunction("devLatePaneTeardown") { (seconds: Double) -> Bool in
-      #if DEBUG
-      return FrameUpdates.readOnMain {
-        NativePaneRoots.lateTeardown = seconds
-        return true
-      }
-      #else
-      return false
-      #endif
-    }.runOnQueue(.main)
-
-    AsyncFunction("devHitCost") { (windowId: String, x: Double, y: Double) -> [String: String] in
-      #if DEBUG
-      return FrameUpdates.readOnMain { ShellHoverDriver.devHitCost(windowId, x: x, y: y) }
-      #else
-      return [:]
-      #endif
-    }.runOnQueue(.main)
-
-    AsyncFunction("devLayerHitCosts") { (windowId: String, x: Double, y: Double) -> [[String: String]] in
-      #if DEBUG
-      return FrameUpdates.readOnMain {
-        guard let host = NativeWindowShell.host(windowId), host.shell.window != nil else { return [] }
-        let shell = host.shell
-        let point = NSPoint(x: x, y: y)
-        return shell.subviews.reversed().filter { !$0.isHidden }.map { layer in
-          let start = DispatchTime.now().uptimeNanoseconds
-          var hit: NSView?
-          for _ in 0..<1000 { hit = layer.hitTest(point) }
-          let micros = Double(DispatchTime.now().uptimeNanoseconds - start) / 1000 / 1000
-          var views = 0
-          func count(_ view: NSView) {
-            views += 1
-            view.subviews.forEach(count)
-          }
-          count(layer)
-          return [
-            "layer": shell.slot(of: layer)?.rawValue ?? NSStringFromClass(type(of: layer)), "micros": String(micros),
-            "hit": hit.map { NSStringFromClass(type(of: $0)) } ?? "", "frame": NSStringFromRect(layer.frame), "views": String(views),
-          ]
-        }
-      }
-      #else
-      return []
-      #endif
-    }.runOnQueue(.main)
-
-    AsyncFunction("devPointerStream") { (windowId: String, points: [[Double]], hz: Double, promise: Promise) in
-      #if DEBUG
-      nonisolated(unsafe) let reply = promise
-      FrameUpdates.readOnMain { ShellHoverDriver.devPointerStream(windowId, points: points, hz: hz) { reply.resolve($0) } }
-      #else
-      promise.resolve([String: Double]())
-      #endif
-    }.runOnQueue(.main)
-
-    AsyncFunction("devPointerLatency") { (windowId: String, x: Double, y: Double, promise: Promise) in
-      #if DEBUG
-      nonisolated(unsafe) let reply = promise
-      FrameUpdates.readOnMain { ShellHoverDriver.devPointerLatency(windowId, x: x, y: y) { reply.resolve($0) } }
-      #else
-      promise.resolve([String: Any]())
-      #endif
-    }.runOnQueue(.main)
-
-    #if DEBUG
-    AsyncFunction("devRemountDismissingInlinePeek") { (windowId: String) -> Bool in
-      FrameUpdates.readOnMain { NativePeek.devRemountDismissingInline(windowId) }
-    }.runOnQueue(.main)
-
-    AsyncFunction("devPeekSlot") { (windowId: String) -> String in
-      FrameUpdates.readOnMain {
-        guard let sample = NativePeek.sample(windowId), let data = try? JSONSerialization.data(withJSONObject: sample) else { return "null" }
-        return String(decoding: data, as: UTF8.self)
-      }
-    }.runOnQueue(.main)
-    #endif
-
-    AsyncFunction("peekAction") { (windowId: String, tabId: String, action: String) -> Bool in
-      FrameUpdates.readOnMain { NativePeek.action(windowId, tabId: tabId, action: action) }
-    }.runOnQueue(.main)
-
-    AsyncFunction("devReactBlockers") { (windowId: String, step: Double) -> String in
-      #if DEBUG
-      return FrameUpdates.readOnMain {
-        guard let host = NativeWindowShell.host(windowId), let data = try? JSONSerialization.data(withJSONObject: host.reactBlockers(step: step)) else { return "null" }
-        return String(data: data, encoding: .utf8) ?? "null"
-      }
-      #else
-      return "null"
-      #endif
-    }.runOnQueue(.main)
-
-    #if SOLARA_PROBES
-    AsyncFunction("devLaunchWork") { (command: String, options: [String: Any]) -> String in
-      let given = NativeLaunchWorkOptions(options)
-      return MainActor.assumeIsolated { NativeLaunchWork.dev(command, given) }
-    }.runOnQueue(.main)
-
-    AsyncFunction("nativeWork") { (reset: Bool) -> String in
-      MainActor.assumeIsolated {
-        let work = NativeWorkCounters.snapshot()
-        if reset { NativeWorkCounters.reset() }
-        guard let data = try? JSONSerialization.data(withJSONObject: work) else { return "null" }
-        return String(data: data, encoding: .utf8) ?? "null"
-      }
-    }.runOnQueue(.main)
-    #endif
-
-    Function("layoutAnchorsAvailable") { (windowId: String) -> Bool in
-      NativeWindowShell.active(windowId) && TabPoolHost.available
-    }
-
-    AsyncFunction("observeLayoutAnchors") { (windowId: String, enabled: Bool, generation: Int?, reader: String) -> String in
-      FrameUpdates.readOnMain {
-        guard let host = NativeWindowShell.host(windowId) else { return "null" }
-        if let generation, generation < 0 { return "null" }
-        host.observeLayoutAnchors(enabled, generation: generation.map(UInt64.init), reader: reader)
-        guard let data = try? JSONSerialization.data(withJSONObject: host.observationPayload()) else { return "null" }
-        return String(data: data, encoding: .utf8) ?? "null"
-      }
-    }.runOnQueue(.main)
-
-    AsyncFunction("layoutAnchors") { (windowId: String) -> String in
-      FrameUpdates.readOnMain {
-        guard let info = NativeWindowShell.host(windowId)?.anchorPayload(), let data = try? JSONSerialization.data(withJSONObject: info) else { return "null" }
-        return String(data: data, encoding: .utf8) ?? "null"
-      }
-    }.runOnQueue(.main)
-
-    AsyncFunction("describe") { (windowId: String) -> String in
-      FrameUpdates.readOnMain {
-        guard let info = NativeWindowShell.describe(windowId), let data = try? JSONSerialization.data(withJSONObject: info) else { return "null" }
-        return String(data: data, encoding: .utf8) ?? "null"
-      }
-    }.runOnQueue(.main)
-  }
-}
-#endif
 
 #if DEBUG
 @MainActor

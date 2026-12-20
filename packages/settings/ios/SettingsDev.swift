@@ -825,8 +825,8 @@ public enum SettingsDriverProbe {
       return ["results": result["results"] ?? NSNull()]
     case "syncNow", "syncState":
       guard ProcessInfo.processInfo.environment["SOLARA_SYNC_DEFAULT_FOLDER"] != nil else { return [:] }
-      if action == "syncNow" { await SyncModule.syncNowFromSettings() }
-      return (SyncModule.presentation ?? [:]).filter { ["status", "lastSyncedAt", "error"].contains($0.key) }
+      if action == "syncNow" { await SyncDriver.syncNowFromSettings() }
+      return (SyncDriver.presentation ?? [:]).filter { ["status", "lastSyncedAt", "error"].contains($0.key) }
     case "importStart":
       guard fixtureRun == nil, ProcessInfo.processInfo.environment["SOLARA_IMPORT_SOURCE_DIR"] != nil else { return ["started": false] }
       fixtureRun = Task { @MainActor in

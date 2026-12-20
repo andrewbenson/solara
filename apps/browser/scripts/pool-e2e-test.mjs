@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 import { sidebarSession, assertSidebarPosition } from "./sidebar-position-test.mjs";
 import { poolPage } from "../../../scripts/lib/fixture-html.mjs";
 
@@ -105,7 +105,7 @@ try {
     const info = await drive("pageMapping", { tabId: "a" });
     assert.equal((await drive("workspaceStatus")).pool, true);
     assert.equal(info.mounted, true);
-    assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false);
+    assertNativeLaunch(await app.probe("storeUnavailable.state"));
 
     return info;
   });

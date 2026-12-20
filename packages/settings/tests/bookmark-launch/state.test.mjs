@@ -1,3 +1,4 @@
+import "../../../../apps/browser/test-fixtures/test-loader.mjs";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { beforeEach, test } from "node:test";
@@ -13,15 +14,15 @@ registerHooks({
     return next(specifier, context);
   },
 });
-const settings = await import("../../src/index.ts");
+const settings = await import("../../../../apps/browser/test-fixtures/modules/settings/index.ts");
 const capabilities = [
   "bookmarkWriterSnapshot", "submitBookmarkMutations", "replaceBookmarkDocument", "replaceBookmarkDocumentWithRecords",
   "ackBookmarkFacts", "ackBookmarkFactsForLink", "observeBookmarkRecords", "observeBookmarkRecordsForLink",
-  "clearBookmarkFacts", "setBookmarkSyncLinks", "bookmarkProjection", "reloadBookmarkProjection", "addListener",
+  "clearBookmarkFacts", "setBookmarkSyncLinks", "acknowledgeBookmarkReceipt", "flushBookmarkJournal", "cancelBookmarkQuit", "bookmarkProjection", "reloadBookmarkProjection", "addListener",
 ];
 beforeEach(() => {
   for (const key of Object.keys(native)) delete native[key];
-  native.bookmarkWriterAPIVersion = () => 2;
+  native.bookmarkWriterAPIVersion = () => 5;
   native.bookmarkWriterState = () => ({ state: "owned", generation: "17" });
   for (const name of capabilities) native[name] = () => {};
 });

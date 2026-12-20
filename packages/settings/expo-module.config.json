@@ -1,6 +1,0 @@
-{
-  "platforms": ["apple"],
-  "apple": {
-    "modules": ["SettingsModule", "NewTabModule", "HostedModule", "OmniboxModule", "ToolbarModule", "FindBarModule", "DownloadsModule", "PromptModule", "PanelModule", "SitePanelModule", "MediaModule", "WindowShellModule", "PagesModule", "TopStripModule", "SidebarDragModule", "FolderPanelModule", "AutoHideModule", "TabPoolModule", "DockSelectionModule", "ProfilePagerModule", "SidebarAddressBarModule"]
-  }
-}

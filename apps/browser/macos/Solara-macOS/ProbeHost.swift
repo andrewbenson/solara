@@ -51,9 +51,6 @@ final class ProbeHost {
       files.clearStale()
       let host = ProbeHost(files: files)
       active = host
-      #if !SOLARA_NATIVE_ONLY
-      ReactNativeDelegate.observeScriptLoads()
-      #endif
       host.timer = Timer(timeInterval: 0.05, repeats: true) { [weak host] _ in
         MainActor.assumeIsolated { host?.poll() }
       }
@@ -414,9 +411,9 @@ final class ProbeHost {
           response = ["id": id, "protocol": 1, "result": ["ok": true, "syncRoute": route]]
         case "sync.status":
           guard request.args.isEmpty else { throw ProbeFailure.invalidArgument }
-          response = ["id": id, "protocol": 1, "result": ["engine": SyncModule.nativeDriverAttached ? "swift" : "undecided",
-            "swiftRepair": SyncModule.damagedStateRepair.rawValue,
-            "status": SyncModule.presentation?["status"] as? String ?? "unavailable"]]
+          response = ["id": id, "protocol": 1, "result": ["engine": SyncDriver.nativeDriverAttached ? "swift" : "undecided",
+            "swiftRepair": SyncDriver.damagedStateRepair.rawValue,
+            "status": SyncDriver.presentation?["status"] as? String ?? "unavailable"]]
         case "sync.enable":
           guard request.args.isEmpty, let folder = ProcessInfo.processInfo.environment["SOLARA_SYNC_DEFAULT_FOLDER"], !folder.isEmpty else { throw ProbeFailure.invalidArgument }
           let probeId = id
@@ -694,7 +691,7 @@ final class ProbeHost {
         store.state.profiles[id].map { ["id": id, "name": $0.name] }
       }]
     default:
-      return try await SyncModule.runSyncDriver(action, args)
+      return try await SyncDriver.runSyncDriver(action, args)
     }
   }
 
@@ -1208,17 +1205,6 @@ final class ProbeHost {
   }
   #endif
 
-  #if !SOLARA_NATIVE_ONLY
-  static func recordReactNativeAtQuit() {
-    guard let active, (try? active.files.recheck()) != nil else { return }
-    let counts = ReactNativeDelegate.probeState(factory: (NSApp.delegate as? AppDelegate)?.factory)
-    if let json = try? JSONSerialization.data(withJSONObject: counts, options: .sortedKeys),
-      let line = String(data: json, encoding: .utf8) {
-      NSLog("[react-native-probe] quit %@", line)
-    }
-  }
-  #endif
-
   private static func storeUnavailableState() -> [String: Any] {
     var state = StoreUnavailableWindow.probeState()
     state["pid"] = getpid()
@@ -1228,13 +1214,7 @@ final class ProbeHost {
     state["safeModeReason"] = NativeStore.safeMode ? reason : NSNull()
     state["engineSafeMode"] = SolaraCoreHost.safeMode
     state["chromeWindows"] = SolaraCoreHost.chromeWindows.count
-    #if !SOLARA_NATIVE_ONLY
-    let factory = (NSApp.delegate as? AppDelegate)?.factory
-    state["reactNativeStarted"] = factory != nil
-    state["reactNative"] = ReactNativeDelegate.probeState(factory: factory)
-    #else
     state["nativeOnly"] = true
-    #endif
     state["nativeSetup"] = NativeLaunchSetup.probeFacts.merging([
       "downloadsHandler": SolaraCoreServices.downloadsHandler != nil, "engineEvents": SolaraCoreHost.eventHandler != nil,
       "chromeUI": SolaraCoreHost.chromeUIHandler != nil, "extensions": SolaraCoreServices.extensionsHandler != nil,

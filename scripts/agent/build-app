@@ -7,21 +7,17 @@
 # --as NAME     your agent name (default: $AC_LOCKED_AS, else "dev"). Builds into apps/browser/build-NAME, and is
 #               passed to `locked` so a chromium take of yours covers the engine staging.
 # --config      Debug (default) or Release.
-# --compile-only  With Release, compile and link the native app without JS bundling, engine embedding or app signing.
+# --compile-only  With Release, compile and link the native app without engine embedding or app signing.
 #                 Use a dedicated --as name so the check has its own incremental build directory.
 # --force       build even when no native file changed.
 # --owner       build the owner's own app (its bundle id, data dir and keychain items) instead of the dev identity.
-# --wait SECS   how long to wait for a pod install, or for another build into the same derived data (default 1500).
-#
-# - Runs `pnpm pods` first (under the pod lock) when a source file in packages/*/ios is on disk but not in the Pods
-#   project, or the Pods project lists one that's gone, since Xcode only compiles the files a pod install listed. A
-#   difference the install doesn't change (a file its podspec leaves out) is remembered and not reinstalled for.
+# --wait SECS   how long to wait for another build into the same derived data (default 1500).
 #
 # - Incremental: keep using the same name. A new derived data compiles everything (a few minutes), and so does a copy
 #   of another one (its paths differ, so Xcode rebuilds all 1040 compiles; measured 2026-10-02).
 # - It refuses a Debug build that can't change the app: when no native file differs from the last successful build
-#   here (packages/*/ios, apps/browser/macos, the Pods, patches, the engine framework…), it prints
-#   "JS-only: Metro reloads it; no build needed" and exits 0. Pass --force to build anyway.
+#   here (packages/*/ios, apps/browser/macos, the engine framework…), it prints
+#   "Native inputs unchanged; no build needed" and exits 0. Pass --force to build anyway.
 # - Prints the errors (a failed build script with its last 30 lines), the warnings count, the result, the time and
 #   the .app path. The full log: <derived data>/build-app.log.
 # - Builds the dev identity (macos/Dev.xcconfig): bundle id <app's>.dev, its own data dir, preferences and TCC
@@ -37,10 +33,6 @@
 # when that link's volume isn't mounted.
 # Exits 0 when built (or nothing to build), 1 when the build failed, 75 when a lock stayed busy.
 set -uo pipefail
-if [[ "${1:-}" == --native ]]; then
-  shift
-  exec "$(dirname "$0")/native-build" build "$@"
-fi
 
 help() {
   awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
@@ -146,7 +138,7 @@ team_id=$(ac_identity AC_TEAM_ID)
 bundle_id=$(ac_identity AC_BUNDLE_ID)
 if [[ -n "$compile_only" ]]; then
   signing=(-xcconfig macos/Dev.xcconfig)
-  build_settings=(SKIP_BUNDLING=1 SOLARA_COMPILE_ONLY=1 CODE_SIGNING_ALLOWED=NO)
+  build_settings=(SOLARA_COMPILE_ONLY=1 CODE_SIGNING_ALLOWED=NO)
 elif [[ -n "$signed_app" ]]; then
   identity=$(security find-identity -v -p codesigning | awk -v team="($team_id)" 'index($0, "Developer ID Application") && index($0, team) { print $2; exit }')
   [[ -n "$identity" ]] || { echo "build-app: no Developer ID Application identity for $team_id" >&2; exit 1; }
@@ -176,6 +168,7 @@ fi
 stamp_file="$dd/.ac-native-stamp-$config"
 
 engine_source() {
+  [[ -z "${SOLARA_NATIVE_ENGINE_ARCHIVE:-}" ]] || return 0
   "$repo/packages/solaracore/scripts/stage-framework.sh" --source 2>/dev/null || true
 }
 
@@ -183,15 +176,14 @@ native_stamp() {
   (
     cd "$repo" || exit 1
     git ls-files -co --exclude-standard -- \
-      apps/browser/macos apps/browser/app.json apps/browser/react-native.config.js \
+      apps/browser/macos apps/browser/assets scripts/lib/native-engine.py scripts/lib/native-project.py \
       scripts/lib/export-developer-id.sh scripts/lib/icloud-document-entitlements.py \
-      'packages/*/ios/*' 'packages/*/expo-module.config.json' packages/shell/docktile \
+      'packages/*/ios/*' packages/shell/docktile \
       packages/solaracore/scripts/embed.sh packages/solaracore/scripts/stage-framework.sh packages/solaracore/scripts/ubo.sh \
       packages/solaracore/scripts/ubol.sh packages/solaracore/scripts/embed-ubol.sh 'packages/solaracore/scripts/ubol-*.mjs' scripts/lib/evalArgs.mjs \
       packages/solaracore/extensions \
-      packages/solaracore/scripts/signing engine/solaracore/src/solara/core/public patches pnpm-lock.yaml \
+      packages/solaracore/scripts/signing engine/solaracore/src/solara/core/public packages/solaracore/prebuilt-engines.tsv packages/solaracore/scripts/write-engine-pair.sh packages/shell/scripts/bundle-cli-installer.sh apps/cli/install.sh \
       native/SolaraKit/Package.swift native/SolaraKit/Package.resolved native/SolaraKit/Sources
-    echo apps/browser/macos/Pods/Manifest.lock
   ) | python3 -c '
 import hashlib, os, sys
 repo, framework = sys.argv[1], sys.argv[2]
@@ -208,83 +200,12 @@ print(h.hexdigest())
 ' "$repo" "$(engine_source)"
 }
 
-pod_drift() {
-  python3 -I - "$repo" <<'PY'
-import os, re, subprocess, sys
-repo = sys.argv[1]
-pods = os.path.join(repo, "apps/browser/macos/Pods")
-text = open(os.path.join(pods, "Pods.xcodeproj/project.pbxproj"), errors="replace").read()
-objects = {}
-current = None
-for line in text.split("\n"):
-    m = re.match(r"\t\t([0-9A-F]{14,24}) (?:/\* .*? \*/ )?= \{(.*)$", line)
-    if m and current is None:
-        if m.group(2).endswith("};"):
-            objects[m.group(1)] = m.group(2)
-        else:
-            current, lines = m.group(1), [m.group(2)]
-        continue
-    if current is not None:
-        if line == "\t\t};":
-            objects[current] = "\n".join(lines)
-            current = None
-        else:
-            lines.append(line)
-def field(body, name):
-    m = re.search(r"\b" + name + r" = (\"(?:[^\"\\]|\\.)*\"|[^;]+);", body)
-    return m and m.group(1).strip('"')
-parent = {}
-for oid, body in objects.items():
-    if "isa = PBXGroup" in body or "isa = PBXVariantGroup" in body:
-        m = re.search(r"children = \((.*?)\);", body, re.S)
-        for child in re.findall(r"([0-9A-F]{14,24})", m.group(1) if m else ""):
-            parent[child] = oid
-cache = {}
-def path_of(oid):
-    if oid in cache:
-        return cache[oid]
-    body = objects.get(oid, "")
-    p, tree = field(body, "path"), field(body, "sourceTree")
-    if tree == "SOURCE_ROOT":
-        base = pods
-    elif tree == "<group>" and oid in parent:
-        base = path_of(parent[oid])
-    else:
-        base = pods
-    out = os.path.normpath(os.path.join(base, p)) if p else base
-    cache[oid] = out
-    return out
-exts = (".swift", ".m", ".mm", ".h", ".c", ".cpp", ".metal")
-packages = os.path.join(repo, "packages")
-listed = set()
-for oid, body in objects.items():
-    if "isa = PBXFileReference" in body:
-        full = path_of(oid)
-        if full.startswith(packages + os.sep) and "/ios/" in full and full.endswith(exts):
-            listed.add(os.path.relpath(full, repo))
-files = subprocess.run(["git", "-C", repo, "ls-files", "-co", "--exclude-standard", "--", "packages/*/ios/*"], capture_output=True, text=True).stdout.split("\n")
-present = {f for f in files if f.endswith(exts) and os.path.isfile(os.path.join(repo, f))}
-for f in sorted(present - listed):
-    print("+ " + f)
-for f in sorted(listed - present):
-    print("- " + f)
-PY
-}
-
+node "$repo/scripts/lib/native-sources.mjs" || exit 1
 mkdir -p "$dd"
-drift_file="$dd/.ac-pod-drift"
-drift=$(pod_drift) || { echo "build-app: couldn't compare the pod sources with the Pods project" >&2; drift=""; }
-if [[ -n "$drift" && "$drift" != "$(cat "$drift_file" 2>/dev/null)" ]]; then
-  echo "build-app: the Pods project is behind packages/*/ios ($(echo "$drift" | wc -l | tr -d ' ') file(s), first: $(echo "$drift" | head -1)); running pnpm pods"
-  if ! (cd "$repo" && scripts/agent/locked pod --wait "$wait" --as "$name" -- pnpm pods) >"$dd/pods.log" 2>&1; then
-    echo "build-app: pnpm pods failed (log: ${dd#"$repo"/}/pods.log)" >&2
-    tail -20 "$dd/pods.log" >&2
-    exit 1
-  fi
-  drift=$(pod_drift) || drift=""
-  [[ -n "$drift" ]] && echo "build-app: still not in the Pods project after pnpm pods: $(echo "$drift" | tr '\n' ' ')"
+if [[ -n "${SOLARA_NATIVE_ENGINE_ARCHIVE:-}" ]]; then
+  build_settings+=("SOLARA_NATIVE_ENGINE_ARCHIVE=$SOLARA_NATIVE_ENGINE_ARCHIVE")
+  force=1
 fi
-printf '%s' "$drift" >"$drift_file"
 
 if [[ -z "$compile_only" ]]; then
   stamp=$(native_stamp) || { echo "build-app: couldn't hash the native files" >&2; exit 1; }
@@ -295,7 +216,7 @@ if [[ -z "$compile_only" ]]; then
   fi
 fi
 if [[ -z "$force" && $config == Debug && -d "${signed_app:-$app}" && -f "$stamp_file" && "$(cat "$stamp_file")" == "$stamp" ]]; then
-  echo "JS-only: Metro reloads it; no build needed (no native file changed since ${signed_app:-$app} was built; --force builds anyway)"
+  echo "Native inputs unchanged; no build needed (no native file changed since ${signed_app:-$app} was built; --force builds anyway)"
   exit 0
 fi
 
@@ -306,8 +227,8 @@ echo "build-app: $config${compile_only:+ compile check} into ${dd#"$repo"/} (log
 (
   cd "$app_dir" &&
     "$repo/scripts/agent/locked" xcodebuild --wait "$wait" --as "$name" -- \
-      xcodebuild -workspace macos/Solara.xcworkspace -scheme Solara-macOS -derivedDataPath "$dd" \
-      -destination 'platform=macOS,arch=arm64' -configuration "$config" ${signing[@]+"${signing[@]}"} ${build_settings[@]+"${build_settings[@]}"} -hideShellScriptEnvironment build
+      xcodebuild -workspace macos/Solara.xcworkspace -scheme Solara-macOS -onlyUsePackageVersionsFromResolvedFile -skipPackageUpdates -derivedDataPath "$dd" \
+      -destination 'platform=macOS,arch=arm64' ARCHS=arm64 -configuration "$config" ${signing[@]+"${signing[@]}"} ${build_settings[@]+"${build_settings[@]}"} -hideShellScriptEnvironment build
 ) >"$log" 2>&1
 status=$?
 elapsed=$(($(date +%s) - start))

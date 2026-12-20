@@ -4,7 +4,7 @@ import { sidebarSession, assertSidebarPosition } from "./sidebar-position-test.m
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const appArg = args.find((a) => !a.startsWith("--"));
@@ -58,7 +58,7 @@ try {
   await sleep(2500);
   await assertSidebarPosition(app);
   await expectView("the fixture", { rows: [], list: ["a", "b", "c", "d"], group: ["b", "c"] });
-  assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false);
+  assertNativeLaunch(await app.probe("storeUnavailable.state"));
 
   await rep.check("the palette's Move to Pinned takes a grouped tab to the rows, and Move out of Pinned puts it back in its group", async () => {
     await select("c", []);
@@ -92,7 +92,7 @@ try {
   await rep.check("on a tile, Move out of Pinned unpins it rather than making it a row", async () => {
     await probe("pinTile", { tabId: "d" });
     await expectView("d a tile", { pinned: ["d"], rows: [] });
-    assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false);
+    assertNativeLaunch(await app.probe("storeUnavailable.state"));
     await select("d", []);
     await viaPalette();
     await expectView("d unpinned", { pinned: [], rows: [] });

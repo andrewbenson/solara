@@ -1,14 +1,14 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolveInput } from "@solara/core";
-import { LEGACY_KEYS, fromLegacyUrl } from "../../src/legacy.ts";
-import { runsJavaScript } from "../../src/lib/scriptUrls.ts";
-import { bookmarkUuidFor } from "../../src/store/bookmarks.ts";
+import { LEGACY_KEYS, fromLegacyUrl } from "../../test-fixtures/legacy.ts";
+import { runsJavaScript } from "../../test-fixtures/lib/scriptUrls.ts";
+import { bookmarkUuidFor } from "../../test-fixtures/store/bookmarks.ts";
 import { useBrowser } from "../../test-fixtures/workspace/legacyWorkspace.ts";
-import { DEFAULT_SETTINGS } from "../../src/store/settings.ts";
+import { DEFAULT_SETTINGS } from "../../test-fixtures/store/settings.ts";
 
 const [output] = process.argv.slice(2);
 if (!output || process.argv.length !== 3) {
-  throw new Error("usage: node --import ./src/test-loader.mjs scripts/native/record-legacy-launch.mjs <output.json>");
+  throw new Error("usage: node --import ./test-fixtures/test-loader.mjs scripts/native/record-legacy-launch.mjs <output.json>");
 }
 
 const fixtures = new URL("../../../../native/SolaraKit/Tests/Fixtures/", import.meta.url);

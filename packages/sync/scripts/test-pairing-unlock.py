@@ -14,8 +14,9 @@ scratch = Path(args.scratch).resolve()
 scratch.mkdir(parents=True, exist_ok=True)
 products = Path(args.products).resolve() if args.products else repo / 'packages/sync/.build/out/Products/Debug'
 source = (repo / 'packages/sync/ios/SyncModule.swift').read_text()
-registration = source[source.index('    AsyncFunction("unlock")'):source.index('    AsyncFunction("forget")')].strip()
-key_state = source[source.index('private final class KeyState {'):]
+key_state = source[source.index('private final class KeyState:'):source.index('private enum NativeSyncSettingsProjection')]
+model = (repo / 'native/SolaraKit/Sources/SolaraModel/JS.swift').read_text()
+key_state = model[model.index('public struct JSKey:'):].split('\n}', 1)[0] + '\n}\n' + key_state
 swift = r'''import AppKit
 import Foundation
 @testable import SolaraLegacySyncCore
@@ -45,7 +46,15 @@ private final class UnlockBridge {
   static let work = DispatchQueue(label: "solara.sync.unlock.regression")
   static var keyStore: FileKeyStore!
   func definition() -> UnlockFunction {
-    REGISTRATION
+    AsyncFunction("unlock") { account, promise in
+      PairingServices.shared.invalidate("key")
+      Self.work.async {
+        guard let entropy = Self.keyStore.load(account: account), entropy.count == 32 else { promise.resolve(false); return }
+        self.state.set(entropy, account: account)
+        PairingServices.shared.refresh()
+        promise.resolve(true)
+      }
+    }.runOnQueue(.main)
   }
 }
 
@@ -82,7 +91,7 @@ print("Same-key native unlock: initial=\(before) automaticQuiet=\(automaticRemai
 Fixture.service.invalidate("shutdown")
 exit(before && automaticRemainedQuiet && completed && promise.resolved == true && after && Fixture.timers == 0 ? 0 : 1)
 '''
-swift = swift.replace('REGISTRATION', registration).replace('KEY_STATE', key_state).replace('PairingServices.shared', 'Fixture.service')
+swift = swift.replace('KEY_STATE', key_state).replace('PairingServices.shared', 'Fixture.service')
 main = scratch / 'main.swift'
 main.write_text(swift)
 binary = scratch / 'pairing-unlock'

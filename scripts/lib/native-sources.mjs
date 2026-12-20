@@ -6,13 +6,9 @@ import { fileURLToPath } from "node:url";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const read = path => readFileSync(join(root, path), "utf8");
 
-export function checkNative(mac = join(root, "apps/browser/native-macos")) {
-  const legacy = read("scripts/verify-pods.sh");
+export function checkNative(mac = join(root, "apps/browser/macos")) {
   const tools = read("scripts/lib/sparkle-tools.sh");
-  for (const key of ["VERSION", "SHA256"]) {
-    const pin = legacy.match(new RegExp(`^SPARKLE_${key}="([^"]+)"`, "m"))?.[1];
-    if (!pin || !tools.includes(`\n${key === "VERSION" ? "version" : "sha"}=${pin}\n`)) throw Error("Sparkle pin drift");
-  }
+  if (!tools.includes("\nversion=2.9.6\n") || !tools.includes("\nsha=52bf9e88cdd972fc0c81501377a880e90d47031bd8ca5462488f843e2609e192\n")) throw Error("Sparkle pin drift");
   return execFileSync("python3", ["scripts/lib/native-project.py", "--compare", mac], { cwd: root, encoding: "utf8", stdio: "pipe" });
 }
 

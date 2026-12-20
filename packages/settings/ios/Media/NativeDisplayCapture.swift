@@ -58,9 +58,6 @@ enum NativeDisplayCapture {
   private static var origins: [Receipt: String] = [:]
   private static var anchors: [UUID: Anchor] = [:]
   private static var pickers: [String: Picker] = [:]
-  #if !SOLARA_NATIVE_ONLY
-  private static var inline: [UUID: WeakInline] = [:]
-  #endif
   private static weak var store: Store?
   private static var storeListener: Int?
   private static var scheduled = false
@@ -70,12 +67,6 @@ enum NativeDisplayCapture {
   nonisolated private static let snapshotLock = NSLock()
   nonisolated(unsafe) private static var protectionReasons: [String: String] = [:]
   nonisolated(unsafe) private static var tabShare = false
-
-  #if !SOLARA_NATIVE_ONLY
-  private struct WeakInline {
-    weak var view: DisplayShareBarHost?
-  }
-  #endif
 
   static func start() {
     guard !started else { return }
@@ -454,19 +445,8 @@ enum NativeDisplayCapture {
   }
   #endif
 
-  #if !SOLARA_NATIVE_ONLY
-  static func register(_ view: DisplayShareBarHost) {
-    inline[view.id] = view.window == nil ? nil : WeakInline(view: view)
-    schedule()
-  }
-  #endif
-
   static func inlineBars(_ windowID: String) -> [NSView] {
-    #if !SOLARA_NATIVE_ONLY
-    return inline.values.compactMap(\.view).filter { $0.windowID == windowID && $0.clip.bounds.height > 0 }.map { $0.clip.bar }
-    #else
     return []
-    #endif
   }
 
   static func barAction(_ event: ShareBarAction, row: ShareBarState) {
@@ -488,9 +468,6 @@ enum NativeDisplayCapture {
   }
 
   private static func refreshBars() {
-    #if !SOLARA_NATIVE_ONLY
-    let inlineViews = inline.values.compactMap(\.view)
-    #endif
     var bands: [String: [String: ShareBarState]] = [:]
     let snapshot = store?.state
     func state(_ id: String, in windowID: String) -> ShareBarState? {
@@ -507,9 +484,6 @@ enum NativeDisplayCapture {
         theme: NativeMediaStack.theme(NativeLayoutAppearance(state: snapshot, profileId: window.profileId, incognito: window.incognito)),
         canStop: canStop, sourceLabel: share.target == nil ? "your screen" : nil, receiptID: share.receipt.id)
     }
-    #if !SOLARA_NATIVE_ONLY
-    for view in inlineViews { view.update(state(view.tabID, in: view.windowID)) }
-    #endif
     if !lifetime.shares.isEmpty, let snapshot {
       for (windowID, window) in snapshot.windows {
         let ids: Set<String>
@@ -520,11 +494,7 @@ enum NativeDisplayCapture {
         } else {
           continue
         }
-        #if !SOLARA_NATIVE_ONLY
-        let inlineIDs = Set(inlineViews.filter { $0.windowID == windowID }.map(\.tabID))
-        #else
         let inlineIDs: Set<String> = []
-        #endif
         for id in ids.subtracting(inlineIDs) {
           if let row = state(id, in: windowID) { bands[windowID, default: [:]][id] = row }
         }

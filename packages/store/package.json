@@ -2,14 +2,5 @@
   "name": "@solara/store",
   "version": "0.0.0",
   "private": true,
-  "description": "The native Swift store (SolaraKit) exposed to JS: snapshot, dispatch and foreign commits",
-  "main": "src/index.ts",
-  "types": "src/index.ts",
-  "scripts": {
-    "typecheck": "tsc -p ."
-  },
-  "peerDependencies": {
-    "expo": "*",
-    "react-native": "*"
-  }
+  "description": "SolaraKit workspace store adapter"
 }

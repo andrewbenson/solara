@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { resolve, join } from "node:path";
-import { launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appPath, output] = process.argv.slice(2);
 assert.ok(appPath && output, "usage: node recently-closed-menu-test.mjs <Debug app> <fresh output directory>");
@@ -70,7 +70,7 @@ try {
   assert.deepEqual(titles(changed).slice(3, 6), ["Recently Closed", reclosed, "Window (1 Tab)"]);
   assert.equal(changed.find(({ title }) => title === "Show History…").key, "y");
   assert.deepEqual(titles(await menu()), titles(changed));
-  assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false);
+  assertNativeLaunch(await app.probe("storeUnavailable.state"));
   console.log(`PASS History menu hydration, native restore and close, and shortcut retention in layout ${layout}`);
 } finally {
   await app.quit();

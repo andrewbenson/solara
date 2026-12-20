@@ -1,5 +1,5 @@
-import { explicitWorkspaceFixture } from "../../src/test-native/workspaceFixture";
-import { nativeWrite } from "../../src/store/nativeStore";
+import { explicitWorkspaceFixture } from "../../test-fixtures/test-native/workspaceFixture";
+import { nativeWrite } from "../../test-fixtures/store/nativeStore";
 
 const closing = new Set<string>();
 

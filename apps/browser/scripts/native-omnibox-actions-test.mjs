@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
-import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appArg, outputArg, ...rest] = process.argv.slice(2);
 assert.ok(appArg && outputArg && !rest.length, "usage: node native-omnibox-actions-test.mjs <Debug app> <fresh output directory>");
@@ -148,7 +148,7 @@ const focusCommand = async (send) => {
   await assertNoJS();
 };
 const assertNoJS = async () => {
-  assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false);
+  assertNativeLaunch(await app.probe("storeUnavailable.state"));
 
 };
 const check = async (name, fn) => {

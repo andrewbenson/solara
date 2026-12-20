@@ -87,7 +87,7 @@ function prepare(app, bundle, dir) {
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
   execFileSync("cp", ["-Rc", app, copy]);
-  cpSync(bundle, join(copy, "Contents/Resources/main.jsbundle"));
+  if (!readFileSync(bundle).equals(readFileSync(join(copy, "Contents/Resources/main.jsbundle")))) throw new Error("Use the archive’s own bundle");
   resignForBench(app, copy, { entitlements: join(dir, "entitlements.plist"), extra: ["com.apple.security.cs.allow-dyld-environment-variables"] });
   return copy;
 }

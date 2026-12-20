@@ -5,7 +5,7 @@ import { deflateRawSync } from "node:zlib";
 import { pinSources } from "../../../../packages/sync/scripts/pinSources.mjs";
 import { RC_VALUES } from "./ledgerCases.mjs";
 
-const HELP = `usage: node --import ./src/test-loader.mjs scripts/native/ledgerAdapterCases.mjs [--out <file>] [--runs <n>] [--seed <n>]
+const HELP = `usage: node --import ./test-fixtures/test-loader.mjs scripts/native/ledgerAdapterCases.mjs [--out <file>] [--runs <n>] [--seed <n>]
 
 Records the password ledger adapter (ledgerPasswords.ts) over seeded random sessions: one adapter per
 session takes a run of operations (extract, apply, published, resolveHeld, held) against a simulated
@@ -26,7 +26,7 @@ const option = (name, fallback) => {
   return at < 0 ? fallback : args[at + 1];
 };
 const root = new URL("../../../../", import.meta.url);
-const source = "apps/browser/src/sync/ledgerPasswords.ts";
+const source = "apps/browser/test-fixtures/sync/ledgerPasswords.ts";
 const out = option("--out", new URL("native/SolaraKit/Tests/SolaraSyncTests/Cases/ledgerAdapter.json.deflate", root).pathname);
 const runs = Number(option("--runs", "600"));
 const firstSeed = Number(option("--seed", "1"));
@@ -45,7 +45,7 @@ for (const [from] of REWRITES) if (!original.includes(from)) throw new Error(`le
 registerHooks({
   load(url, context, next) {
     const loaded = next(url, context);
-    if (!url.endsWith("/src/sync/ledgerPasswords.ts") || loaded.source == null) return loaded;
+    if (!url.endsWith("/test-fixtures/sync/ledgerPasswords.ts") || loaded.source == null) return loaded;
     let text = typeof loaded.source === "string" ? loaded.source : new TextDecoder().decode(loaded.source);
     for (const [from, to] of REWRITES) text = text.replace(from, to);
     return { ...loaded, source: text };
@@ -276,7 +276,7 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
   for (let i = 0; i < runs; i++) sessions.push(await randomSession(firstSeed + i));
   const text = JSON.stringify({ sessions });
   writeFileSync(out, deflateRawSync(Buffer.from(text)));
-  if (!option("--out", null)) pinSources("Cases/ledgerAdapter.json.deflate", [source, "apps/browser/src/sync/passwordLedger.ts"]);
+  if (!option("--out", null)) pinSources("Cases/ledgerAdapter.json.deflate", [source, "apps/browser/test-fixtures/sync/passwordLedger.ts"]);
   const ops = sessions.flatMap((s) => s.ops);
   const by = (f) => ops.reduce((m, o) => ((m[f(o)] = (m[f(o)] ?? 0) + 1), m), {});
   console.log(`${sessions.length} sessions, ${ops.length} operations, ${(text.length / 1e6).toFixed(1)} MB`);

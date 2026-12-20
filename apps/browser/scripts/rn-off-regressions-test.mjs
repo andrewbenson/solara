@@ -50,7 +50,7 @@ async function expectMute(on) {
     last = await mute();
     if (last.ready && last.engine === engine && last.stored === on && last.muted === on &&
         (engine !== "webkit" || last.element === String(on))) {
-      assert.equal(last.reactNative, mode === "on");
+      assert.equal(last.reactNative ?? false, mode === "on");
       console.log(last);
       return;
     }

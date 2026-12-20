@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { launch, sleep } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, launch, sleep } from "../../../scripts/lib/instance.mjs";
 import { listSyncFiles } from "./e2e-files.mjs";
 import { syncProbe, syncReady } from "./sync-probe.mjs";
 
@@ -49,7 +49,7 @@ try {
   await until("Swift completes the initial cycle", async () => (await driver().ownership()).completed > 0);
   await Promise.all(Array.from({ length: 12 }, () => driver().sync()));
   assert.equal((await driver().ownership()).claimed, 1);
-  assert.equal((await instance.probe("storeUnavailable.state")).reactNative.factories, 0, "no JS scheduler was created");
+  assertNativeLaunch(await instance.probe("storeUnavailable.state"));
   console.log("PASS Swift claimed once and completed cycles without React Native");
   const title = "published-before-relaunch";
   await edit(title);

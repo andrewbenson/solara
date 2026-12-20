@@ -58,9 +58,6 @@ enum NativeLittleSolara {
     install()
     WindowHost.littleWindowEvent = receiveWindowEvent
     windowLifecycle = NativeStoreHandle.subscribeLifecycle { bindWindows() }
-    #if !SOLARA_NATIVE_ONLY
-    guard !ReactNativeLaunch.startsThisLaunch else { return }
-    #endif
     SolaraCoreHost.finishNativeLaunchLinks()
   }
 

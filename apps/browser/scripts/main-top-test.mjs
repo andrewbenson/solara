@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launch, reporter, session } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, launch, reporter, session } from "../../../scripts/lib/instance.mjs";
 import { fixturePage } from "../../../scripts/lib/fixture-html.mjs";
 
 const args = process.argv.slice(2);
@@ -50,7 +50,7 @@ try {
     const order = shell.order.filter((name) => name !== "SolaraSettingsAdapter.NativeSwipeTarget");
     assert.equal(order.at(-1), "SolaraUI.ShellOverlayView");
     assert.equal(order.some((name) => /RCTRootView/.test(name)), false);
-    assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false);
+    assertNativeLaunch(await app.probe("storeUnavailable.state"));
     return order;
   });
 

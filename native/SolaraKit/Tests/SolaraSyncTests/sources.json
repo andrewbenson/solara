@@ -1,30 +1,30 @@
 {
   "Adapters": {
-    "apps/browser/test-fixtures/workspace/pinned.ts": "c748ca8b8b36e961dab67f2631b45b7d43583ce4caa88ea71f5ebad57e599628",
-    "apps/browser/src/sync/extensions.ts": "3493bb5f6e788829ee3293319e0cd41ee3c15f1234032757e7e4bce663ff1263",
+    "apps/browser/test-fixtures/workspace/pinned.ts": "ab31ce663c751e988a1c70859c353292260677790f773eb1ecc8cb8ec18f66cd",
+    "apps/browser/test-fixtures/sync/extensions.ts": "3493bb5f6e788829ee3293319e0cd41ee3c15f1234032757e7e4bce663ff1263",
     "native/SolaraKit/Scripts/legacy-bookmarks/apps/browser/src/sync/adapters.ts": "7fe505384b197126911357f2059ec18fe62b958bbaa001768779a7a20e69c218"
   },
   "Cases/SyncPinsApply": {
-    "apps/browser/src/sync/pinned.ts": "49ede6b7fadea6337f623ae478e786401a87e7c18c29ba6e1ba27484096529a0",
-    "apps/browser/src/sync/pairs.test.mjs": "0e38785cf2e5a4c8a90956b96ff3540b0e11f7ee68812f4dfc823b4d0784ed47",
-    "apps/browser/src/sync/pinned.test.mjs": "a503a8822f262d8304163af230cd4452686c739d72984d2360006cb70465832d",
-    "apps/browser/src/sync/fixtures/pinned-v0.2.38.ts": "e8863c15f631570ba7a5632c1a7d86912261047bc8a0823b08739253c6a31e76",
-    "apps/browser/src/sync/fixtures/pinned-v0.2.40.ts": "821abd74f1f4c92face88ef293e62a9468c1d7a9ccd720d8a0fccb8551816e62",
-    "apps/browser/src/sync/recordPinsApply.mjs": "f3d765f6cbde3d49c631b8275f8c2e33a1d6654325cffd4a45ce0fcf2f405aba",
-    "apps/browser/src/sync/normalizeLegacyPinsApply.mjs": "4dea75781d5df1540d4ba890bcfdbb162be77fb13208f7a95fbd474c81dd4e55"
+    "apps/browser/test-fixtures/sync/pinned.ts": "49ede6b7fadea6337f623ae478e786401a87e7c18c29ba6e1ba27484096529a0",
+    "apps/browser/test-fixtures/sync/pairs.test.mjs": "0e38785cf2e5a4c8a90956b96ff3540b0e11f7ee68812f4dfc823b4d0784ed47",
+    "apps/browser/test-fixtures/sync/pinned.test.mjs": "a503a8822f262d8304163af230cd4452686c739d72984d2360006cb70465832d",
+    "apps/browser/test-fixtures/sync/fixtures/pinned-v0.2.38.ts": "e8863c15f631570ba7a5632c1a7d86912261047bc8a0823b08739253c6a31e76",
+    "apps/browser/test-fixtures/sync/fixtures/pinned-v0.2.40.ts": "821abd74f1f4c92face88ef293e62a9468c1d7a9ccd720d8a0fccb8551816e62",
+    "apps/browser/test-fixtures/sync/recordPinsApply.mjs": "9280bc25a88ace11bc9b2f132e160816166d6e1b69b6b237b19e0ef55830e9a7",
+    "apps/browser/test-fixtures/sync/normalizeLegacyPinsApply.mjs": "6a59a00cc16ddf9147644e2938840a0bd22f4cf12ddf8f8d6f3628ada9d0fd20"
   },
   "Cases/journal.json.deflate": {
-    "apps/browser/src/sync/editJournal.ts": "1fda346b1027d5ddcb34fb59e277bf7f7a8bfee586467be8bdd67f1c4137ea4c"
+    "apps/browser/test-fixtures/sync/editJournal.ts": "1fda346b1027d5ddcb34fb59e277bf7f7a8bfee586467be8bdd67f1c4137ea4c"
   },
   "Cases/ledger.json.deflate": {
-    "apps/browser/src/sync/passwordLedger.ts": "9ee55850e6eeb265e51640c5794f03da23525c29336ecf9074cfb6ab45c2ea33"
+    "apps/browser/test-fixtures/sync/passwordLedger.ts": "9ee55850e6eeb265e51640c5794f03da23525c29336ecf9074cfb6ab45c2ea33"
   },
   "Cases/ledgerAdapter.json.deflate": {
-    "apps/browser/src/sync/ledgerPasswords.ts": "e5e0c81a3242e354e40b61f8fc815691bd2a6215a148e6cd0f21434232425851",
-    "apps/browser/src/sync/passwordLedger.ts": "6b295a464fb795e47bb90fdcb8bd94823b8b0305322a1d3f110fd9629c64818b"
+    "apps/browser/test-fixtures/sync/ledgerPasswords.ts": "e5e0c81a3242e354e40b61f8fc815691bd2a6215a148e6cd0f21434232425851",
+    "apps/browser/test-fixtures/sync/passwordLedger.ts": "6b295a464fb795e47bb90fdcb8bd94823b8b0305322a1d3f110fd9629c64818b"
   },
   "Cases/state.json.deflate": {
-    "apps/browser/src/sync/readable.ts": "5d9365ddf7e00a85dcba0f45de5dfce7f13517e2589948f838b0ec1737d21637"
+    "apps/browser/test-fixtures/sync/readable.ts": "5d9365ddf7e00a85dcba0f45de5dfce7f13517e2589948f838b0ec1737d21637"
   },
   "Scenarios/extensions.json.deflate": {
     "packages/sync/src/extensions.ts": "45fc934056f519406ed37a984b7cd290326830ea2fd9808b401d772063063058"
@@ -43,7 +43,7 @@
   },
   "seal-cases": {
     "packages/sync/src/canon.ts": "8f5059064d488bdca755b53fef5a3220b06a7cd24327022d7abe420e310fab20",
-    "apps/browser/src/sync/notes.ts": "55120ea68b736af125541d430b52d7bef6d06cb68983479e8e41338976af60ad",
-    "apps/browser/src/sync/passwordLedger.ts": "9ee55850e6eeb265e51640c5794f03da23525c29336ecf9074cfb6ab45c2ea33"
+    "apps/browser/test-fixtures/sync/notes.ts": "55120ea68b736af125541d430b52d7bef6d06cb68983479e8e41338976af60ad",
+    "apps/browser/test-fixtures/sync/passwordLedger.ts": "9ee55850e6eeb265e51640c5794f03da23525c29336ecf9074cfb6ab45c2ea33"
   }
 }

@@ -1,4 +1,4 @@
-import { refreshBookmarkProjection } from "../../src/test-native/bookmarkProjection";
+import { refreshBookmarkProjection } from "../../test-fixtures/test-native/bookmarkProjection";
 import { onBookmarkProjectionChanged, onBookmarkWriterState, reloadBookmarkProjection } from "@solara/settings";
 import { useBrowser } from "./legacyWorkspace";
 

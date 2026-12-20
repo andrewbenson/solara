@@ -5,7 +5,7 @@ import type { BrowserState } from "./legacyWorkspace";
 import { bookmarkRoots, ensureRoots, removeBookmarkTree } from "./bookmarks";
 import { newId, setSharedDataIds, viewTabIds, without } from "./model";
 import { DEFAULT_PROFILE_ID } from "./settings";
-import { confirmNativeProfileDeletion, nativeSafeMode } from "../../src/store/nativeStore";
+import { confirmNativeProfileDeletion, nativeSafeMode } from "../../test-fixtures/store/nativeStore";
 import { activated, apply, removeTabs, withNewTab } from "./tabs";
 import type { Profile, ProfileColor } from "./types";
 

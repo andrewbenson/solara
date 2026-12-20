@@ -128,8 +128,6 @@
 	</array>
 	<key>OSAScriptingDefinition</key>
 	<string>Solara.sdef</string>
-	<key>RCTNewArchEnabled</key>
-	<false/>
 	<key>SUAutomaticallyUpdate</key>
 	<true/>
 	<key>SUEnableAutomaticChecks</key>

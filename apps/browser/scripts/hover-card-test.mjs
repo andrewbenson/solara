@@ -130,7 +130,7 @@ const crossCard = async (js) => {
 const card = async () => crossCard(await rawCard());
 const hover = async () => (await fixture("state")).id;
 const point = (x, y) => sidebar("pointer", { x, y });
-const rnCards = async () => Number((await app.probe("storeUnavailable.state")).reactNativeStarted);
+const rnCards = async () => Number((await app.probe("storeUnavailable.state")).reactNativeStarted ?? false);
 const row = async (id) => (await app.probe("sidebar.row", { windowId: "w1", id })).frame;
 
 const until = async (what, test, ms = 3000) => {

@@ -17,20 +17,20 @@ public enum SyncDriveProbe {
     }
     switch action {
     case "words":
-      return ["words": await SyncModule.recoveryWordsFromSettings() ?? NSNull()]
+      return ["words": await SyncDriver.recoveryWordsFromSettings() ?? NSNull()]
     case "recover":
       guard let folder = env["SOLARA_SYNC_DEFAULT_FOLDER"], let phrase = args["phrase"] as? String else { return ["error": "invalid"] }
-      let result = await SyncModule.recoverFromSettings(folder: folder, phrase: phrase)
+      let result = await SyncDriver.recoverFromSettings(folder: folder, phrase: phrase)
       return ["ok": result["ok"] as? Bool == true, "error": result["error"] ?? NSNull()]
     case "rename":
       guard let name = args["name"] as? String, let model = NativeSettingsHandle.model else { return ["error": "invalid"] }
       ProfilesAdapter(store: StoreSettingsSource(model: model)).updateProfile(Settings.defaultProfileID, ProfilePatch(name: name))
       return ["ok": true]
     case "syncNow":
-      await SyncModule.syncNowFromSettings()
+      await SyncDriver.syncNowFromSettings()
       return ["ok": true]
     default:
-      let presentation = SyncModule.presentation ?? [:]
+      let presentation = SyncDriver.presentation ?? [:]
       return [
         "status": presentation["status"] ?? NSNull(), "enabled": presentation["enabled"] ?? false,
         "lastSyncedAt": presentation["lastSyncedAt"] ?? NSNull(), "devices": (presentation["devices"] as? [Any])?.count ?? 0,

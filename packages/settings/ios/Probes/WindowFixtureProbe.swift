@@ -104,11 +104,7 @@ public enum WindowFixtureProbe {
     switch action {
     case "sample": return ["slot": NativePeek.sample(id) as Any? ?? NSNull()]
     case "frames": return ["frames": ["PeekOverlayView", "InlinePeekSlotView", "SolaraCoreWebView#1"].map { DropProbe.frame(windowNumber: number, classContains: $0) }]
-    #if SOLARA_NATIVE_ONLY
     case "remount": return ["accepted": false]
-    #else
-    case "remount": return ["accepted": NativePeek.devRemountDismissingInline(id)]
-    #endif
     case "closeTab": return ["consumed": NativeWorkspaceCommands.perform("closeTab", arg: nil, windowId: id)]
     default: return ["accepted": NativePeek.action(id, tabId: tabId, action: action)]
     }

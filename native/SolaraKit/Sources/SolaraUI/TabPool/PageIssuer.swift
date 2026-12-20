@@ -933,7 +933,7 @@ public final class PageIssuer {
   }
 
   private func reconcileMute(_ binding: PageHostBinding, sequence: Int, name: String, payload: JSONValue) {
-    guard !ReactNativeLaunch.startsThisLaunch, store.state.tabs[binding.tabId]?.muted == true,
+    guard store.state.tabs[binding.tabId]?.muted == true,
       store.pageFacts(binding.tabId)?.newestEventSeq == sequence else { return }
     if name == "onMedia" {
       guard let muted = payload["muted"]?.bool else { return }

@@ -13,11 +13,7 @@ final class TabPoolHost {
   nonisolated static var available: Bool { NativeSplitChrome.panesEnabled && hostsPanes && NativeStoreHandle.opened && NativeStoreHandle.ownedWorkspaceAtLaunch }
 
   nonisolated private static var hostsPanes: Bool {
-    #if !SOLARA_NATIVE_ONLY
-    NativePaneRoots.available || NativePaneRoots.enabled && !ReactNativeLaunch.startsThisLaunch
-    #else
     NativePaneRoots.enabled
-    #endif
   }
 
   var emit: (@MainActor (String, [String: Any]) -> UUID?)?
@@ -71,21 +67,7 @@ final class TabPoolHost {
   private let shellNSWindows = NSMapTable<NSString, NSWindow>.strongToWeakObjects()
 
   var started: Bool { pool != nil }
-  #if !SOLARA_NATIVE_ONLY
-  private var startsWithRuntime = false
-
-  func startAtLaunch() {
-    guard ReactNativeLaunch.startsThisLaunch, emit == nil else { return start() }
-    startsWithRuntime = true
-  }
-
-  func attachRuntime(_ emit: @escaping @MainActor (String, [String: Any]) -> UUID?) {
-    self.emit = emit
-    if startsWithRuntime { start() }
-  }
-  #else
   func startAtLaunch() { start() }
-  #endif
 
   func start() {
     guard pool == nil else { return }
@@ -551,7 +533,7 @@ final class TabPoolHost {
       let context = issuer.initialContext(for: tab)
       guard let engine = PageEngine(rawValue: spec.engine),
         let binding = issuer.attach(tabId: tabId, engine: engine, host: .pooled, owner: token,
-          nativeProtection: !ReactNativeLaunch.startsThisLaunch, context: context, executedNavigationSeq: blankSeq,
+          nativeProtection: true, context: context, executedNavigationSeq: blankSeq,
           onCreated: { [weak self] binding, reestablished in
             guard let self else { return }
             var payload: [String: Any] = ["engine": binding.engine.rawValue, "generation": binding.sessionGeneration,
@@ -701,8 +683,6 @@ final class TabPoolHost {
       if let eventSeq { envelope["eventSeq"] = eventSeq }
       if let emit {
         PageIssuer.shared?.noteDelivery(binding, runtimeID: emit(name, envelope), eventName: name)
-      } else if eventSeq != nil && ReactNativeLaunch.startsThisLaunch {
-        PageIssuer.shared?.noteDelivery(binding, runtimeID: nil, eventName: name)
       }
     }
     pageEventObservers.forEach { $0(binding.tabId, name, payload) }
@@ -731,8 +711,6 @@ final class TabPoolHost {
     guard let value, let sequence = Int(exactly: value.seq) else { return nil }
     return TabNavigationRequest(seq: sequence, url: toAppUrl(value.url), userInitiated: value.userInitiated ?? false)
   }
-
-
 
   static func neighbour(_ state: BrowserState, _ tabId: String) -> Bool {
     guard let tab = state.tabs[tabId], let window = state.windows[tab.windowId] else { return false }

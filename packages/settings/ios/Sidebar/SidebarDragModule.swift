@@ -1,7 +1,4 @@
 import AppKit
-#if !SOLARA_NATIVE_ONLY
-import ExpoModulesCore
-#endif
 import SolaraShell
 import SolaraModel
 import SolaraStore
@@ -20,108 +17,6 @@ enum SidebarDragLaunch {
     ShellDragEscape.swallows = { SidebarDragHub.escapeCaptureSwallows($0, cancel: $1) }
   }
 }
-
-#if !SOLARA_NATIVE_ONLY
-public class SidebarDragModule: Module {
-  public func definition() -> ModuleDefinition {
-    Name("SolaraSidebarDrag")
-
-    OnCreate { NativeLaunchSetup.runSoon("sidebarDrag") }
-
-
-    View(SplitFallbackHost.self) {
-      Prop("peekRight") { (view: SplitFallbackHost, right: Double) in
-        MainActor.assumeIsolated { view.peekRight = right }
-      }
-      Prop("input") { (view: SplitFallbackHost, input: String) in
-        MainActor.assumeIsolated { view.setInput(input) }
-      }
-    }
-
-    AsyncFunction("escape") {
-      FrameUpdates.readOnMain { SidebarDragHub.escape() }
-    }.runOnQueue(.main)
-
-    AsyncFunction("startProbe") { (windowId: String) -> String in
-      FrameUpdates.readOnMain { NativeSidebarDrag.startProbe(windowId) }
-    }.runOnQueue(.main)
-
-    Function("probe") { (windowId: String) -> String in
-      NativeSidebarDrag.cached(windowId)
-    }
-
-    AsyncFunction("clearLanded") { (windowId: String) in
-      FrameUpdates.readOnMain {
-        SidebarDragHub.controller(windowId: windowId)?.clearLanded()
-        NativeSidebarDrag.refresh(windowId)
-      }
-    }.runOnQueue(.main)
-
-    AsyncFunction("trace") { (identifier: String, milliseconds: Double) in
-      FrameUpdates.readOnMain { SidebarDragTrace.shared.start(identifier, milliseconds: milliseconds) }
-    }.runOnQueue(.main)
-
-    #if DEBUG
-    AsyncFunction("traceDropRows") { (windowId: String, milliseconds: Double) in
-      FrameUpdates.readOnMain {
-        SidebarDragTrace.shared.startRows(milliseconds: milliseconds) { SidebarDragHub.controller(windowId: windowId)?.shownRows() ?? [] }
-      }
-    }.runOnQueue(.main)
-
-    AsyncFunction("dropRowSamples") { () -> String in
-      FrameUpdates.readOnMain {
-        let data = (try? JSONSerialization.data(withJSONObject: SidebarDragTrace.shared.rowSamples)) ?? Data("[]".utf8)
-        return String(decoding: data, as: UTF8.self)
-      }
-    }.runOnQueue(.main)
-    #endif
-
-    #if DEBUG
-    AsyncFunction("devGroupActions") { () -> Int in
-      FrameUpdates.readOnMain { NativeGroupActions.handled }
-    }.runOnQueue(.main)
-
-    AsyncFunction("devGroupMenus") { () -> Int in
-      FrameUpdates.readOnMain { NativeGroupMenu.handled }
-    }.runOnQueue(.main)
-
-    AsyncFunction("devTabMenus") { () -> Int in
-      FrameUpdates.readOnMain { NativeTabMenu.handled }
-    }.runOnQueue(.main)
-
-    AsyncFunction("devTabMenu") { (windowId: String, tabId: String) -> Bool in
-      FrameUpdates.readOnMain {
-        return NativeTabMenu.open(tabId, windowId: windowId)
-      }
-    }.runOnQueue(.main)
-
-    AsyncFunction("devRevealHeld") { (windowId: String) -> Bool? in
-      FrameUpdates.readOnMain { NativeLayoutChrome.devRevealHeld(windowId) }
-    }.runOnQueue(.main)
-
-    AsyncFunction("devSyncedDevicesMenu") { (windowId: String) -> [String: Any]? in
-      let snapshot = FrameUpdates.readOnMain { NativeSidebarMenus.devSyncedDevicesMenu(windowId) }
-      return snapshot?.foundation as? [String: Any]
-    }.runOnQueue(.main)
-    #endif
-
-    AsyncFunction("traceSamples") { () -> String in
-      FrameUpdates.readOnMain {
-        let data = (try? JSONSerialization.data(withJSONObject: SidebarDragTrace.shared.samples)) ?? Data("[]".utf8)
-        return String(decoding: data, as: UTF8.self)
-      }
-    }.runOnQueue(.main)
-
-    AsyncFunction("scrollTo") { (windowId: String, y: Double) in
-      FrameUpdates.readOnMain {
-        guard let page = NativeSidebarDrag.page(windowId) else { return }
-        SidebarDragController.of(page).scroll(to: y)
-        NativeSidebarDrag.refresh(windowId)
-      }
-    }.runOnQueue(.main)
-  }
-}
-#endif
 
 @MainActor
 final class NativeSidebarDrag: SidebarDragBridge {

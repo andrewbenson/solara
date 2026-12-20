@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { registerHooks, stripTypeScriptTypes } from "node:module";
 import "../../../../native/SolaraKit/Scripts/legacy-bookmark-harness.mjs";
 
-const engineURL = new URL("../../src/sync/engine.ts", import.meta.url);
+const engineURL = new URL("../../test-fixtures/sync/engine.ts", import.meta.url);
 registerHooks({
   resolve(specifier, context, next) {
     if (specifier === "./ledgerPasswords" && context.parentURL?.startsWith(engineURL.href + "?m3=")) {
@@ -67,12 +67,12 @@ const native = {
 };
 globalThis.acTestNativeModules = { SolaraSyncAdapter: native };
 
-const shell = await import("../../src/test-native/index.ts");
+const shell = await import("../../test-fixtures/test-native/index.ts");
 const { useBrowser } = await import("../../test-fixtures/workspace/legacyWorkspace.ts");
-const { syncRedesign } = await import("../../src/sync/redesignSwitch.ts");
+const { syncRedesign } = await import("../../test-fixtures/sync/redesignSwitch.ts");
 const { emptyScope } = await import("@solara/sync");
-const { fromLegacy } = await import("../../src/legacy.ts");
-const { batchName, batchPart, deltaName, deltaPart, DELTA_PREFIX } = await import("../../src/sync/stateDeltas.ts");
+const { fromLegacy } = await import("../../test-fixtures/legacy.ts");
+const { batchName, batchPart, deltaName, deltaPart, DELTA_PREFIX } = await import("../../test-fixtures/sync/stateDeltas.ts");
 if (typeof shell.shellNativeModules.SolaraShell.listDocuments !== "function") throw new Error("fixture listing unavailable");
 const listDocuments = shell.shellNativeModules.SolaraShell.listDocuments;
 shell.shellNativeModules.SolaraShell.listDocuments = (prefix) =>
@@ -194,7 +194,7 @@ for (const [id, input] of cases.entries()) {
     for (const name of Object.keys(files)) shell.docs.set(name, name);
     if (input.ledger) shell.docs.set(LEDGER, input.ledger);
     const engine = await import(engineURL.href + "?m3=" + id);
-    const { ledgerPauseReason } = await import("../../src/sync/ledgerPasswords.ts?m3=" + id);
+    const { ledgerPauseReason } = await import("../../test-fixtures/sync/ledgerPasswords.ts?m3=" + id);
     engine.load();
     const loaded = snapshot(engine.migrationState());
     const recovering = Object.keys(files).length > 0 && !loaded.newerFormat;

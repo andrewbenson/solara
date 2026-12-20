@@ -1,4 +1,4 @@
-import { sidebarIconsOnlyOf, sidebarWidthOf, sidePanelWidthOf, type WindowSidebarPatch } from "../../src/store/sidebarRail";
+import { sidebarIconsOnlyOf, sidebarWidthOf, sidePanelWidthOf, type WindowSidebarPatch } from "../../test-fixtures/store/sidebarRail";
 import { choose, type Settings } from "./settings";
 import type { StateCreator } from "zustand";
 import type { BrowserState } from "./legacyWorkspace";

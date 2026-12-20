@@ -1,7 +1,4 @@
 import AppKit
-#if !SOLARA_NATIVE_ONLY
-import ExpoModulesCore
-#endif
 
 enum ChromeWindows {
   private static let host = NSClassFromString("ACChromeWindowHost") as? NSObject.Type
@@ -124,53 +121,3 @@ enum ChromeWindows {
     host?.perform(NSSelectorFromString("removeRootViewOfWindow:"), with: window)
   }
 }
-
-#if !SOLARA_NATIVE_ONLY
-public class WindowProfileModule: Module {
-  public func definition() -> ModuleDefinition {
-    Name("SolaraWindowProfile")
-
-    View(WindowProfileView.self) {
-      Prop("profile") { (view: WindowProfileView, value: String?) in view.profile = value ?? "" }
-      Prop("neighbours") { (view: WindowProfileView, value: [String]?) in view.neighbours = value ?? [] }
-      Prop("selection") { (view: WindowProfileView, value: String?) in view.selection = value ?? "" }
-      OnViewDidUpdateProps { view in view.scheduleSwap() }
-    }
-  }
-}
-
-final class WindowProfileView: ExpoView {
-  var profile = ""
-  var neighbours: [String] = []
-  var selection = ""
-  private var applied: (profile: String, neighbours: [String], selection: String)?
-  private var observer: CFRunLoopObserver?
-
-  override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-  override func viewDidMoveToWindow() {
-    super.viewDidMoveToWindow()
-    if window != nil { scheduleSwap() }
-  }
-
-  func scheduleSwap() {
-    guard observer == nil else { return }
-    let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, false, 0) { [weak self] _, _ in
-      self?.observer = nil
-      self?.apply()
-    }
-    self.observer = observer
-    CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
-  }
-
-  private func apply() {
-    guard let window else { return }
-    if applied?.profile != profile { ChromeWindows.showProfile(profile, in: window) }
-    if let applied, applied.profile != profile || applied.selection != selection {
-      NotificationCenter.default.post(name: Notification.Name("SolaraPagerActivity"), object: window)
-    }
-    if applied?.neighbours != neighbours, let current = self.window { ChromeWindows.prepare(neighbours, for: current) }
-    applied = (profile, neighbours, selection)
-  }
-}
-#endif

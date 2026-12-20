@@ -221,12 +221,6 @@ enum NativeTileFolders {
   }
 
   private static func mirror() {
-    #if DEBUG && !SOLARA_NATIVE_ONLY
-    sequence += 1
-    let seq = sequence
-    let slot = panel.open
-    Task { @MainActor in _ = await SettingsAdapters.js("folderPanel.state", slot?.windowId ?? "", slot?.folderId ?? "", seq) }
-    #endif
   }
 
   private static func ownershipChanged() {

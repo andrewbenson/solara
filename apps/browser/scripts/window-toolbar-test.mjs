@@ -177,7 +177,7 @@ async function nativeChecks() {
   const unpaired = await snapshot("native split ended", ["d"], "d");
   check("native leaving split restores one selected toolbar", unpaired.window.toolbarHosts.length === 1);
   const mounts = await instance.probe("storeUnavailable.state");
-  check("native toolbar checks use no React toolbar layout hosts", mounts.reactNativeStarted === false);
+  check("native toolbar checks use no React toolbar layout hosts", mounts.nativeOnly === true || mounts.reactNativeStarted === false);
 }
 
 try {

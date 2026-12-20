@@ -5,7 +5,7 @@ import { build } from 'esbuild';
 
 test('getPassword falls back without logging native result text', async (t) => {
   const { outputFiles } = await build({
-    entryPoints: [fileURLToPath(new URL('../src/passwords.ts', import.meta.url))],
+    entryPoints: [fileURLToPath(new URL('../../../apps/browser/test-fixtures/modules/solaracore/passwords.ts', import.meta.url))],
     bundle: true,
     format: 'esm',
     platform: 'node',

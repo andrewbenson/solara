@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
-import { launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const [appArg, outputArg] = args;
@@ -88,7 +88,7 @@ async function handledNatively(label) {
   await sleep(200);
   const status = await drive("workspaceStatus");
   assert.ok(status.active && !status.frozen, label);
-  assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false, label);
+  assertNativeLaunch(await app.probe("storeUnavailable.state"));
 }
 
 function pass(label, details = {}) {

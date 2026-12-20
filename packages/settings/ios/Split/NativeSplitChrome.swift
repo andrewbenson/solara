@@ -1,7 +1,4 @@
 import AppKit
-#if !SOLARA_NATIVE_ONLY
-import ExpoModulesCore
-#endif
 import Foundation
 import SolaraModel
 import SolaraShell
@@ -10,32 +7,17 @@ import SolaraUI
 
 @MainActor
 enum NativeSplitChrome {
-  #if !SOLARA_NATIVE_ONLY
-  static let themeTopic = "split.theme"
-  static let toastTopic = "split.toast"
-  static let noticeTopic = "split.notice"
-  static let toolbarFactsTopic = "split.toolbarPageFacts"
-  #endif
   nonisolated static var panesEnabled: Bool { NativeWindowShell.enabled && LaunchSwitches.shared.isOn(.nativePagesPool) }
 
   private static var started = false
-  #if !SOLARA_NATIVE_ONLY
-  private static let emptyGuests = NSHashTable<SplitFallbackHost>.weakObjects()
-  #endif
   private static var owners: [String: NativePaneLayoutHost] = [:]
   private static var views: [String: SplitChromeView] = [:]
   private static var panes: [String: SplitPanesView] = [:]
   private static var overlays: [String: PaneOverlaysView] = [:]
   private static var dropZones: [String: SplitDropZone] = [:]
   private static var shownToasts: [String: Int] = [:]
-  #if !SOLARA_NATIVE_ONLY
-  private static var jsToasts: [String: SplitToastSpec] = [:]
-  #endif
   private static var toolbarStyles: [String: ToolbarPresenter.Style] = [:]
   private static var toolbarPageFacts: [String: ToolbarPresenter.PageFacts] = [:]
-  #if !SOLARA_NATIVE_ONLY
-  private static var lastToolbarPageFacts: [String: String] = [:]
-  #endif
   private struct PageFeedback: Equatable {
     var insecure: String?
     var capture: ToolbarPresenter.Input.Capture?
@@ -84,53 +66,35 @@ enum NativeSplitChrome {
   static func start() {
     guard !started else { return }
     started = true
-    #if !SOLARA_NATIVE_ONLY
-    _ = SettingsJS.shared.observe(themeTopic) { value in applyTheme(value) }
-    _ = SettingsJS.shared.observe(toastTopic) { value in applyToast(value) }
-    _ = SettingsJS.shared.observe(noticeTopic) { value in applyNotice(value) }
-
-    if panesEnabled { _ = SettingsJS.shared.observe(toolbarFactsTopic) { value in applyToolbarPageFacts(value) } }
-    #endif
-    if !ReactNativeLaunch.startsThisLaunch {
-      PageRegistry.shared.observe { event in
-        if case .retired(let registration) = event { pageFeedback[registration] = nil }
+    PageRegistry.shared.observe { event in
+      if case .retired(let registration) = event { pageFeedback[registration] = nil }
+    }
+    PageIssuer.lifecycleObservers.append { issuer, binding, event, payload in
+      guard issuer.store === NativeStoreHandle.store, let registration = binding.registration else { return }
+      let previous = pageFeedback[registration] ?? PageFeedback()
+      var feedback = previous
+      switch event {
+      case "onSecurity":
+        feedback.insecure = payload["chromium"]?.string
+      case "onMediaAccess":
+        let camera = payload["camera"]?.bool == true
+        let microphone = payload["microphone"]?.bool == true
+        let screen = payload["screen"]?.bool == true
+        feedback.capture = camera || microphone || screen ? .init(camera: camera, microphone: microphone, screen: screen) : nil
+      case "onDiscarded", "onCrashed", "onPagePhysicalReplaced":
+        feedback = PageFeedback()
+      default: return
       }
-      PageIssuer.lifecycleObservers.append { issuer, binding, event, payload in
-        guard issuer.store === NativeStoreHandle.store, let registration = binding.registration else { return }
-        let previous = pageFeedback[registration] ?? PageFeedback()
-        var feedback = previous
-        switch event {
-        case "onSecurity":
-          feedback.insecure = payload["chromium"]?.string
-        case "onMediaAccess":
-          let camera = payload["camera"]?.bool == true
-          let microphone = payload["microphone"]?.bool == true
-          let screen = payload["screen"]?.bool == true
-          feedback.capture = camera || microphone || screen ? .init(camera: camera, microphone: microphone, screen: screen) : nil
-        case "onDiscarded", "onCrashed", "onPagePhysicalReplaced":
-          feedback = PageFeedback()
-        default: return
-        }
-        guard previous != feedback else { return }
-        pageFeedback[registration] = feedback
-        issuer.afterIngress {
-          guard let id = issuer.store.state.tabs[binding.tabId]?.windowId else { return }
-          NativeWindowShell.host(id)?.projectSplitToolbars()
-        }
+      guard previous != feedback else { return }
+      pageFeedback[registration] = feedback
+      issuer.afterIngress {
+        guard let id = issuer.store.state.tabs[binding.tabId]?.windowId else { return }
+        NativeWindowShell.host(id)?.projectSplitToolbars()
       }
     }
-    #if !SOLARA_NATIVE_ONLY
-    #if DEBUG
-    _ = SettingsJS.shared.observe("split.dev") { value in SplitChromeDevRun.start(value, views) }
-    #endif
-    #endif
     if !NativeWindowShell.nativeLayout {
       _ = NativeStoreHandle.subscribeLifecycle { bindStore() }
     }
-    #if !SOLARA_NATIVE_ONLY
-    applyToolbarPageFacts(SettingsJS.shared.latestValue(toolbarFactsTopic))
-    applyTheme(SettingsJS.shared.latestValue(themeTopic))
-    #endif
   }
 
   private static func bindStore() {
@@ -153,9 +117,6 @@ enum NativeSplitChrome {
 
   private static func render(_ state: BrowserState) {
     for windowId in Array(pendingNativeToasts.keys) { showPendingToast(windowId) }
-    #if !SOLARA_NATIVE_ONLY
-    for guest in emptyGuests.allObjects { guest.updateEmpty(state) }
-    #endif
     for (id, view) in views where owners[id] == nil {
       if view.superview == nil {
         views[id] = nil
@@ -209,23 +170,12 @@ enum NativeSplitChrome {
       if let toolbar = view?.toolbar(tabId),
         click.id == "urlEdit" || click.kind == .menu || toolbar.state?.url?.developer == nil,
         NativeOmniboxActions.addressClick(click, windowId: windowId, tabId: tabId, view: toolbar) {
-        #if !SOLARA_NATIVE_ONLY
-        if click.id == "urlEdit", click.kind == .submit {
-          Task { @MainActor in _ = await SettingsAdapters.js("split.toolbarClick", windowId, tabId, ["id": "urlEdit", "kind": "cancel", "nativeActions": true]) }
-        }
-        #endif
         return
       }
       guard NativeToolbarActions.allowsFallback(click) else { return }
-      #if !SOLARA_NATIVE_ONLY
-      let payload: [String: Any] = ["id": click.id, "kind": click.kind.rawValue, "meta": click.meta, "alt": click.alt, "shift": click.shift, "text": click.text ?? NSNull()]
-      #endif
       let send: () -> Void = {
         #if DEBUG
         didSendToolbarClick?(windowId, tabId, click)
-        #endif
-        #if !SOLARA_NATIVE_ONLY
-        Task { @MainActor in _ = await SettingsAdapters.js("split.toolbarClick", windowId, tabId, payload) }
         #endif
       }
       if let toolbar = view?.toolbar(tabId), click.id == "urlEdit" {
@@ -243,14 +193,6 @@ enum NativeSplitChrome {
     view.onToolbarGeometryChange = { _ in NativeWindowShell.host(windowId)?.layoutGeometryChanged() }
     view.onToolbarAnchors = { tabId, anchors in
       NativeExtensionActionPopup.anchorsChanged(window: ShellDrag.window(windowId), tabId: tabId, anchors: anchors)
-      #if !SOLARA_NATIVE_ONLY
-      guard !TabPoolHost.available, let width = anchors["toolbarExtensionsWidth"]?.width,
-        NativeStoreHandle.store?.state.activeTabId(windowId) == tabId else { return }
-      Task { @MainActor in
-        guard NativeStoreHandle.store?.state.activeTabId(windowId) == tabId else { return }
-        _ = await SettingsAdapters.js("split.toolbarExtensionWidth", windowId, width)
-      }
-      #endif
     }
     view.onNavigate = { tabId, text in performEmpty("navigate", windowId: windowId, tabId: tabId, argument: text) }
     view.onReplace = { tabId, other in performEmpty("replaceSplitPane", windowId: windowId, tabId: tabId, argument: other) }
@@ -277,9 +219,6 @@ enum NativeSplitChrome {
     overlays[windowId] = overlay
     if supplied == nil, let state = NativeStoreHandle.store?.state { overlay.update(state: state) }
     if supplied == nil, let state = NativeStoreHandle.store?.state { view.update(state: state) }
-    #if !SOLARA_NATIVE_ONLY
-    if let notice = windows(SettingsJS.shared.latestValue(noticeTopic))?[windowId] { view.setNotice(SplitToastSpec(notice)) }
-    #endif
     views[windowId] = view
     if pendingNativeToasts[windowId] != nil { DispatchQueue.main.async { showPendingToast(windowId) } }
     return view
@@ -300,9 +239,6 @@ enum NativeSplitChrome {
     }
     view.onToastAction = { id in
       if id < 0 { nativeToastActions.removeValue(forKey: id)?() }
-      #if !SOLARA_NATIVE_ONLY
-      if id >= 0 { Task { @MainActor in _ = await SettingsAdapters.js("split.toast", windowId, id, "action") } }
-      #endif
     }
     let zone = SplitDropZone(windowId: windowId, chrome: view)
     zone.state = { NativeStoreHandle.store?.state }
@@ -317,110 +253,12 @@ enum NativeSplitChrome {
     return view
   }
 
-  #if !SOLARA_NATIVE_ONLY
-  fileprivate static func mountFallback(_ guest: SplitFallbackHost, windowId: String, tabId: String?) -> NSView? {
-    start()
-    if tabId != nil {
-      emptyGuests.add(guest)
-      if let state = NativeStoreHandle.store?.state { guest.updateEmpty(state) }
-      return nil
-    }
-    let view = makeChrome(windowId: windowId) { [weak guest] point in
-      point.x < (guest?.peekRight ?? 0)
-    }
-    views[windowId] = view
-    guest.addSubview(view)
-    applyTheme(SettingsJS.shared.latestValue(themeTopic))
-    if let state = NativeStoreHandle.store?.state { view.update(state: state) }
-    if let toast = jsToasts[windowId] { setToast(toast, windowId: windowId) }
-    if let notice = windows(SettingsJS.shared.latestValue(noticeTopic))?[windowId] { view.setNotice(SplitToastSpec(notice)) }
-    if pendingNativeToasts[windowId] != nil { DispatchQueue.main.async { showPendingToast(windowId) } }
-    return view
-  }
-
-  fileprivate static func unmountFallback(_ guest: SplitFallbackHost, view: NSView?, windowId: String) {
-    emptyGuests.remove(guest)
-    guard let chrome = view as? SplitChromeView else { return }
-    if views[windowId] === chrome {
-      views[windowId] = nil
-      if let zone = dropZones.removeValue(forKey: windowId) { TabDragSession.unregister(zone) }
-      if let toast = shownToasts.removeValue(forKey: windowId) { nativeToastActions[toast] = nil }
-    }
-    chrome.stop()
-  }
-
-  fileprivate static func emptyView(windowId: String, tabId: String, focused: Bool) -> SplitEmptyStateView {
-    let view = SplitEmptyStateView(focused: focused)
-    view.favicons = favicons
-    view.theme = fallbackTheme(windowId)
-    view.onNavigate = { text in
-      performEmpty("navigate", windowId: windowId, tabId: tabId, argument: text)
-    }
-    view.onReplace = { other in
-      performEmpty("replaceSplitPane", windowId: windowId, tabId: tabId, argument: other)
-    }
-    return view
-  }
-  #endif
-
   private static func performEmpty(_ command: String, windowId: String, tabId: String, argument: String) {
     guard let store = WorkspaceWrites.store, !store.memory.closingWindows.contains(windowId),
       let tab = store.state.tabs[tabId], tab.windowId == windowId, tab.url.isEmpty,
       store.state.windows[windowId]?.profileId == tab.profileId, Splits.splitOf(store.state, tabId) != nil else { return }
     _ = try? store.dispatch(Command(command, [.string(tabId), .string(argument)]), origin: .native)
   }
-
-  #if !SOLARA_NATIVE_ONLY
-  fileprivate static func fallbackTheme(_ windowId: String) -> SplitChromeTheme {
-    let entry = windows(SettingsJS.shared.latestValue(themeTopic))?[windowId]
-    return SplitChromeTheme(entry?["theme"] as? [String: Any] ?? [:])
-  }
-
-  private static func windows(_ value: Any?) -> [String: [String: Any]]? {
-    guard let o = value as? [String: Any], o["v"] as? Int == 1 else { return nil }
-    return o["windows"] as? [String: [String: Any]]
-  }
-
-  private static func applyTheme(_ value: Any?) {
-    guard let all = windows(value) else { return }
-    toolbarStyles = all.compactMapValues { decode($0["style"], as: ToolbarPresenter.Style.self) }
-    for guest in emptyGuests.allObjects { guest.updateTheme() }
-    for (windowId, entry) in all {
-      defer { NativeWindowShell.host(windowId)?.projectSplitToolbars() }
-      guard let view = view(windowId) else { continue }
-      let theme = SplitChromeTheme(entry["theme"] as? [String: Any] ?? [:])
-      if let owner = owners[windowId] {
-        owner.setTheme(theme, covered: false)
-        continue
-      }
-      let fullscreenTab = entry["fullscreenTab"] as? String
-      if TabPoolHost.available, let host = NativeWindowShell.host(windowId), let input = host.makeLayoutInput() {
-        view.setChrome(theme: theme, fullscreenTab: input.fullscreenTabId, covered: input.peekTabId != nil)
-        if let panes = panesView(windowId) {
-          panes.theme = theme
-          panes.cardColor = theme.color("card", dark: "rgba(18,18,18,0.5)", light: "rgba(255,255,255,0.7)")
-          panes.pagesPooled = true
-          panes.onCardStyle = { [weak shell = host.shell] in shell?.cardStyle = $0 }
-        }
-        applyLegacyPresentation(input)
-        continue
-      }
-      view.setChrome(theme: theme, fullscreenTab: fullscreenTab, covered: entry["covered"] as? Bool ?? false)
-      if let overlay = overlays[windowId] {
-        overlay.toolbarHeight = entry["toolbar"] as? Bool ?? true ? ShellMetrics.toolbarHeight : 0
-        overlay.setFullscreenTab(fullscreenTab)
-      }
-      guard let panes = panesView(windowId) else { continue }
-      panes.theme = theme
-      panes.cardColor = theme.color("card", dark: "rgba(18,18,18,0.5)", light: "rgba(255,255,255,0.7)")
-      panes.toolbarHeight = entry["toolbar"] as? Bool ?? true ? ShellMetrics.toolbarHeight : 0
-      panes.small = entry["small"] as? Bool ?? false
-      panes.setFullscreenTab(fullscreenTab)
-      panes.pagesPooled = TabPoolHost.available
-      if let shell = NativeWindowShell.host(windowId)?.shell { panes.onCardStyle = { [weak shell] in shell?.cardStyle = $0 } }
-    }
-  }
-  #endif
 
   static func applyLegacyPresentation(_ input: WindowLayoutInput) {
     guard TabPoolHost.available, owners[input.windowId] == nil else { return }
@@ -545,9 +383,6 @@ enum NativeSplitChrome {
   private static func toastHidden(_ id: Int, windowId: String) {
     nativeToastActions[id] = nil
     if shownToasts[windowId] == id { shownToasts[windowId] = nil }
-    #if !SOLARA_NATIVE_ONLY
-    if id >= 0 { Task { @MainActor in _ = await SettingsAdapters.js("split.toast", windowId, id, "hidden") } }
-    #endif
   }
 
   static func showNativeToast(_ toast: SplitToastSpec, windowId: String, action: (() -> Void)? = nil) {
@@ -587,47 +422,6 @@ enum NativeSplitChrome {
     NativeWindowShell.host(windowId)?.shell.coverChanged()
   }
 
-  #if !SOLARA_NATIVE_ONLY
-  private static func applyToast(_ value: Any?) {
-    guard let all = windows(value) else { return }
-    let next = all.compactMapValues(SplitToastSpec.init)
-    defer { jsToasts = next }
-    for windowId in Set(next.keys).union(jsToasts.keys) where next[windowId] != jsToasts[windowId] {
-      if let toast = next[windowId] {
-        setToast(toast, windowId: windowId)
-      } else if shownToasts[windowId] == jsToasts[windowId]?.id {
-        setToast(nil, windowId: windowId)
-      }
-    }
-  }
-
-  private static func applyNotice(_ value: Any?) {
-    guard let all = windows(value) else { return }
-    for (windowId, entry) in all { view(windowId)?.setNotice(SplitToastSpec(entry)) }
-    for (id, view) in views where all[id] == nil { view.setNotice(nil) }
-  }
-
-  private static func decode<T: Decodable>(_ value: Any?, as type: T.Type) -> T? {
-    guard let value, JSONSerialization.isValidJSONObject(value),
-      let data = try? JSONSerialization.data(withJSONObject: value) else { return nil }
-    return try? JSONDecoder().decode(type, from: data)
-  }
-
-  private static func applyToolbarPageFacts(_ value: Any?) {
-    guard let next = value as? [String: String] else { return }
-    let changed = Set(next.keys).union(lastToolbarPageFacts.keys).filter { lastToolbarPageFacts[$0] != next[$0] }
-    lastToolbarPageFacts = next
-    for tabId in changed {
-      toolbarPageFacts[tabId] = next[tabId].flatMap {
-        try? JSONDecoder().decode(ToolbarPresenter.PageFacts.self, from: Data($0.utf8))
-      }
-    }
-    for (id, presenters) in toolbarPresenters where presenters.keys.contains(where: { changed.contains($0) }) {
-      NativeWindowShell.host(id)?.projectSplitToolbars()
-    }
-  }
-  #endif
-
   static func ownsPaneLayout(_ windowId: String) -> Bool { owners[windowId] != nil }
 
   static func setNativeTheme(_ windowId: String, dark: Bool, tokens: [String: String]) {
@@ -640,9 +434,7 @@ enum NativeSplitChrome {
   static func projectToolbars(windowId: String, projection: WindowGuestProjection, windowToolbar: Bool, toolbarHidden: Bool,
     nativeInput: WindowLayoutInput? = nil) {
     guard panesEnabled, let style = toolbarStyles[windowId] else { return }
-    if !ReactNativeLaunch.startsThisLaunch {
-      projectSidebarAddress(windowId: windowId, layout: nativeInput, style: style)
-    }
+    projectSidebarAddress(windowId: windowId, layout: nativeInput, style: style)
     let tabIds = projection.toolbarTabIds(windowToolbar: windowToolbar)
     for (tabId, presenter) in toolbarPresenters[windowId] ?? [:] where !tabIds.contains(tabId) {
       toolbarPresenters[windowId]?[tabId] = nil
@@ -695,7 +487,7 @@ enum NativeSplitChrome {
 
   static func endToolbars(_ windowId: String) {
     sidebarAddressPresenters.removeValue(forKey: windowId)?.end()
-    if !ReactNativeLaunch.startsThisLaunch { toolbarStyles[windowId] = nil }
+    toolbarStyles[windowId] = nil
     guard let presenters = toolbarPresenters.removeValue(forKey: windowId) else { return }
     for presenter in presenters.values { presenter.end() }
   }
@@ -708,74 +500,6 @@ enum NativeSplitChrome {
     return out
   }
 }
-
-#if !SOLARA_NATIVE_ONLY
-final class SplitFallbackHost: ExpoView {
-  var peekRight: CGFloat = 0
-  private var windowId = ""
-  private var tabId: String?
-  private var mountedWindow: String?
-  private var content: NSView?
-
-  override var isFlipped: Bool { true }
-
-  func setInput(_ input: String) {
-    guard let data = input.data(using: .utf8), let ids = try? JSONDecoder().decode([String?].self, from: data),
-      ids.count == 2, let windowId = ids[0], windowId != self.windowId || ids[1] != tabId else { return }
-    self.windowId = windowId
-    tabId = ids[1]
-    refresh()
-  }
-
-  override func viewDidMoveToWindow() {
-    super.viewDidMoveToWindow()
-    refresh()
-  }
-
-  override func hitTest(_ point: NSPoint) -> NSView? {
-    guard !isHidden, frame.contains(point) else { return nil }
-    return content?.hitTest(convert(point, from: superview))
-  }
-
-  private func refresh() {
-    if let mountedWindow {
-      NativeSplitChrome.unmountFallback(self, view: content, windowId: mountedWindow)
-      self.mountedWindow = nil
-    }
-    content?.removeFromSuperview()
-    content = nil
-    guard window != nil, !windowId.isEmpty else { return }
-    mountedWindow = windowId
-    if let chrome = NativeSplitChrome.mountFallback(self, windowId: windowId, tabId: tabId) {
-      install(chrome)
-    }
-  }
-
-  fileprivate func updateEmpty(_ state: BrowserState) {
-    guard let tabId, let tab = state.tabs[tabId], tab.windowId == windowId, tab.url.isEmpty,
-      Splits.splitOf(state, tabId) != nil else {
-      content?.removeFromSuperview()
-      content = nil
-      return
-    }
-    let view = (content as? SplitEmptyStateView) ?? NativeSplitChrome.emptyView(
-      windowId: windowId, tabId: tabId, focused: state.activeTabId(windowId) == tabId)
-    view.update(SplitEmptyState.suggestions(state, tabId: tabId))
-    if content !== view { install(view) }
-  }
-
-  fileprivate func updateTheme() {
-    (content as? SplitEmptyStateView)?.theme = NativeSplitChrome.fallbackTheme(windowId)
-  }
-
-  private func install(_ view: NSView) {
-    content = view
-    view.frame = bounds
-    view.autoresizingMask = [.width, .height]
-    if view.superview !== self { addSubview(view) }
-  }
-}
-#endif
 
 @MainActor
 final class NativePaneLayoutHost {
@@ -855,7 +579,7 @@ final class NativePaneLayoutHost {
         let paneOverlaysTrace = LayoutTrace.begin("paneOverlays", shell.windowId)
         #endif
         overlays.install(snapshot, state: state)
-        if !ReactNativeLaunch.startsThisLaunch { placeNewTab(snapshot, state: state) }
+        placeNewTab(snapshot, state: state)
         #if DEBUG || SOLARA_PERF_TRACE
         LayoutTrace.end(paneOverlaysTrace)
         #endif
@@ -1099,84 +823,3 @@ private final class SplitChromeCommits: @unchecked Sendable {
     }
   }
 }
-
-#if DEBUG && !SOLARA_NATIVE_ONLY
-@MainActor
-final class SplitChromeDevRun {
-  private static var current: SplitChromeDevRun?
-  private let run: Int
-  private let view: SplitChromeView?
-  private let steps: Int
-  private let step: CGFloat
-  private var frame = 0
-  private var timer: Timer?
-  private var observer: CFRunLoopObserver?
-  private var woke: CFAbsoluteTime?
-  private var busy: Double = 0
-  private var longest: Double = 0
-  private var iterations = 0
-  private let dispatchesBefore: Int
-  private let began = CFAbsoluteTimeGetCurrent()
-
-  static func start(_ value: Any?, _ views: [String: SplitChromeView]) {
-    guard let o = value as? [String: Any], o["v"] as? Int == 1, let run = o["run"] as? Int, let windowId = o["windowId"] as? String else { return }
-    let native = o["mode"] as? String == "native"
-    let view = native ? views[windowId] : nil
-    if native, view?.devDragBegin(o["key"] as? String ?? "r0") != true {
-      Task { @MainActor in _ = await SettingsAdapters.js("split.devResult", run, "{\"error\": \"no divider\"}") }
-      return
-    }
-    current = SplitChromeDevRun(run: run, view: view, steps: o["steps"] as? Int ?? 60, step: CGFloat((o["step"] as? NSNumber)?.doubleValue ?? 4))
-  }
-
-  private init(run: Int, view: SplitChromeView?, steps: Int, step: CGFloat) {
-    self.run = run
-    self.view = view
-    self.steps = steps
-    self.step = step
-    dispatchesBefore = view?.dispatches ?? 0
-    let activities = CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue
-    observer = CFRunLoopObserverCreateWithHandler(nil, activities, true, 2_000_001) { [weak self] _, activity in
-      MainActor.assumeIsolated { self?.observe(activity) }
-    }
-    CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
-    let made = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
-    made.tolerance = 0
-    RunLoop.main.add(made, forMode: .common)
-    timer = made
-  }
-
-  private func observe(_ activity: CFRunLoopActivity) {
-    let now = CFAbsoluteTimeGetCurrent()
-    if activity == .afterWaiting {
-      woke = now
-    } else if let woke {
-      let spent = (now - woke) * 1000
-      busy += spent
-      longest = max(longest, spent)
-      iterations += 1
-      self.woke = nil
-    }
-  }
-
-  private func tick() {
-    frame += 1
-    if frame <= steps {
-      view?.devDragMove(step * CGFloat(frame))
-      if frame == steps { view?.devDragEnd() }
-      return
-    }
-    guard frame >= steps + 6 else { return }
-    timer?.invalidate()
-    if let observer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
-    let result: [String: Any] = [
-      "busy": busy, "longest": longest, "iterations": iterations, "ms": (CFAbsoluteTimeGetCurrent() - began) * 1000,
-      "dispatches": (view?.dispatches ?? 0) - dispatchesBefore, "frames": steps,
-    ]
-    let run = run
-    let json = (try? JSONSerialization.data(withJSONObject: result)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-    Task { @MainActor in _ = await SettingsAdapters.js("split.devResult", run, json) }
-    if Self.current === self { Self.current = nil }
-  }
-}
-#endif

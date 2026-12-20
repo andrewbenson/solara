@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { launch, session } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, launch, session } from "../../../scripts/lib/instance.mjs";
 
 const [appArg, outputArg, mode] = process.argv.slice(2);
 assert.ok(appArg && outputArg && (mode === undefined || mode === "--distribution"), "usage: node native-layout-default-test.mjs <Debug app> <fresh output directory> [--distribution]");
@@ -48,7 +48,7 @@ try {
     if (nativeLayout) {
       assert.equal(value.shell.legacyLayoutReason, null);
       assert.ok(value.shell.layout?.current && value.shell.layout.maxError <= 0.5);
-      assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false);
+      assertNativeLaunch(await app.probe("storeUnavailable.state"));
       assert.deepEqual(value.blockers, [], "no empty RN pointer blocker on the native path");
     } else {
       assert.match(value.shell.legacyLayoutReason, /disabled|unavailable/);

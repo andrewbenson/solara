@@ -1,4 +1,0 @@
-#include "../macos/Identity.xcconfig"
-SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) SOLARA_NATIVE_ONLY
-GCC_PREPROCESSOR_DEFINITIONS = $(inherited) SOLARA_NATIVE_ONLY=1
-SWIFT_INCLUDE_PATHS = $(inherited) "$(BUILT_PRODUCTS_DIR)" "$(SRCROOT)/../../../native/SolaraKit/Sources/SolaraDurability/include" "$(BUILD_DIR)/../../SourcePackages/checkouts/GRDB.swift/Sources/GRDBSQLite" "$(BUILD_DIR)/../../../../../SourcePackages/checkouts/GRDB.swift/Sources/GRDBSQLite"

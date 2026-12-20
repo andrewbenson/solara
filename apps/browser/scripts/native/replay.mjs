@@ -7,7 +7,7 @@ import { deflateRawSync } from "node:zlib";
 import { registerHooks } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { encodeArgs } from "../../../../packages/store/src/encode.ts";
+import { encodeArgs } from "../../../../apps/browser/test-fixtures/modules/store/encode.ts";
 
 const HELP = `usage: node scripts/native/replay.mjs [--phase 1a|1b|adapters] [--out <dir>] [--cap <cases per test, 0 for all>] [--plain] [test files...]
 
@@ -16,8 +16,8 @@ the Swift core owns in that phase as a case: the state before, the command, the 
 the clock and the id counter. SolaraStoreTests replays each case through the Swift core and
 diffs canonical JSON. Each test file runs in its own process, as node --test runs them.
 
---phase adapters records the sync adapters of src/sync/adapters.ts and pinned.ts, as the tests in
-src/sync and src/sync/redesign drive them, instead: each
+--phase adapters records the sync adapters of test-fixtures/sync/adapters.ts and pinned.ts, as the tests in
+src/sync and test-fixtures/sync/redesign drive them, instead: each
 extract and apply call with the state before, the adapter's arguments, every lookup it made
 (base, known, queued, remote, stamp) and its answer, the values it extracted in order, the
 answers ignore and republish gave the merge, what apply was given, the store commands it issued,
@@ -68,7 +68,7 @@ function orchestrate() {
   }
   const files = args.length
     ? args.map((f) => resolve(f))
-    : (phase === "adapters" ? ["src/sync", "src/sync/redesign"] : ["src/store", "src/lib", "src/sync"]).flatMap((dir) =>
+    : (phase === "adapters" ? ["test-fixtures/sync", "test-fixtures/sync/redesign"] : ["test-fixtures/store", "test-fixtures/lib", "test-fixtures/sync"]).flatMap((dir) =>
         readdirSync(join(app, dir)).filter((f) => f.endsWith(".test.mjs")).map((f) => join(app, dir, f)),
       );
   mkdirSync(out, { recursive: true });
@@ -79,6 +79,7 @@ function orchestrate() {
       cwd: app,
       encoding: "utf8",
       maxBuffer: 1 << 28,
+      timeout: 180000,
     });
     const summary = run.stdout.trim().split("\n").at(-1) ?? "";
     const match = /^recorded (\d+)/.exec(summary);
@@ -101,15 +102,15 @@ const INSTRUMENT = [
   ["/test-fixtures/workspace/ui.ts", "globalThis.__replayUi = { read: () => [...endedPrivateDownloads].sort() };"],
   ["/test-fixtures/workspace/closingWindows.ts", "globalThis.__replayClosing = { read: () => [...closing].sort() };"],
   ["/test-fixtures/workspace/newTabBar.ts", "globalThis.__replayNewTabBar = { read: () => lastTabKeepsWindow };"],
-  ["/test-fixtures/workspace/tabs.ts", "const __replayDefaultHandoff = pinHandoff; const __replayDefaultOpener = openOutsideTab; globalThis.__replayTabs = { immediateHandoff: () => pinHandoff === __replayDefaultHandoff, defaultOpener: () => openOutsideTab === __replayDefaultOpener };", [
+  ["/test-fixtures/workspace/tabs.ts", "const __replayDefaultHandoff = pinHandoff; globalThis.__replayTabs = { immediateHandoff: () => pinHandoff === __replayDefaultHandoff };", [
     ['import { resolveInput } from "@solara/core";', 'import { resolveInput as __resolveInput } from "@solara/core";\nconst resolveInput = (input, prefix) => { const out = __resolveInput(input, prefix); globalThis.__replayCalls?.resolve.push([input, prefix, out]); return out; };'],
     ['import { searchUrlPrefix } from "./settings";', 'import { searchUrlPrefix as __searchUrlPrefix } from "./settings";\nconst searchUrlPrefix = (settings) => { const out = __searchUrlPrefix(settings); if (globalThis.__replayCalls) globalThis.__replayCalls.prefix = out; return out; };'],
   ]],
-  ["/src/store/syncOrigin.ts", "globalThis.__replayOrderChoices = { read: () => remote };"],
+  ["/test-fixtures/store/syncOrigin.ts", "globalThis.__replayOrderChoices = { read: () => remote };"],
   ["/test-fixtures/workspace/pinOrderChoices.ts", "globalThis.__replayNotesOrderChoices = true;"],
-  ["/src/sync/redesignSwitch.ts", "globalThis.__replayRedesign = syncRedesign;"],
+  ["/test-fixtures/sync/redesignSwitch.ts", "globalThis.__replayRedesign = syncRedesign;"],
   ["/test-fixtures/workspace/legacyWorkspace.ts", "", [["export const storeTransaction = transactions.transaction;", "export const storeTransaction = (run) => (globalThis.__replayTransaction ? globalThis.__replayTransaction(run, transactions.transaction) : transactions.transaction(run));"]]],
-  ["/src/lib/chromeTabs.ts", "globalThis.__replayChromeTabs = { read: () => ({ strips: [...mirror.values()], lastRev, seen: [...seen], inflight: Object.fromEntries(inflight), groups: Object.fromEntries(groups), tried: Object.fromEntries(tried), changedAt: Object.fromEntries(changedAt), madeInFront: Object.fromEntries(madeInFront) }) };\nconst sendTabStripCommand = (command) => { const cmd = __sendTabStripCommand(command); globalThis.__replayCalls?.sent?.push([command, cmd]); return cmd; };\nfunction receive(tx) { return globalThis.__replayCommand ? globalThis.__replayCommand(\"stripTransaction\", [tx], () => __replayReceiveImpl(tx)) : __replayReceiveImpl(tx); }\nfunction project(s) { return globalThis.__replayCommand ? globalThis.__replayCommand(\"projectStrips\", [], () => __replayProjectImpl(s)) : __replayProjectImpl(s); }", [
+  ["/test-fixtures/lib/chromeTabs.ts", "globalThis.__replayChromeTabs = { read: () => ({ strips: [...mirror.values()], lastRev, seen: [...seen], inflight: Object.fromEntries(inflight), groups: Object.fromEntries(groups), tried: Object.fromEntries(tried), changedAt: Object.fromEntries(changedAt), madeInFront: Object.fromEntries(madeInFront) }) };\nconst sendTabStripCommand = (command) => { const cmd = __sendTabStripCommand(command); globalThis.__replayCalls?.sent?.push([command, cmd]); return cmd; };\nfunction receive(tx) { return globalThis.__replayCommand ? globalThis.__replayCommand(\"stripTransaction\", [tx], () => __replayReceiveImpl(tx)) : __replayReceiveImpl(tx); }\nfunction project(s) { return globalThis.__replayCommand ? globalThis.__replayCommand(\"projectStrips\", [], () => __replayProjectImpl(s)) : __replayProjectImpl(s); }", [
     ["  sendTabStripCommand,\n", "  sendTabStripCommand as __sendTabStripCommand,\n"],
     ["function receive(tx: TabStripTransaction) {", "function __replayReceiveImpl(tx: TabStripTransaction) {"],
     ["function project(s: BrowserState) {", "function __replayProjectImpl(s: BrowserState) {"],
@@ -210,7 +211,7 @@ function outsideStore(stack) {
   const frames = stack.split("\n").slice(2);
   for (const frame of frames) {
     if (frame.includes("replay.mjs")) return false;
-    if (((frame.includes("/src/store/") || frame.includes("/src/lib/persist.ts") || frame.includes("/src/lib/chromeTabs.ts")) && !frame.includes(".test.mjs")) || frame.includes("node_modules") || frame.includes("node:") || !frame.includes("/")) continue;
+    if (((frame.includes("/test-fixtures/store/") || frame.includes("/test-fixtures/lib/persist.ts") || frame.includes("/test-fixtures/lib/chromeTabs.ts")) && !frame.includes(".test.mjs")) || frame.includes("node_modules") || frame.includes("node:") || !frame.includes("/")) continue;
     return true;
   }
   return false;
@@ -320,7 +321,7 @@ async function record(file) {
       return next(specifier, context);
     },
   });
-  await import(pathToFileURL(join(app, "src/test-loader.mjs")).href);
+  await import(pathToFileURL(join(app, "test-fixtures/test-loader.mjs")).href);
   let adapterHook = null;
   globalThis.__replayAdapter = (name, args, build) => (adapterHook ? adapterHook(name, args, build) : build(args));
   let hostLog = null;
@@ -342,7 +343,7 @@ async function record(file) {
   registerHooks({
     load(url, context, next) {
       const loaded = next(url, context);
-      if (phase === "adapters" && (url.endsWith("/src/sync/adapters.ts") || url.endsWith("/src/sync/pinned.ts") || url.endsWith("/test-fixtures/workspace/pinned.ts")) && loaded.source != null) {
+      if (phase === "adapters" && (url.endsWith("/test-fixtures/sync/adapters.ts") || url.endsWith("/test-fixtures/sync/pinned.ts") || url.endsWith("/test-fixtures/workspace/pinned.ts")) && loaded.source != null) {
         const text = typeof loaded.source === "string" ? loaded.source : new TextDecoder().decode(loaded.source);
         const exposed = url.endsWith("/test-fixtures/workspace/pinned.ts")
           ? "\nglobalThis.__replayLocalFolders = () => Object.fromEntries([...localFolders].map(([profileId, ids]) => [profileId, [...ids]]));\n"
@@ -587,8 +588,8 @@ async function record(file) {
   const rawSetState = useBrowser.setState;
   const SLICES = new Set(["profiles", "profileOrder", "orphanedProfileData", "windows", "windowOrder", "tabs", "groups", "splits", "peeks", "closedTabs", "closedWindows", "closedGroups", "deletedGroups", "cleanedTabs", "privateCleanedTabs", "privateSiteMutes", "parkedPins", "pinChoices", "pinSync", "downloads", "settings", "ui"]);
   const portedLater = (stack) => {
-    const frame = stack.split("\n").slice(2).find((f) => f.includes("/src/"));
-    return !!frame && /\/src\/(sync|components\/import|components\/onboarding)\//.test(frame) && !frame.includes(".test.mjs");
+    const frame = stack.split("\n").slice(2).find((f) => f.includes("/test-fixtures/"));
+    return !!frame && /\/test-fixtures\/(sync|components\/import|components\/onboarding)\//.test(frame) && !frame.includes(".test.mjs");
   };
   useBrowser.setState = (partial, replace) => {
     const stack = new Error().stack ?? "";
@@ -839,8 +840,8 @@ async function record(file) {
   });
   if (spec.deltas) cases = encodeDeltas(cases);
   mkdirSync(out, { recursive: true });
-  const inSrc = !relative(join(app, "src"), file).startsWith("..");
-  const name = (inSrc ? relative(join(app, "src"), file) : relative(join(app, "scripts"), file)).replace(/\.test\.mjs$/, "").replaceAll("/", "__");
+  const inSrc = !relative(join(app, "test-fixtures"), file).startsWith("..");
+  const name = (inSrc ? relative(join(app, "test-fixtures"), file) : relative(join(app, "scripts"), file)).replace(/\.test\.mjs$/, "").replaceAll("/", "__");
   const target = join(out, `${phase}__${name}.json`);
   const document = JSON.stringify({ phase, file: relative(app, file), cases }) + "\n";
   if (cases.length && spec.deltas && !plainOutput) writeFileSync(`${target}.deflate`, deflateRawSync(Buffer.from(document), { level: 9 }));
@@ -886,7 +887,7 @@ function projectCaches(s) {
 }
 
 async function phases(name) {
-  const ui = await import(pathToFileURL(join(app, "src/store/ui.ts")).href);
+  const ui = await import(pathToFileURL(join(app, "test-fixtures/workspace/ui.ts")).href);
   const privateSessionOpen = (s, session, model) =>
     Object.values(s.windows).some((w) => w.incognito && model.privateSession(w.profileId) === session);
   const specs = {
@@ -975,7 +976,6 @@ async function phases(name) {
         const lossy = (name === "updateSettings" && undefinedKeyIn(callArgs[0])) || (name === "hydrate" && undefinedKeyIn(callArgs[0]?.settings));
         return { name, args, ...(lossy ? { lossy } : {}) };
       },
-      extra: () => (globalThis.__replayTabs && !globalThis.__replayTabs.defaultOpener() ? { precheck: "an app URL opener is installed, which JS checks before dispatch" } : {}),
     },
   };
   specs.adapters = { ...specs["1b"], adapters: true, batches: false, engineCommands: false };

@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
-import { queryTabRows } from "../../../apps/browser/src/components/omnibox/workspaceSources.ts";
-import { bookmarkProfileId, engineProfile, setSharedDataIds } from "../../../apps/browser/src/store/model.ts";
+import { queryTabRows } from "../../../apps/browser/test-fixtures/components/omnibox/workspaceSources.ts";
+import { bookmarkProfileId, engineProfile, setSharedDataIds } from "../../../apps/browser/test-fixtures/workspace/model.ts";
 
 const profile = (id, dataId = undefined) => ({ id, name: id, color: "blue", icon: null, createdAt: 0, ...(dataId ? { dataId } : {}) });
 const window = (id, profileId, originalProfileId = undefined) => ({ id, profileId, incognito: profileId.startsWith("incognito:"), originalProfileId, tabIds: [], activeTabIds: {}, createdAt: 0 });

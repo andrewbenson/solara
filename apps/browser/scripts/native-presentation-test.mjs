@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
-import { launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appArg, outArg] = process.argv.slice(2);
 assert.ok(appArg && outArg, "usage: node native-presentation-test.mjs <Debug app> <output directory>");
@@ -264,7 +264,7 @@ try {
     }
   });
   await check("auto-hide keeps React Native off", async () => {
-    assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false);
+    assertNativeLaunch(await app.probe("storeUnavailable.state"));
     await sample("final coherent native layout");
   });
 } catch (error) {

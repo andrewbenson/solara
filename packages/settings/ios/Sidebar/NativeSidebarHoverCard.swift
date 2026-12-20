@@ -467,11 +467,6 @@ final class SidebarHoverCardHost {
   private func pointer(_ inside: Bool) {
     guard onCard != inside, !inside || shown != nil else { return }
     onCard = inside
-    #if DEBUG && !SOLARA_NATIVE_ONLY
-    Task { @MainActor in
-      _ = await SettingsAdapters.js("sidebar.hoverProbe", windowId, ["pointer": inside])
-    }
-    #endif
     NativeLayoutChrome.transientHold(windowId, reason: "sidebarHover", held: inside)
     if inside {
       timer?.invalidate()
@@ -513,12 +508,6 @@ final class SidebarHoverCardHost {
   }
 
   private func publishProbe(_ target: SidebarHoverTarget?, anchor: [String: Double]?) {
-    #if DEBUG && !SOLARA_NATIVE_ONLY
-    let payload = SidebarPayload(["kind": target?.kind ?? NSNull(), "id": target?.id ?? NSNull(), "anchor": anchor as Any? ?? NSNull()])
-    Task { @MainActor in
-      _ = await SettingsAdapters.js("sidebar.hoverProbe", windowId, payload.value)
-    }
-    #endif
   }
 
   private func dispatch(_ command: Command) {
@@ -716,7 +705,6 @@ enum NativeSidebarIconPicker {
   }
 
   static func devInput(_ windowId: String, _ action: String) { hosts[windowId]?.devInput(action) }
-
 
 }
 

@@ -1,8 +1,8 @@
-import { explicitWorkspaceFixture } from "../../src/test-native/workspaceFixture";
+import { explicitWorkspaceFixture } from "../../test-fixtures/test-native/workspaceFixture";
 import { readDocument } from "@solara/shell";
 import { useBrowser, type BrowserState } from "./legacyWorkspace";
 
-import { pageKey } from "../../src/lib/favicons";
+import { pageKey } from "../../test-fixtures/lib/favicons";
 
 const DOCUMENT = "launch-look.json";
 const VERSION = 2;

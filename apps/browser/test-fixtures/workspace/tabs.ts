@@ -1,7 +1,7 @@
 import { resolveInput } from "@solara/core";
 import type { StateCreator } from "zustand";
-import { fromLegacyUrl } from "../../src/legacy";
-import { startNavigation } from "../../src/lib/earlyNavigate";
+import { fromLegacyUrl } from "../legacy";
+import { startNavigation } from "../../test-fixtures/lib/earlyNavigate";
 import type { BrowserState } from "./legacyWorkspace";
 import { ancestorIds, closedGroupInfo, innermostGroupOf, leaveGroups, syncGroupOrder } from "./groups";
 import {

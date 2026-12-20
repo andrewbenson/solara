@@ -1,14 +1,14 @@
 import "../../../../native/SolaraKit/Scripts/legacy-bookmark-harness.mjs";
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
-import "../../src/sync/redesign/switchOn.mjs";
+import "../../test-fixtures/sync/redesign/switchOn.mjs";
 
 const [output, ...extra] = process.argv.slice(2);
 if (!output || extra.length) throw new Error("Pass one output JSON path");
 
 const { reset, onAndSynced, native, launch, settle, S, files, appMac, shell } =
-  await import("../../src/sync/redesign/repros/guard-review5/harness.mjs");
-const { sealedState } = await import("../../src/sync/sealedState.mjs");
+  await import("../../test-fixtures/sync/redesign/repros/guard-review5/harness.mjs");
+const { sealedState } = await import("../../test-fixtures/sync/sealedState.mjs");
 
 const now = 1_800_000_000_000;
 let at = now;

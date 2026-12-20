@@ -6,7 +6,7 @@ import { mkdtempSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, launch, reporter, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const args = process.argv.slice(2);
 const appArg = args.find((arg) => !arg.startsWith("--"));
@@ -38,7 +38,7 @@ const bar = async (operation, args = {}) => {
 const act = async (windowId, command) => (await drive("fixtureWindow", { windowId, command })).result;
 const sheet = (number, command) => drive("bookmarkSheet", { number, command });
 const promptsForWindow = async () => (await drive("bookmarkConfirmation")).prompts;
-const nativeOnly = async () => assert.equal((await app.probe("storeUnavailable.state")).reactNativeStarted, false);
+const nativeOnly = async () => assertNativeLaunch(await app.probe("storeUnavailable.state"));
 const setSettings = (values) => drive("bookmarkSettings", { values });
 
 const editorState = async () => JSON.parse((await drive("bookmarkSurfaces")).pages).pages.find((page) => page.kind === "bookmarkForm" && page.windowId === "w1") ?? null;

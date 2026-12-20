@@ -26,7 +26,7 @@ else:
     build_command = ['swift', 'build', '--package-path', str(package), '--scratch-path', str(output / 'SolaraKit')]
     subprocess.run(build_command, env=environment, check=True, timeout=540)
     build = Path(subprocess.check_output(build_command + ['--show-bin-path'], env=environment, text=True, timeout=120).strip())
-base = ['swiftc', '-swift-version', '6', '-parse-as-library', '-D', 'DEBUG', '-D', 'SOLARA_NATIVE_ONLY', '-target', platform.machine() + '-apple-macosx26.0', '-I', str(build), '-I', str(modules)]
+base = ['swiftc', '-swift-version', '6', '-parse-as-library', '-D', 'DEBUG', '-target', platform.machine() + '-apple-macosx26.0', '-I', str(build), '-I', str(modules)]
 for name in ['SolaraCore', 'SolaraShell']:
     command = base + ['-emit-module', '-emit-object', '-module-name', name, str(here / (name + '.swift')), '-emit-module-path', str(modules / (name + '.swiftmodule')), '-o', str(output / (name + '.o'))]
     subprocess.run(command, env=environment, check=True, timeout=120)

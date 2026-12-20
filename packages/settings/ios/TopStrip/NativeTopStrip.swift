@@ -1,151 +1,10 @@
 import AppKit
-#if !SOLARA_NATIVE_ONLY
-import ExpoModulesCore
-#endif
 import Foundation
 import SolaraCore
 import SolaraModel
 import SolaraShell
 import SolaraStore
 import SolaraUI
-
-#if !SOLARA_NATIVE_ONLY
-public class TopStripModule: Module {
-  public func definition() -> ModuleDefinition {
-    Name("SolaraTopStrip")
-
-    OnCreate { NativeLaunchSetup.runSoon("topStrip") }
-
-    AsyncFunction("items") { (windowId: String) -> String in
-      FrameUpdates.readOnMain { NativeTopStrip.items(windowId: windowId) ?? "null" }
-    }.runOnQueue(.main)
-
-    AsyncFunction("hoverShifts") { (windowId: String) -> String in
-      FrameUpdates.readOnMain { NativeTopStrip.hoverShifts(windowId: windowId) ?? "null" }
-    }.runOnQueue(.main)
-
-    AsyncFunction("groupSize") { (windowId: String, groupId: String) -> Double? in
-      FrameUpdates.readOnMain { NativeTopStrip.hosts[windowId]?.view.current?.groupSize(groupId) }
-    }.runOnQueue(.main)
-
-    AsyncFunction("peekMonitors") { () -> Int in
-      FrameUpdates.readOnMain { StripPeekView.monitors }
-    }.runOnQueue(.main)
-
-    AsyncFunction("traceGroup") { (windowId: String, groupId: String) in
-      FrameUpdates.readOnMain { NativeTopStrip.hosts[windowId]?.view.current?.traceGroup(groupId) }
-    }.runOnQueue(.main)
-
-    AsyncFunction("groupTrace") { (windowId: String) -> [[Double]] in
-      FrameUpdates.readOnMain { NativeTopStrip.hosts[windowId]?.view.current?.groupTrace ?? [] }
-    }.runOnQueue(.main)
-
-    AsyncFunction("traceSlot") { (windowId: String, tabIds: String) in
-      FrameUpdates.readOnMain { NativeTopStrip.hosts[windowId]?.view.current?.traceSlot(tabIds) }
-    }.runOnQueue(.main)
-
-    AsyncFunction("slotTrace") { (windowId: String) -> [[Double]] in
-      FrameUpdates.readOnMain { NativeTopStrip.hosts[windowId]?.view.current?.slotTrace ?? [] }
-    }.runOnQueue(.main)
-
-    #if DEBUG
-    AsyncFunction("externalDropActive") { (windowId: String) -> Bool in
-      FrameUpdates.readOnMain { NativeLayoutChrome.dockedDropActive(windowId) || NativeTopStrip.hosts[windowId]?.externalDropActive == true }
-    }.runOnQueue(.main)
-    #endif
-
-    AsyncFunction("incoming") { (windowId: String, x: Double?, y: Double?) -> String in
-      FrameUpdates.readOnMain {
-        guard let page = NativeTopStrip.incomingPage(windowId) else { return "null" }
-        let point = x.flatMap { x in y.map { CGPoint(x: x, y: $0) } }
-        guard case .some(let beforeId) = page.incoming(at: point) else { return "null" }
-        return NativeTopStrip.json(["beforeId": beforeId.map { $0 as Any } ?? NSNull()]) ?? "null"
-      }
-    }.runOnQueue(.main)
-
-    AsyncFunction("peekShow") { (windowId: String) in
-      FrameUpdates.readOnMain { TopStripPeekHost.hosts[windowId]?.view.peek.show() }
-    }.runOnQueue(.main)
-
-    AsyncFunction("peekHide") { (windowId: String) in
-      FrameUpdates.readOnMain { TopStripPeekHost.hosts[windowId]?.view.peek.hide() }
-    }.runOnQueue(.main)
-
-    AsyncFunction("pinPeek") { (windowId: String, value: Double) in
-      FrameUpdates.readOnMain { TopStripPeekHost.hosts[windowId]?.view.pin(value) }
-    }.runOnQueue(.main)
-
-    AsyncFunction("tracePeek") { (windowId: String) in
-      FrameUpdates.readOnMain { TopStripPeekHost.hosts[windowId]?.view.traceSlide() }
-    }.runOnQueue(.main)
-
-    #if DEBUG
-    AsyncFunction("traceDock") { (windowId: String) in
-      FrameUpdates.readOnMain {
-        guard let dock = NativeSidebarDock.dock(windowId) else { return }
-        dock.devDockPeekEnabled = { TopStripPeekHost.hosts[windowId]?.view.peek.enabled ?? false }
-        dock.devTraceDock()
-      }
-    }.runOnQueue(.main)
-
-    AsyncFunction("dockTrace") { (windowId: String) -> [[Double]] in
-      FrameUpdates.readOnMain { NativeSidebarDock.dock(windowId)?.devDockTrace ?? [] }
-    }.runOnQueue(.main)
-
-    #endif
-
-    AsyncFunction("peekTrace") { (windowId: String) -> [[Double]] in
-      FrameUpdates.readOnMain { TopStripPeekHost.hosts[windowId]?.view.slideTrace ?? [] }
-    }.runOnQueue(.main)
-
-    AsyncFunction("traceGlow") { (windowId: String) in
-      FrameUpdates.readOnMain { TopStripGlowHost.hosts[windowId]?.view.startTrace() }
-    }.runOnQueue(.main)
-
-    AsyncFunction("glowTrace") { (windowId: String) -> [[Double]] in
-      FrameUpdates.readOnMain { TopStripGlowHost.hosts[windowId]?.view.trace ?? [] }
-    }.runOnQueue(.main)
-
-    AsyncFunction("peekState") { (windowId: String) -> String in
-      FrameUpdates.readOnMain { TopStripPeekHost.hosts[windowId].flatMap { NativeTopStrip.json($0.describe()) } ?? "null" }
-    }.runOnQueue(.main)
-
-    AsyncFunction("endIncoming") { (windowId: String) in
-      FrameUpdates.readOnMain {
-        NativeTopStrip.hosts[windowId]?.view.current?.endIncoming()
-        TopStripPeekHost.hosts[windowId]?.strip.view.current?.endIncoming()
-      }
-    }.runOnQueue(.main)
-
-    AsyncFunction("keys") { (windowId: String, profileId: String) -> [String] in
-      FrameUpdates.readOnMain { NativeStoreHandle.store.map { StripQuery($0.state).keys(windowId: windowId, profileId: profileId) } ?? [] }
-    }.runOnQueue(.main)
-
-    #if DEBUG && SOLARA_PROBES
-    AsyncFunction("devScreenVisibleFrame") { (windowId: String) -> [Double]? in
-      FrameUpdates.readOnMain {
-        let environment = ProcessInfo.processInfo.environment
-        guard environment["SOLARA_BACKGROUND"] == "1", environment["SOLARA_DATA_DIR"]?.isEmpty == false,
-          let screen = WindowHost.window(id: windowId)?.screen else { return nil }
-        let frame = screen.visibleFrame
-        return [frame.minX, frame.minY, frame.width, frame.height].map(Double.init)
-      }
-    }.runOnQueue(.main)
-
-    AsyncFunction("devResizeWindow") { (windowId: String, width: Double, height: Double) -> Bool in
-      FrameUpdates.readOnMain {
-        let environment = ProcessInfo.processInfo.environment
-        guard environment["SOLARA_BACKGROUND"] == "1", environment["SOLARA_DATA_DIR"]?.isEmpty == false,
-          width.isFinite, height.isFinite, width > 0, height > 0,
-          let window = WindowHost.window(id: windowId) else { return false }
-        window.setContentSize(NSSize(width: width, height: height))
-        return true
-      }
-    }.runOnQueue(.main)
-    #endif
-  }
-}
-#endif
 
 @MainActor
 enum NativeTopStrip {
@@ -219,11 +78,7 @@ enum NativeTopStrip {
   static func controlAction(_ action: StripControlAction, windowId: String) {
     switch action {
     case .profileMenu:
-      #if !SOLARA_NATIVE_ONLY
-      NativeSidebarShell.send(windowId, "profileMenu")
-      #else
       NativeSidebarMenus.profiles(windowId: windowId)
-      #endif
     case .toggleDownloads:
       guard let store = WorkspaceWrites.store, store.state.windows[windowId] != nil else { return }
       _ = try? store.dispatch(Command("setDownloadsOpen", [.string(windowId), .bool(store.state.windowUi[windowId]?.downloadsOpen != true)]), origin: .native)
@@ -504,7 +359,6 @@ final class TopStripHost {
       return false
     }
   }
-
 
 }
 

@@ -307,11 +307,7 @@ enum NativeCast {
 
   private static func container(_ page: CastLifecycle.Page) -> NSView? {
     guard let window = ShellDrag.window(page.windowID) else { return nil }
-    if currentStore?.state.peeks[page.windowID]?.tabId == page.tabID,
-      let peek = TabSlots.shared.container(for: .peek(page.windowID)),
-      peek.window === window, !peek.isHiddenOrHasHiddenAncestor { return peek }
-    if let pane = PaneOverlays.shared.container(windowId: page.windowID, tabId: page.tabID, layer: .native),
-      pane.window === window, !pane.isHiddenOrHasHiddenAncestor { return pane }
+    if let pane = NativePaneOverlays.nativePromptSlot(page.windowID, page.tabID) { return pane }
     return anchors.values.lazy.filter { $0.windowID == page.windowID && $0.tabID == page.tabID }
       .compactMap(\.view).first { $0.window === window && !$0.isHiddenOrHasHiddenAncestor }
   }

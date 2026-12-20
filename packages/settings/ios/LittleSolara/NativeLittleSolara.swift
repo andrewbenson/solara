@@ -120,7 +120,7 @@ enum NativeLittleSolara {
         value.count == 2 ? NSPoint(x: value[0], y: value[1]) : nil
       }
       WindowHost.openBrowserWindow(id, frame: window.frame, incognito: false, profile: state.engineProfile(window.profileId),
-        title: title, focus: state.ui.focusedWindowId == id, chromeWindow: nil, small: true,
+        title: title, focus: state.ui.focusedWindowId == id, chromeWindow: window.chromeWindow, small: true,
         size: state.settings["littleSolaraSize"]?.array?.compactMap(\.number), claim: claim, pointer: pointer)
     }
   }

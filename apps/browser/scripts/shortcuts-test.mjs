@@ -125,10 +125,11 @@ const panelBar = (windowId = "w1") => drive("bar", { operation: "state", windowI
 const shortcutsList = () => app.probe("settings.shortcuts");
 const off = { on: [], off: [new URL(pages).hostname], reload: "reload" };
 await drive("barSettings", { values: { developerMode: { default: off, "p-work": off }, warnBeforeQuitting: false } });
-async function cdp(urlPart, expression) {
+async function cdp(urlPart, expression, args) {
   if (!(await app.pageTarget(urlPart))) return undefined;
   const page = await app.page(urlPart);
   try {
+    if (args) return await page.call(expression, args, { timeout: 3000 });
     return await page.eval(expression, { timeout: 3000 });
   } catch {
     return undefined;
@@ -635,7 +636,12 @@ const resetToPageField = async (value, selection) => {
   await activate("t3");
   await sleep(500);
   await drive("testClick", { page: true, x: 60, y: 135, wait: 150 });
-  await pageField(`(f.value = ${JSON.stringify(value)}, f.focus(), f.setSelectionRange(${selection[0]}, ${selection[1]}), true)`);
+  await cdp("?t3", (text, start, end) => {
+    const field = document.getElementById("f");
+    field.value = text;
+    field.focus();
+    field.setSelectionRange(start, end);
+  }, [value, selection[0], selection[1]]);
   await sleep(100);
 };
 const countPastes = () => Promise.all(ids.map((id) => cdp(`?${id}`, "(window.pastes ??= (addEventListener('paste', () => window.pastes.n++, true), { n: 0 })).n = 0, true")));

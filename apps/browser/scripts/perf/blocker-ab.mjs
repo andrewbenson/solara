@@ -44,13 +44,13 @@ const app = realpathSync(resolve(opt.app));
 const offHome = join(out, "off-home");
 if (app.startsWith("/Applications/")) throw new Error("never an installed app: pass a copy");
 
-async function evaluate(port, expression) {
+async function evaluate(port, fn, args) {
   const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
   const page = list.find((t) => t.type === "page" && t.url.startsWith(`chrome-extension://${EXTENSION}/`));
   if (!page) return undefined;
   const session = await devtools(page);
   try {
-    return await session.eval(expression, { timeout: 15000 });
+    return await session.call(fn, args, { timeout: 15000 });
   } finally {
     session.close();
   }
@@ -67,16 +67,16 @@ async function prepare() {
     root.close();
     let state;
     for (const end = Date.now() + 60_000; Date.now() < end; await sleep(500)) {
-      state = await evaluate(instance.port, `(async () => {
+      state = await evaluate(instance.port, async (off) => {
         const send = (m) => vAPI.messaging.send("dashboard", m);
         const before = await send({ what: "getWhitelist" });
-        if (!before.whitelist.includes(${JSON.stringify(OFF)}))
-          await send({ what: "setWhitelist", whitelist: before.whitelist.concat([${JSON.stringify(OFF)}]).join("\\n") });
+        if (!before.whitelist.includes(off))
+          await send({ what: "setWhitelist", whitelist: before.whitelist.concat([off]).join("\n") });
         await send({ what: "userSettings", name: "autoUpdate", value: false });
         const after = await send({ what: "getWhitelist" });
         const lists = await send({ what: "getLists" });
-        return { off: after.whitelist.includes(${JSON.stringify(OFF)}), autoUpdate: lists.autoUpdate };
-      })()`).catch(() => undefined);
+        return { off: after.whitelist.includes(off), autoUpdate: lists.autoUpdate };
+      }, [OFF]).catch(() => undefined);
       if (state?.off && state.autoUpdate === false) break;
     }
     if (!state?.off || state.autoUpdate !== false) throw new Error(`the blocker didn't switch off: ${JSON.stringify(state)}`);

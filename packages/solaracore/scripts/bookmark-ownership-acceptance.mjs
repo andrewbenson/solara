@@ -1,4 +1,4 @@
-import { assertNativeLaunch } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, devtools } from "../../../scripts/lib/instance.mjs";
 import { bookmarkProbe } from "../../../scripts/lib/bookmark-probe.mjs";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -6,7 +6,7 @@ import { join, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 
 export function bookmarkOwnershipAcceptance(host) {
-  const { current, drive, read, command, until, scratch, data, stopApp, appUp, crashApp, extensionWorker, cdp } = host;
+  const { current, drive, read, command, until, scratch, data, stopApp, appUp, crashApp, extensionWorker } = host;
   const fault = async value => JSON.parse((await drive("bookmarkFault", { input: JSON.stringify(value) })).json);
   const writerState = () => drive("bookmarkOwner");
   const snapshot = async (profile = "default") => {
@@ -57,11 +57,6 @@ export function bookmarkOwnershipAcceptance(host) {
     }
     return extensionWorker(installed.id, "bookmarks.getTree");
   };
-  const extension = async (expression) => {
-    const result = await cdp(await worker(), "Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-    assert.equal(result.exceptionDetails, undefined, JSON.stringify(result));
-    return result.result?.value;
-  };
   const withReady = async (run) => {
     await assertIsolated();
     await ready();
@@ -86,10 +81,16 @@ export function bookmarkOwnershipAcceptance(host) {
       assert.ok(after.facts[`bm:${id}`], "the actual production owner records the accepted edit fact");
       await chromeHas(id);
       const renamed = "Extension edit without JS submit";
-      await extension(`chrome.bookmarks.search({url:${JSON.stringify(after.document.nodes[id].url)}}).then(async (nodes) => {
-        if (nodes.length !== 1) throw new Error("fixture bookmark missing or duplicated");
-        await chrome.bookmarks.update(nodes[0].id, {title:${JSON.stringify(renamed)}}); return true;
-      })`);
+      const extension = await devtools(await worker());
+      try {
+        await extension.call(async (url, title) => {
+          const nodes = await chrome.bookmarks.search({ url });
+          if (nodes.length !== 1) throw new Error("fixture bookmark missing or duplicated");
+          await chrome.bookmarks.update(nodes[0].id, { title });
+        }, [after.document.nodes[id].url, renamed]);
+      } finally {
+        extension.close();
+      }
       await until("extension edit projected without a UI mutation", async () => {
         const current = await snapshot();
         return current.document.nodes[id]?.title === renamed ? current : null;

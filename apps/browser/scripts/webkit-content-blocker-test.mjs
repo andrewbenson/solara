@@ -1,3 +1,4 @@
+import { evalWithArgs } from "../../../scripts/lib/evalArgs.mjs";
 import { escapeHtml } from "../../../scripts/lib/fixture-html.mjs";
 import { settingsProbe } from "../../../scripts/lib/settings-probe.mjs";
 import { pageProbe } from "../../../scripts/lib/page-probe.mjs";
@@ -129,8 +130,15 @@ const loaded = (tag, url = makeURL(tag)) => poll(`page ${tag}`, async () => {
   return state?.url === url && state.app === 'yes' ? state : null;
 }, 30000);
 const page = async (method, ...args) => (await drive('fixturePage', { tabId: 'fixture', method, arguments: args })).value;
+const callPage = (fn, ...args) => page('evaluate', evalWithArgs(fn, ...args));
+const openPopup = (url) => callPage((target) => !!window.open(target), url);
 const lazyAd = async (tag) => {
-  await page('evaluate', `(() => { const s = document.createElement('script'); s.src = ${JSON.stringify(`/xpopup/xpopup.js?tag=${tag}`)}; document.head.appendChild(s); return true; })()`);
+  await callPage((src) => {
+    const script = document.createElement('script');
+    script.src = src;
+    document.head.appendChild(script);
+    return true;
+  }, `/xpopup/xpopup.js?tag=${tag}`);
   await settle();
   return requested(tag);
 };
@@ -271,7 +279,7 @@ try {
   await trust('localhost', true);
   await navigate('popup-opener');
   const tabsBefore = Object.keys(await tabs());
-  await page('evaluate', `window.open(${JSON.stringify(otherURL('popup-trusted'))}) ? true : false`);
+  await openPopup(otherURL('popup-trusted'));
   await poll('trusted popup page', async () => requests.some((r) => r.url === '/page?tag=popup-trusted') || null, 30000);
   await settle();
   expectRequest('popup-trusted-from-untrusted-opener', 'popup-trusted', true);
@@ -281,7 +289,7 @@ try {
   await page('loadUrl', otherURL('trusted-opener'));
   await loaded('trusted-opener', otherURL('trusted-opener'));
   expectRequest('trusted-opener', 'trusted-opener', true);
-  await page('evaluate', `window.open(${JSON.stringify(makeURL('popup-untrusted'))}) ? true : false`);
+  await openPopup(makeURL('popup-untrusted'));
   await poll('untrusted popup page', async () => requests.some((r) => r.url === '/page?tag=popup-untrusted') || null, 30000);
   await settle();
   expectRequest('popup-untrusted-from-trusted-opener', 'popup-untrusted', false);
@@ -325,7 +333,14 @@ try {
   assert.equal((await pageState()).url, makeURL('history-untrusted'), 'the download replaced the page');
   assert.equal(await lazyAd('download-lazy'), false, 'a download from a trusted host unblocked the untrusted page');
   record('download-navigation', {});
-  await page('evaluate', `(() => { const a = document.createElement('a'); a.href = ${JSON.stringify(`${otherOrigin}/download?tag=dl-attr`)}; a.download = 'fixture.bin'; document.body.appendChild(a); a.click(); return true; })()`);
+  await callPage((href) => {
+    const link = document.createElement('a');
+    link.href = href;
+    link.download = 'fixture.bin';
+    document.body.appendChild(link);
+    link.click();
+    return true;
+  }, `${otherOrigin}/download?tag=dl-attr`);
   await poll('download-attribute request', async () => requests.some((r) => r.url === '/download?tag=dl-attr') || null, 30000);
   await settle();
   assert.equal((await pageState()).url, makeURL('history-untrusted'), 'the download link replaced the page');

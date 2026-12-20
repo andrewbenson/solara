@@ -1,4 +1,4 @@
-import { syncSuite } from "../../../packages/sync/scripts/sync-suite.mjs";
+import { fixtureFingerprint, syncSuite } from "../../../packages/sync/scripts/sync-suite.mjs";
 import { syncProbe } from "../../../packages/sync/scripts/sync-probe.mjs";
 import { createCipheriv, createDecipheriv, createHash, pbkdf2Sync, randomBytes, randomUUID } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
@@ -281,7 +281,8 @@ const PLANT = [
     history: ["work.html"], extensionOff: false },
 ];
 
-const digest = (value) => createHash("sha256").update(value).digest("hex");
+const expectedCredential = ({ username, password: fixtureValue }) => ({ username, digest: fixtureFingerprint(fixtureValue) });
+const expectedPasswords = (items) => items.map(expectedCredential).map(({ username, digest }) => `${username}=${digest}`).sort();
 const rekeyEnv = (data) => ({ SOLARA_REACT_NATIVE: "0", SOLARA_REKEY_FIXTURE: "1", SOLARA_SYNC_DEFAULT_FOLDER: join(data, "fixture-sync") });
 async function fixtureProbe(app, method, args = {}) {
   const result = await app.probe("sync.suite", { action: "rekey", method, ...args }, { timeout: 60000 });
@@ -396,8 +397,8 @@ function compare(read, manifest, scanned) {
     const expected = want.cookies.filter((c) => manifest.sessionCookiesKept || !c.session);
     if (!same(cookies, expected)) wrong.push(`${name} cookies: ${JSON.stringify(cookies)}`);
     const passwords = (got.passwords ?? []).map((p) => ({ username: p.username, digest: p.digest }));
-    if (!same(passwords, want.passwords.map((p) => ({ username: p.username, digest: digest(p.password) })))) wrong.push(`${name} passwords: ${JSON.stringify(passwords)}`);
-    if (!same((got.cards ?? []).map(({ name, digest }) => ({ name, digest })), want.cards.map((card) => ({ name: card.name, digest: digest(card.number) })))) wrong.push(`${name} cards: ${JSON.stringify(got.cards)}`);
+    if (!same(passwords, want.passwords.map(expectedCredential))) wrong.push(`${name} passwords: ${JSON.stringify(passwords)}`);
+    if (!same((got.cards ?? []).map(({ name, digest }) => ({ name, digest })), want.cards.map((card) => ({ name: card.name, digest: fixtureFingerprint(card.number) })))) wrong.push(`${name} cards: ${JSON.stringify(got.cards)}`);
     const keywords = (JSON.stringify(got.engines ?? {}).match(/"keyword":"[^"]*"/g) ?? []).map((k) => k.slice(11, -1));
     for (const k of want.keywords) if (!keywords.includes(k)) wrong.push(`${name} search engine ${k} missing`);
     for (const id of want.extensionsOff ?? []) {
@@ -900,7 +901,7 @@ const CASES = {
     const got = await syncRead(ctx, run);
     await run.started.instance.quit();
     const s = snapshot(run);
-    const want = Object.fromEntries(Object.entries(ctx.manifest.want).map(([n, w]) => [n, w.passwords.map((p) => `${p.username}=${digest(p.password)}`).sort()]));
+    const want = Object.fromEntries(Object.entries(ctx.manifest.want).map(([n, w]) => [n, expectedPasswords(w.passwords)]));
     return [{ ok: s.journal?.phase === "done" && JSON.stringify(got) === JSON.stringify(want), name: "after the re-key sync decrypts every password with the key file's bytes (the same secret Chrome's FileKeychain uses)", detail: `journal ${s.journal?.phase}; got ${JSON.stringify(got)}` }];
   },
   async "sync-pause"(ctx) {
@@ -1001,7 +1002,7 @@ const CASES = {
       await waitWindow(bi);
       const joined = await syncProbe(bi).recover(phrase);
       if (!joined.ok) throw new Error("Native recovery failed");
-      const want = ctx.manifest.want.Personal.passwords.map((p) => `${p.username}=${digest(p.password)}`).sort();
+      const want = expectedPasswords(ctx.manifest.want.Personal.passwords);
       for (let i = 0; i < 20; i++) {
         await syncProbe(bi).sync();
         seen = (await fixtureProbe(bi, "read", { profile: "default" })).passwords.map((p) => `${p.username}=${p.digest}`).sort();
@@ -1011,7 +1012,7 @@ const CASES = {
     } finally {
       await b.started.instance.quit();
     }
-    lines.push({ ok: JSON.stringify(seen) === JSON.stringify(ctx.manifest.want.Personal.passwords.map((p) => `${p.username}=${digest(p.password)}`).sort()), name: "a second Mac joining the folder gets exactly the fixture's Personal passwords: nothing claimed away, nothing deleted", detail: JSON.stringify(seen) });
+    lines.push({ ok: JSON.stringify(seen) === JSON.stringify(expectedPasswords(ctx.manifest.want.Personal.passwords)), name: "a second Mac joining the folder gets exactly the fixture's Personal passwords: nothing claimed away, nothing deleted", detail: JSON.stringify(seen) });
     return lines;
   },
   async "a-then-d"(ctx) {

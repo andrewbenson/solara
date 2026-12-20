@@ -76,7 +76,7 @@ async function fakeFullscreen(number, ms) {
 }
 
 async function replaceDocument(tab, page, original) {
-  await page.eval(`location.assign(${JSON.stringify(`${base}/replacement-${tab}`)}); true`);
+  await page.call((url) => location.assign(url), [`${base}/replacement-${tab}`]);
   return until(`replacement document for ${tab}`, async () => {
     const value = await receipt(tab);
     return value && value !== original ? value : null;

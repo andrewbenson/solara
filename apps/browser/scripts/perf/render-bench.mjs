@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { evaluate, launch, quit, startServer } from "./js-bench.mjs";
+import { evalWithArgs } from "../../../../scripts/lib/evalArgs.mjs";
 import { buildSeed } from "./seed.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -101,7 +102,7 @@ async function session(clone, dataDir, port, lib, body) {
     for (let i = 0; i < 40 && !ready; i++) ready = await evaluate(dataDir, pid, "return 1;", 2000).then(() => true, (e) => (String(e).includes("exited") ? Promise.reject(e) : false));
     if (!ready) throw new Error("dev harness never answered");
     await evaluate(dataDir, pid, lib, 60_000);
-    const call = (name, options = {}, timeoutMs = 180_000) => evaluate(dataDir, pid, `return acBench.run(${JSON.stringify(name)}, ${JSON.stringify(options)});`, timeoutMs);
+    const call = (name, options = {}, timeoutMs = 180_000) => evaluate(dataDir, pid, evalWithArgs((scenario, config) => acBench.run(scenario, config), name, options), timeoutMs);
     return await body(call);
   } finally {
     await quit(pid);

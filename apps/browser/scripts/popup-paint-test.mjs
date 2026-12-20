@@ -47,10 +47,10 @@ async function popupDraws(name, env, open = "/popup", lands = "/popup") {
   const app = await launch(appArg, { data, session: fixture, env, onboarded: true, probe: true, ready: false });
   rep.log(`${name}: pid ${app.pid}, DevTools port ${app.port}, data ${data}`);
   const popups = async () => (await app.probe("page.inspect", { action: "popups" })).windows;
-  const pageEval = async (urlPart, expression, options = {}) => {
+  const pageCall = async (urlPart, fn, args = [], options = {}) => {
     const page = await app.page(urlPart);
     try {
-      return await page.eval(expression, { timeout: 5000, ...options });
+      return await page.call(fn, args, { timeout: 5000, ...options });
     } finally {
       page.close();
     }
@@ -66,22 +66,24 @@ async function popupDraws(name, env, open = "/popup", lands = "/popup") {
     throw new Error(`${what}: ${JSON.stringify(last)}`);
   };
   try {
-    await until("the opener page loads", async () => ({ ok: (await pageEval("/opener", "document.readyState")) === "complete" }));
+    await until("the opener page loads", async () => ({ ok: (await pageCall("/opener", () => document.readyState)) === "complete" }));
     const before = new Set(await popups());
-    await pageEval("/opener", `(window.__popup = window.open(${JSON.stringify(`${origin}${open}`)}, "signin", "popup,width=500,height=600")), true`, { userGesture: true });
+    await pageCall("/opener", (url) => {
+      window.__popup = window.open(url, "signin", "popup,width=500,height=600");
+    }, [`${origin}${open}`], { userGesture: true });
     const popup = await until("a popup window opens", async () => {
       const window = (await popups()).find((number) => !before.has(number));
       return { ok: window !== undefined, window };
     });
-    await until("the popup page loads", async () => ({ ok: (await pageEval(lands, "document.readyState")) === "complete" }), 15000);
+    await until("the popup page loads", async () => ({ ok: (await pageCall(lands, () => document.readyState)) === "complete" }), 15000);
     await sleep(1000);
-    const page = await pageEval(lands, `new Promise((done) => {
+    const page = await pageCall(lands, () => new Promise((done) => {
       let frames = 0;
       const start = performance.now();
       const tick = () => { frames++; if (performance.now() - start < 550) requestAnimationFrame(tick); };
       requestAnimationFrame(tick);
       setTimeout(() => done({ visibility: document.visibilityState, frames }), 600);
-    })`);
+    }));
     const { page: native, pixels } = await app.probe("page.inspect", { action: "popup", number: popup.window });
     return { ...page, native, pixels };
   } finally {

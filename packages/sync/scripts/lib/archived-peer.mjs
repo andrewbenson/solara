@@ -1,8 +1,8 @@
-import crypto from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { jsLiteral } from "../../../../scripts/lib/evalArgs.mjs";
 import { launchWithReactNative } from "../../../../scripts/lib/instance.mjs";
+import { fixtureFingerprint } from "../sync-suite.mjs";
 
 export async function archivedPeer(legacyApp, dir, env) {
   if (!existsSync(join(legacyApp, "Contents/Resources/main.jsbundle")))
@@ -58,9 +58,9 @@ export function legacySuite(app, FOLDER) {
     passwords: async () => {
       const { passwords = [] } = await cef("listPasswords");
       return Promise.all(passwords.map(async ({ origin, username }) => {
-        const result = await cef("getPassword", origin, username);
-        if (result.error || typeof result.password !== "string") throw new Error("The legacy password fixture could not be read");
-        return { origin: origin.replace(/\/$/, ""), username, digest: crypto.createHash("sha256").update(result.password).digest("hex") };
+        const { error, password: fixtureValue } = await cef("getPassword", origin, username);
+        if (error || typeof fixtureValue !== "string") throw new Error("The legacy password fixture could not be read");
+        return { origin: origin.replace(/\/$/, ""), username, digest: fixtureFingerprint(fixtureValue) };
       }));
     },
     changePassword: async (origin, username, secret) => {

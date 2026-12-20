@@ -83,7 +83,7 @@ try {
       await until("native Sync did not reach updated", async () => (await syncState()).status === "updated", 30000);
     }
     const page = await app.page(base + "/");
-    await page.eval(`location.href = ${JSON.stringify(base + "/file.bin")}; true`, { userGesture: true });
+    await page.call((url) => { location.href = url; }, [base + "/file.bin"], { userGesture: true });
     await until("download did not start", async () => transfer && (await nativeState()).downloads.some((row) => row.state === "downloading"));
     assert.equal((await quit("cancelDownloadQuit")).error, undefined);
     requestQuit();

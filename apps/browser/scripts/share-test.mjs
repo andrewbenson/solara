@@ -78,7 +78,7 @@ const activation = () => (existsSync(join(data, "activation.log")) ? readFileSyn
 const shareLine = async (before) => until("a share sheet line", async () => activation().slice(before).find((line) => line.includes("share sheet (not shown):")) ?? null);
 
 let page;
-const box = async (id) => JSON.parse(await page.eval(`JSON.stringify(document.getElementById(${JSON.stringify(id)}).getBoundingClientRect())`));
+const box = (id) => page.call((target) => document.getElementById(target).getBoundingClientRect().toJSON(), [id]);
 const rightClick = async (id) => {
   const b = await box(id);
   const at = { x: Math.round(b.x + Math.min(10, b.width / 2)), y: Math.round(b.y + b.height / 2), button: "right", clickCount: 1 };

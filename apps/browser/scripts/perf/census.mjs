@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { evaluate, launch, quit, startServer } from "./js-bench.mjs";
 import { resignForBench } from "./bench-signing.mjs";
+import { evalWithArgs } from "../../../../scripts/lib/evalArgs.mjs";
 import { buildSeed } from "./seed.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -88,11 +89,13 @@ async function run() {
         if (!ready) throw new Error("dev harness never answered");
         await evaluate(dir, pid, lib, 60_000);
         if (flags.trace) await evaluate(dir, pid, `acPerf.traceTimers = true; acPerf.traceDepth = ${Number(flags.trace) > 1 ? Number(flags.trace) : 4}; return 1;`);
-        if (flags["address-bar"]) await evaluate(dir, pid, `ac.store.getState().updateSettings({ addressBar: ${JSON.stringify(flags["address-bar"])} }); return 1;`);
+        if (flags["address-bar"]) await evaluate(dir, pid, evalWithArgs((addressBar) => {
+          ac.store.getState().updateSettings({ addressBar });
+          return 1;
+        }, flags["address-bar"]));
         for (const name of scenarios) {
           process.stderr.write(`[${label} ${r}] ${name}\n`);
-          const options = JSON.stringify({ origin });
-          result[name] = await evaluate(dir, pid, `return acBench.run(${JSON.stringify(name)}, ${options});`, 240_000);
+          result[name] = await evaluate(dir, pid, evalWithArgs((scenario, config) => acBench.run(scenario, config), name, { origin }), 240_000);
           if (name === "cenStartup") result.subscriptions = await evaluate(dir, pid, "return acPerf.subscriptions?.() ?? {};");
         }
         result.subscriptionsAfter = await evaluate(dir, pid, "return acPerf.subscriptions?.() ?? {};");

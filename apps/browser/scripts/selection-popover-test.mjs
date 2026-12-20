@@ -67,17 +67,17 @@ const waitForSelection = (accept = () => true) => app.waitForSnapshot({ windowId
 });
 const near = (a, b) => a && b && a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= 0.5);
 const centre = (f) => [Math.round(f[0] + f[2] / 2), Math.round(f[1] + f[3] / 2)];
-const select = (id) => page.eval(`(() => {
+const select = (id) => page.call((target) => {
   const opts = { bubbles: true, button: 0 };
   document.dispatchEvent(new MouseEvent("mousedown", opts));
   const range = document.createRange();
-  range.selectNodeContents(document.getElementById(${JSON.stringify(id)}));
+  range.selectNodeContents(document.getElementById(target));
   getSelection().removeAllRanges();
   getSelection().addRange(range);
   document.dispatchEvent(new MouseEvent("mouseup", opts));
   const r = range.getBoundingClientRect();
   return [r.left, r.top, r.width, r.height];
-})()`);
+}, [id]);
 const got = {};
 
 try {
@@ -113,7 +113,7 @@ try {
     for (const [id, above] of [["mid", true], ["top", false]]) {
       await rep.check(`${tag}-${id}`, async () => {
         if (!(await focusPage()).focused) throw new Error("the selection fixture page did not accept focus");
-        await page.eval(`document.getElementById(${JSON.stringify(id)}).focus(); true`);
+        await page.call((target) => document.getElementById(target).focus(), [id]);
         const responderBefore = await readFocus();
         if (!responderBefore?.includes("RenderWidgetHostViewCocoa")) throw new Error(`page is not first responder: ${responderBefore}`);
         const word = await select(id);

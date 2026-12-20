@@ -47,10 +47,10 @@ const state = async () => {
   return { small: small.size, smallUrls: tabs.filter((tab) => small.has(tab.windowId)).map(({ url }) => url),
     mainTabs: tabs.filter((tab) => tab.windowId === "w1").map(({ url }) => url) };
 };
-const pageEval = async (urlPart, expression, options = {}) => {
+const pageCall = async (urlPart, fn, args = [], options = {}) => {
   const page = await app.page(urlPart);
   try {
-    return await page.eval(expression, { timeout: 4000, ...options });
+    return await page.call(fn, args, { timeout: 4000, ...options });
   } finally {
     page.close();
   }
@@ -76,19 +76,23 @@ async function clickFromLittleSolara(keeps, landed, link = "out") {
   await driver.setting("littleSolaraKeepsNewTabLinks", keeps);
   await driver.openLittle(`${origin}/opener`);
   await until("the opener page loads in Little Solara", async () => ({
-    ok: await pageEval("/opener", `location.href === ${JSON.stringify(`${origin}/opener`)} && document.readyState === "complete" && !!document.getElementById(${JSON.stringify(link)})`),
+    ok: await pageCall("/opener", (url, id) => location.href === url && document.readyState === "complete" && !!document.getElementById(id), [`${origin}/opener`, link]),
   }));
   const before = await state();
-  await pageEval("/opener", `document.getElementById(${JSON.stringify(link)}).click(), true`, { userGesture: true });
-  const child = await until("the linked page loads", async () => ({ ok: (await pageEval("/child", "document.readyState")) === "complete" }));
+  await pageCall("/opener", (id) => document.getElementById(id).click(), [link], { userGesture: true });
+  const child = await until("the linked page loads", async () => ({ ok: (await pageCall("/child", () => document.readyState)) === "complete" }));
   const after = await until("the linked page settles where it belongs", async () => {
     const now = await state();
     return { ok: landed(now, before), ...now };
   }).catch(() => state());
   const nonce = `after-adoption-${Date.now()}`;
-  const sent = await pageEval("/child", `window.opener ? (window.opener.postMessage(${JSON.stringify(nonce)}, "*"), true) : false`);
+  const sent = await pageCall("/child", (message) => {
+    if (!window.opener) return false;
+    window.opener.postMessage(message, "*");
+    return true;
+  }, [nonce]);
   const messages = await until("the opener hears from the settled page", async () => {
-    const got = await pageEval("/opener", "window.__messages.join(',')");
+    const got = await pageCall("/opener", () => window.__messages.join(","));
     return { ok: got.includes(nonce), got };
   }).catch((e) => ({ ok: false, sent, error: e.message }));
   return { before, after, child, messages };

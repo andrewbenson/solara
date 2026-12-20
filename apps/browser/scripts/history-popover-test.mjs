@@ -55,8 +55,9 @@ try {
     try {
       const deadline = Date.now() + 8000;
       while (Date.now() < deadline) {
-        const loaded = await target.eval(
-          `document.readyState === "complete" && document.title === ${JSON.stringify(name.toUpperCase())}`,
+        const loaded = await target.call(
+          (title) => document.readyState === "complete" && document.title === title,
+          [name.toUpperCase()],
           { timeout: 1000 },
         );
         if (loaded) return await wait(at(name));

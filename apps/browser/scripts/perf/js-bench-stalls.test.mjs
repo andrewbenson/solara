@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { evalWithArgs } from "../../../../scripts/lib/evalArgs.mjs";
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -82,7 +83,13 @@ test('JS startup and launch retain complete stalls when a checkpoint spans more 
       injected = env;
       return { pid: 42, launchedAt: 50 };
     },
-    evaluate: async (_data, _pid, body) => body.startsWith('return acBench.run') ? { stats: { commits: 2 } } : 3,
+    evalWithArgs,
+    evaluate: async (_data, _pid, body) => body.includes('acBench.run') ? vm.runInNewContext(`(() => { ${body} })()`, {
+      acBench: { run: (scenario, config) => {
+        assert.equal(scenario, config.scenario);
+        return { stats: { commits: 2 } };
+      } },
+    }) : 3,
     screenLocked: () => false, alive: () => true,
     stallCheckpoint: async (_data, _pid, { timeoutMs = 3000 }) => {
       const snapshot = { schema: 1, ready: true, ioError: false, session: 'one', pid: 42, dropped: 0, startedMs: 60, updatedMs: 100 + checkpoint, completedThroughMs: 100 + checkpoint, ...snapshots[checkpoint++] };

@@ -291,7 +291,11 @@ try {
             await d.eval("__probe.reset()");
             await sleep(1500);
             const mark = `scroll-frames-${r}`;
-            const now0 = await d.eval(`(__probe.start(${!c.noRaf}), performance.mark(${JSON.stringify(mark)}), performance.now())`);
+            const now0 = await d.call((raf, label) => {
+              __probe.start(raf);
+              performance.mark(label);
+              return performance.now();
+            }, [!c.noRaf, mark]);
             if (c.src === "idle") await sleep(3000);
             else if (c.src === "keys") await keys(d);
             else if (c.src === "trackhold") {

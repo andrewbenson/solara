@@ -65,6 +65,7 @@
 //                    listenerMs, tasks, taskMs, timers, timerMs, writes, writeBytes, writeMs, commitTasks, …)
 //     summary: { lines: { "<scenario>.<metric>": { median, min, max, n } }, detail: { <scenario>: top offenders } } }
 
+import { evalWithArgs } from "../../../../scripts/lib/evalArgs.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { startServer, writeSwitches } from "./bench-fixtures.mjs";
@@ -255,13 +256,13 @@ async function run() {
         for (const lib of libs) await evaluate(dataDir, pid, lib, 60_000);
         for (const name of scenarios) {
           process.stderr.write(`[${label} ${r}] ${name}\n`);
-          const options = JSON.stringify({ ...(flags.options ? JSON.parse(flags.options) : {}), origin, scenario: name });
+          const options = { ...(flags.options ? JSON.parse(flags.options) : {}), origin, scenario: name };
           const entry = flags.trace && name !== "startup" ? "traced" : name;
           const lockedBefore = screenLocked();
           const cumulative = name === "startup" || name === "launch";
           const nativeWork = async (reset) => validateNativeWork(await evaluate(dataDir, pid, `const module = globalThis.expo.modules.SolaraWindowShell; if (!module || typeof module.nativeWork !== "function") throw new Error("native work counters unavailable in this build"); return module.nativeWork(${reset}).then(JSON.parse);`));
           if (flags["native-work"] && !cumulative) await nativeWork(true);
-          const measured = await measureStalls({ checkpoint: () => stallCheckpoint(dataDir, pid, { timeoutMs: cumulative ? 20_000 : 3000, alive: () => alive(pid) }), locked: () => screenLocked() || (lockedAtLaunch && cumulative), cumulative }, () => evaluate(dataDir, pid, `return acBench.run(${JSON.stringify(entry)}, ${options});`));
+          const measured = await measureStalls({ checkpoint: () => stallCheckpoint(dataDir, pid, { timeoutMs: cumulative ? 20_000 : 3000, alive: () => alive(pid) }), locked: () => screenLocked() || (lockedAtLaunch && cumulative), cumulative }, () => evaluate(dataDir, pid, evalWithArgs((scenario, config) => acBench.run(scenario, config), entry, options)));
           result[name] = measured.value;
           if (flags["native-work"]) result[name].nativeWork = await nativeWork(false);
           result.stalls[name] = measured.stalls;

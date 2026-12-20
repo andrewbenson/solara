@@ -505,7 +505,7 @@ async function checkOwnBuild(flags, out, ceilings, mark) {
           const page = await instance.page((item) => item.url === target, { timeout: 1000 }).catch(() => null);
           if (!page) continue;
           try {
-            if (await page.eval(`document.readyState === "complete" && document.title === ${JSON.stringify(title)}`,
+            if (await page.call((expected) => document.readyState === "complete" && document.title === expected, [title],
               { timeout: 1000 }).catch(() => false)) return;
           } finally {
             page.close();

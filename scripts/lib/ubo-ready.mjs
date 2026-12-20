@@ -61,7 +61,7 @@ async function blocks() {
       const failures = [];
       session.on("Network.loadingFailed", (p) => failures.push(p.errorText));
       await session.send("Network.enable", {}, { timeout: Math.min(10000, left()) });
-      const fetched = await session.eval(`fetch(${JSON.stringify(adUrl)}, { mode: "no-cors" }).then(() => "loaded", () => "failed")`, { timeout: Math.min(15000, left()) });
+      const fetched = await session.call((url) => fetch(url, { mode: "no-cors" }).then(() => "loaded", () => "failed"), [adUrl], { timeout: Math.min(15000, left()) });
       await sleep(300);
       const blocked = failures.find((e) => /ERR_BLOCKED_BY_CLIENT/.test(e));
       if (fetched !== "failed" || !blocked) throw new Error(`an ad request wasn't blocked (${fetched}; ${failures.join(", ") || "no failure"})`);

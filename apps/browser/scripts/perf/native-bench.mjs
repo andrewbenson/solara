@@ -119,6 +119,7 @@
 //   new window → on screen with its content newWindow   the later of that and acmark's commit for that window
 //   new window → first paint / first frame  newWindow   the window's page's FCP / first rAF
 // Also printed: "Hidden tabs" (throttleRun), the browser process after each churn round, main-thread sample summaries.
+import { evalWithArgs } from "../../../../scripts/lib/evalArgs.mjs";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -651,6 +652,16 @@ const base = () => `http://127.0.0.1:${server.address().port}`;
 let server;
 
 const WINDOW = `(() => { const s = ac.store.getState(); return s.ui.focusedWindowId && s.windows[s.ui.focusedWindowId] ? s.ui.focusedWindowId : s.windowOrder.find((id) => s.windows[id] && !s.windows[id].kind); })()`;
+const windowCommand = (fn, ...args) => `const currentWindow = () => ${WINDOW}; ${evalWithArgs(fn, ...args)}`;
+const openFixtureTab = (app, url) => app.run(windowCommand((url) => {
+  const w = currentWindow();
+  ac.store.getState().newTab(w, { url });
+  return w;
+}, url));
+const closeFixtureTab = (app, tab) => app.run(evalWithArgs((id) => {
+  ac.store.getState().closeTab(id);
+  return true;
+}, tab));
 
 function writeBigSeed(side) {
   const dir = side.template;
@@ -758,7 +769,7 @@ async function makeTemplate(side) {
   try {
     const url = `${base()}/static?id=seed`;
     if (native) await app.command("newTab", { url });
-    else await app.run(`const w = ${WINDOW}; ac.store.getState().newTab(w, { url: ${JSON.stringify(url)} }); return w;`);
+    else await openFixtureTab(app, url);
     if (!(await app.pageState("id=seed", 30_000, (s) => s.fcp))) throw new Error("seed page never painted");
     if (native) {
       const { windows } = await app.command("snapshot");
@@ -802,7 +813,7 @@ async function prepareFixture(side) {
     if (!(await app.pageState("id=seed", 30_000, (state) => state.fcp))) throw new Error("fixture seed page never painted");
     const warm = await app.run(`return ac.store.getState().newTab(${WINDOW});`);
     await awaitFixture(app, side, 1);
-    await app.run(`ac.store.getState().closeTab(${JSON.stringify(warm)}); return true;`);
+    await closeFixtureTab(app, warm);
     const snapshot = await awaitFixture(app, side);
     for (const end = Date.now() + 60_000; Date.now() < end && ["history.json", "bookmarks.json"].some((name) => existsSync(join(side.template, name))); ) {
       if (!app.alive()) throw new Error("fixture preparation instance died");
@@ -935,7 +946,7 @@ async function openTabs(app, from, to, kind = "static") {
   for (let i = from; i < to; i++) {
     const url = `${base()}/${kind}?id=t${i}`;
     if (native) await app.command("newTab", { url });
-    else await app.run(`ac.store.getState().newTab(${WINDOW}, { url: ${JSON.stringify(url)} }); return true;`);
+    else await openFixtureTab(app, url);
     if (!(await app.pageState(`id=t${i}`, 30_000, (s) => s.fcp))) throw new Error(`tab t${i} never painted`);
   }
 }
@@ -962,12 +973,20 @@ async function tabIds(app) {
   return app.run(`const s = ac.store.getState(); return s.windows[${WINDOW}].tabIds.map((id) => [id, s.tabs[id].url]);`);
 }
 
-function layoutTraceCommand(action, detail) {
-  if (!opt["layout-trace"]) return "const t = ac.now();";
-  return `const trace = globalThis.expo.modules.SolaraWindowShell;
-    if (typeof trace.layoutTrace !== "function" || typeof trace.layoutTraceMark !== "function") throw new Error("layout trace requires Debug or SOLARA_PERF_TRACE");
-    trace.layoutTrace(true);
-    const t = ac.now(); trace.layoutTraceMark("command", ${JSON.stringify(`${action}:${detail}`)});`;
+function layoutTraceCommand(action, detail, target) {
+  return windowCommand((action, label, target, tracing) => {
+    const trace = tracing && globalThis.expo.modules.SolaraWindowShell;
+    if (tracing) {
+      if (typeof trace.layoutTrace !== "function" || typeof trace.layoutTraceMark !== "function") throw new Error("layout trace requires Debug or SOLARA_PERF_TRACE");
+      trace.layoutTrace(true);
+    }
+    const t = ac.now();
+    if (tracing) trace.layoutTraceMark("command", label);
+    if (action === "newwindow") ac.actions.openWindow({ url: target });
+    else if (action === "switch") ac.actions.switchToTab(target);
+    else ac.store.getState().newTab(currentWindow(), { url: target });
+    return t;
+  }, action, `${action}:${detail}`, target, !!opt["layout-trace"]);
 }
 
 async function readLayoutTrace(app, sample) {
@@ -977,9 +996,11 @@ async function readLayoutTrace(app, sample) {
     const marks = app.marks().filter((mark) => mark.at >= sample.commandAt && mark.at <= Date.now());
     return { ...sample, events: [command], marks };
   }
-  const observed = await app.run(`const s = ac.store.getState();
-    const tab = Object.values(s.tabs).find(tab => tab.url === ${JSON.stringify(sample.url)});
-    return { events: JSON.parse(globalThis.expo.modules.SolaraWindowShell.layoutTrace(true)), tabId: tab?.id ?? null, windowId: tab?.windowId ?? null };`);
+  const observed = await app.run(evalWithArgs((url) => {
+    const s = ac.store.getState();
+    const tab = Object.values(s.tabs).find(tab => tab.url === url);
+    return { events: JSON.parse(globalThis.expo.modules.SolaraWindowShell.layoutTrace(true)), tabId: tab?.id ?? null, windowId: tab?.windowId ?? null };
+  }, sample.url));
   if (!Array.isArray(observed.events) || !observed.events.some(event => event.stage === "command")) throw new Error("layout trace did not record the command");
   return { ...observed, ...sample, marks: app.marks().filter(mark => Object.values(mark).some(value => typeof value === "number" && value >= sample.commandAt && value <= Date.now())) };
 }
@@ -998,7 +1019,7 @@ async function newWindow(app, id, layoutTrace) {
   for (const end = Date.now() + 10_000; !said.includes("ready") && Date.now() < end; ) await Promise.race([exited, sleep(5)]);
   const url = `${base()}/static?id=${id}`;
   const created = native ? await app.command("newWindow", { url }) : null;
-  const at = native ? created.at : await app.run(`${layoutTraceCommand("newwindow", id)} ac.actions.openWindow({ url: ${JSON.stringify(url)} }); return t;`);
+  const at = native ? created.at : await app.run(layoutTraceCommand("newwindow", id, url));
   await exited;
   const shown = JSON.parse(said.split("\n").find((l) => l.startsWith("{")) ?? "null");
   const s = await app.pageState(`id=${id}`, 20_000, (st) => st.fcp);
@@ -1011,8 +1032,12 @@ async function newWindow(app, id, layoutTrace) {
     const window = windows.find((w) => w.tabs.some((t) => t.url === url));
     if (!window) throw new Error("new native window is missing");
     await app.command("closeWindow", { window: window.id });
-  } else await app.run(`const s = ac.store.getState(); const t = Object.values(s.tabs).find((t) => t.url.includes("id=${id}"));
-    if (t) ac.store.getState().closeWindow(t.windowId); return true;`);
+  } else await app.run(evalWithArgs((marker) => {
+    const s = ac.store.getState();
+    const t = Object.values(s.tabs).find((t) => t.url.includes(marker));
+    if (t) ac.store.getState().closeWindow(t.windowId);
+    return true;
+  }, `id=${id}`));
   await sleep(1500);
   return {
     window: shown ? shown.at - at : NaN,
@@ -1168,11 +1193,13 @@ async function navigateByEnter(app, side, id, from) {
     if (!tab) return { lost: "no bar" };
     if (!(await waitFor(app, (st) => markOf(st, tab, "typeable", press.at) >= 0, 5000, 150))) return { lost: "never typeable", tab };
   } else {
-    const w = JSON.stringify(await journeyWindow(app));
+    const w = await journeyWindow(app);
     let open = false;
     for (let attempt = 0; attempt < 2 && !open; attempt++) {
       if (!(await postSeen(app, "cmd+l"))) continue;
-      for (const end = Date.now() + 2500; !open && Date.now() < end; await sleep(60)) open = await app.run(`return ac.benchWindow ? ac.benchWindow(${w}).panelOpen : !!ac.store.getState().windowUi[${w}]?.panel.open;`);
+      for (const end = Date.now() + 2500; !open && Date.now() < end; await sleep(60)) {
+        open = await app.run(evalWithArgs((id) => ac.benchWindow ? ac.benchWindow(id).panelOpen : !!ac.store.getState().windowUi[id]?.panel.open, w));
+      }
     }
     if (!open) return { lost: "no panel" };
   }
@@ -1229,7 +1256,7 @@ async function journeyRun(side, i, parts) {
     const timing = await app.run(`const j = ac.journeys(); return { on: j.on, native: j.native };`);
     if (!timing.on || !timing.native) throw new Error(`perf timing is unavailable: ${JSON.stringify(timing)}`);
     if (side.fixture) r.fixture = await awaitFixture(app, side);
-    const closeTab = (tab) => tab && app.run(`ac.store.getState().closeTab(${JSON.stringify(tab)}); return true;`);
+    const closeTab = (tab) => tab && closeFixtureTab(app, tab);
     if (parts.has("newtabkey")) {
       for (let k = 0; k < n; k++) {
         const x = await app.measureStalls("newtabkey", () => newTabKey(app, side, i, k));
@@ -1340,7 +1367,7 @@ async function sessionRun(side, i, parts) {
         const target = await app.cdp.find(`id=${marker}`);
         const before = (await app.cdp.state(target))?.shown?.length ?? 0;
         const hidden = await throttled(app);
-        const at = native ? (await app.command("activate", { tab: id, window })).at : await app.run(`${layoutTraceCommand("switch", id)} ac.actions.switchToTab(${JSON.stringify(id)}); return t;`);
+        const at = native ? (await app.command("activate", { tab: id, window })).at : await app.run(layoutTraceCommand("switch", id, id));
         const s = await app.pageState(`id=${marker}`, 5000, (st) => (st.shown?.length ?? 0) > before);
         const shown = s?.shown.at(-1);
         if (hidden) r.throttled.tabSwitch++;
@@ -1357,7 +1384,8 @@ async function sessionRun(side, i, parts) {
     if (has("newtab")) await app.measureStalls("newtab", async () => {
       for (let k = 0; k < 5; k++) {
         const hidden = await throttled(app);
-        const at = native ? (await app.command("newTab", { url: `${base()}/static?id=n${k}` })).at : await app.run(`${layoutTraceCommand("newtab", `n${k}`)} ac.store.getState().newTab(${WINDOW}, { url: "${base()}/static?id=n${k}" }); return t;`);
+        const url = `${base()}/static?id=n${k}`;
+        const at = native ? (await app.command("newTab", { url })).at : await app.run(layoutTraceCommand("newtab", `n${k}`, url));
         const s = await app.pageState(`id=n${k}`, 20_000, (st) => st.fcp);
         if (hidden) r.throttled.newTab++;
         r.newTab.push(s && !hidden ? s.fcp - at : NaN);
@@ -1508,7 +1536,7 @@ async function sampleRun(side) {
     for (let k = 0; Date.now() < end; k++) {
       const [id, url, window] = tabs[(k * 7 + 3) % tabs.length];
       if (native) await app.command("activate", { window, tab: id });
-      else await app.run(`ac.actions.switchToTab(${JSON.stringify(id)}); return true;`);
+      else await app.run(evalWithArgs((tab) => { ac.actions.switchToTab(tab); return true; }, id));
       const target = await app.cdp.find(url.match(/id=\w+/)[0]);
       if (target) for (let n = 0; n < 6; n++) await app.cdp.send(target, "Input.dispatchMouseEvent", { type: "mouseWheel", x: 400, y: 300, deltaX: 0, deltaY: 120 });
       await sleep(150);

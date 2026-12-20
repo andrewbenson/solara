@@ -395,12 +395,13 @@ export async function devtools(target, { name = target.url } = {}) {
       if (r.exceptionDetails) throw new Error(`page: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
       return r.result?.value;
     },
-    async call(fn, args, { timeout } = {}) {
+    async call(fn, args, { timeout, userGesture = false } = {}) {
       const { result: { objectId } } = await send("Runtime.evaluate", { expression: "globalThis" }, { timeout });
       try {
         const r = await send("Runtime.callFunctionOn", {
           objectId,
           functionDeclaration: fn.toString(),
+          userGesture,
           arguments: args.map((value) => ({ value })),
           returnByValue: true,
           awaitPromise: true,

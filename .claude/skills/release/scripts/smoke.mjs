@@ -59,6 +59,7 @@ const session = await instance.page((t) => t.id === page.id);
 const send = (method, params = {}) => quietly(session, method, params);
 const evaluate = async (expression) =>
   (await session.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, { timeout: 5000 }).catch(() => ({}))).result?.value;
+const callPage = (fn, ...args) => session.call(fn, args, { timeout: 5000 }).catch(() => undefined);
 async function poll(read, timeout = 6000) {
   const end = Date.now() + timeout;
   do {
@@ -77,7 +78,7 @@ async function go(url, wait = 15000) {
   await sleep(800);
 }
 async function click(selector, button = "left") {
-  const b = JSON.parse(await evaluate(`JSON.stringify(document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect())`));
+  const b = await callPage((query) => document.querySelector(query).getBoundingClientRect().toJSON(), selector);
   const at = { x: b.x + 20, y: b.y + b.height / 2, button, clickCount: 1 };
   await send("Input.dispatchMouseEvent", { type: "mousePressed", ...at, buttons: button === "left" ? 1 : 2 });
   if (button === "left") await send("Input.dispatchMouseEvent", { type: "mouseReleased", ...at, buttons: 0 });
@@ -120,8 +121,9 @@ async function adFate(adUrl, run) {
   }
 }
 await send("Network.enable");
-const ad = await adFate(adRequest, () => evaluate(`fetch(${JSON.stringify(adRequest)},{mode:"no-cors"}).then(()=>"loaded",e=>"blocked")`));
-const script = await adFate(adScript, () => evaluate(`fetch(${JSON.stringify(adScript)},{mode:"no-cors"}).then(()=>"loaded",e=>"blocked")`));
+const fetchAd = (url) => callPage((target) => fetch(target, { mode: "no-cors" }).then(() => "loaded", () => "blocked"), url);
+const ad = await adFate(adRequest, () => fetchAd(adRequest));
+const script = await adFate(adScript, () => fetchAd(adScript));
 const control = await evaluate(`fetch("https://www.iana.org/favicon.ico",{mode:"no-cors"}).then(()=>"loaded",e=>"failed")`);
 check("uBlock blocks an ad request, lets other requests through", ad === "blocked" && control === "loaded", `${ad}/${control}`);
 check("…and Google's ad script never loads (uBlock swaps in its stand-in)", script !== "loaded", script);
@@ -182,7 +184,7 @@ let typed, submitted, blank, focused, filled;
 if (formVisible) {
   await click("#c");
   await send("Input.insertText", { text: city });
-  typed = await evaluate(`document.getElementById("c")?.value === ${JSON.stringify(city)}`);
+  typed = await callPage((expected) => document.getElementById("c")?.value === expected, city);
 }
 if (typed) {
   await click("#b");
@@ -200,7 +202,7 @@ if (blank) {
     await key("ArrowDown");
     await sleep(300);
     await key("Enter");
-    filled = await poll(() => evaluate(`location.search === "" && document.getElementById("c")?.value === ${JSON.stringify(city)}`));
+    filled = await poll(() => callPage((expected) => location.search === "" && document.getElementById("c")?.value === expected, city));
   }
 }
 check("autofill dropdown accepts a suggestion", !!filled,

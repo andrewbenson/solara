@@ -18,9 +18,18 @@ public final class TabSleepRunner {
   private let store: Store
   private let pages: PageRegistry
   private let sleep: TabSleep
-  public var policy: TabSleepPolicy.Configuration
+  public var policy: TabSleepPolicy.Configuration { didSet { ranking = nil } }
   private let profileIdleMs: Double
   private let clock: Clock
+  private let automaticAfter: Double
+  private let downloadsClear: @MainActor (String) async -> Bool
+  private var lastAttempt: String?
+  private var ranking: (revision: Int, ids: [String], members: Set<String>)?
+
+  private final class DownloadCheck {
+    var clear: [String: Bool] = [:]
+  }
+
   private let initiallyActive: Bool?
   private let notificationCenter: NotificationCenter
   private let schedule: Schedule
@@ -50,6 +59,8 @@ public final class TabSleepRunner {
     let page: PageDescriptor
     let windowId: String
     let profileId: String
+    let downloadRevision: Int
+    let engineProfile: String
     let placement: Int
     let workspaceEpoch: Int
   }
@@ -66,6 +77,8 @@ public final class TabSleepRunner {
     policy: TabSleepPolicy.Configuration = .init(),
     profileIdleMs: Double = 600_000,
     clock: @escaping Clock = { ProcessInfo.processInfo.systemUptime * 1_000 },
+    launchTime: Double? = nil,
+    downloadsClear: @escaping @MainActor (String) async -> Bool = { _ in false },
     initiallyActive: Bool? = nil,
     notificationCenter: NotificationCenter = .default,
     schedule: @escaping Schedule = TabSleepRunner.scheduleTicks,
@@ -80,6 +93,8 @@ public final class TabSleepRunner {
     self.policy = policy
     self.profileIdleMs = profileIdleMs
     self.clock = clock
+    automaticAfter = (launchTime ?? clock()) + 300_000
+    self.downloadsClear = downloadsClear
     self.initiallyActive = initiallyActive
     self.notificationCenter = notificationCenter
     self.schedule = schedule
@@ -113,6 +128,7 @@ public final class TabSleepRunner {
     trackedRevision = -1
     let run = runID
     storeObserver = store.subscribe { [weak self] commit in
+      guard commit.changes.affectsSleepRanking else { return }
       DispatchQueue.main.async {
         MainActor.assumeIsolated {
           guard let self, self.isCurrent(run) else { return }
@@ -125,6 +141,7 @@ public final class TabSleepRunner {
     observedRevision = trackedRevision
     pageObserver = pages.observe { [weak self] event in
       guard let self, isRunning else { return }
+      ranking = nil
       switch event {
       case .registered(let descriptor): lastChromeReasons.removeValue(forKey: descriptor.tabID)
       case .retired(let registration): lastChromeReasons.removeValue(forKey: registration.tabID)
@@ -170,30 +187,46 @@ public final class TabSleepRunner {
   }
 
   public func setMemoryPressure(_ pressure: TabSleepPolicy.Pressure) {
+    if pressure != memoryPressure { ranking = nil }
     memoryPressure = pressure
   }
 
+  public var launchGraceRemaining: Double { max(0, automaticAfter - clock()) }
+
   public func sweep() async -> [String] {
-    guard isRunning, Self.activeRunner === self, sweepID == nil else { return [] }
+    guard launchGraceRemaining == 0, isRunning, Self.activeRunner === self, sweepID == nil else { return [] }
     let sweep = UUID()
     sweepID = sweep
     let run = runID
-    defer { if sweepID == sweep { sweepID = nil } }
-    let candidates = store.sequence { candidateIDs() }
+    defer {
+      if sweepID == sweep {
+        sweepID = nil
+        ranking = nil
+      }
+    }
+    ranking = nil
+    let downloads = DownloadCheck()
+    var attempted: Set<String> = []
     var slept: [String] = []
-    for id in candidates {
-      guard isCurrent(run), !Task.isCancelled, slept.count < policy.perSweep else { break }
-      if await discard(id, run: run, automatic: true) { slept.append(id) }
+    while attempted.count < policy.perSweep, isCurrent(run), !Task.isCancelled {
+      let candidates = store.sequence { rankedCandidates() }
+      guard let id = candidates.first(where: { !attempted.contains($0) }) else { break }
+      attempted.insert(id)
+      lastAttempt = id
+      if await discard(id, run: run, automatic: true, downloads: downloads) { slept.append(id) }
     }
     return slept
   }
 
   public func sleepOnRequest(_ id: String) async -> Bool {
-    await discard(id, run: runID, automatic: false)
+    await discard(id, run: runID, automatic: false, downloads: DownloadCheck())
   }
 
-  private func discard(_ id: String, run: UUID, automatic: Bool) async -> Bool {
+  private func discard(_ id: String, run: UUID, automatic: Bool, downloads: DownloadCheck) async -> Bool {
     guard isCurrent(run), let receipt = store.sequence({ receipt(id) }) else { return false }
+    let profile = receipt.engineProfile
+    if downloads.clear[profile] == nil { downloads.clear[profile] = await downloadsClear(profile) }
+    guard downloads.clear[profile] == true else { return false }
     do {
       let reply = try await request(receipt, .reasonsNotToSleep, run: run, automatic: automatic)
       guard store.sequence({ current(receipt, run: run) && eligibleDescriptor(id) == receipt.page }) else { return false }
@@ -201,7 +234,7 @@ public final class TabSleepRunner {
       guard let reasons = reply else { return false }
       guard reasons.allSatisfy({ $0 == "pinnedTab" }), receipt.page.documentRevision != nil else { return false }
       let work = try await request(receipt, .evaluate(EngineCommand.tabSleepWork), run: run, automatic: automatic, timeout: .seconds(2))
-      guard work == .bool(false) else { return false }
+      guard work == .bool(false), isCurrent(run), await downloadsClear(profile) else { return false }
       let command: PageRequest<PageDiscardOutcome> = .sleepIfEligible(waivingPinned: reasons.contains("pinnedTab"))
       let outcome = try await request(receipt, command, run: run, automatic: automatic)
       return outcome == .discarded && store.sequence {
@@ -217,7 +250,9 @@ public final class TabSleepRunner {
 
   private func receipt(_ id: String) -> Receipt? {
     guard let epoch = workspaceEpoch(), let page = eligibleDescriptor(id), let tab = store.state.tabs[id] else { return nil }
+    let profile = store.state.privateSession(tab.profileId) ?? store.state.engineProfile(tab.profileId)
     return Receipt(page: page, windowId: tab.windowId, profileId: tab.profileId,
+      downloadRevision: store.downloadRevision(profile), engineProfile: profile,
       placement: store.pagePlacementRevision(id), workspaceEpoch: epoch)
   }
 
@@ -226,7 +261,7 @@ public final class TabSleepRunner {
     let tab = store.state.tabs[id]
     return isCurrent(run) && workspaceEpoch() == receipt.workspaceEpoch && !Task.isCancelled && tab?.windowId == receipt.windowId && tab?.profileId == receipt.profileId &&
       store.pagePlacementRevision(id) == receipt.placement && !store.memory.closingWindows.contains(receipt.windowId) &&
-      pages.descriptor(receipt.page.registration) != nil
+      (store.state.privateSession(receipt.profileId) ?? store.state.engineProfile(receipt.profileId)) == receipt.engineProfile
   }
 
   private func requestable(_ id: String) -> Bool {
@@ -239,8 +274,9 @@ public final class TabSleepRunner {
     let descriptor = receipt.page
     let value: PageValue = try await withCheckedThrowingContinuation { continuation in
       store.sequence {
-        guard current(receipt, run: run), eligibleDescriptor(descriptor.tabID) == descriptor,
-          automatic ? candidateIDs().contains(descriptor.tabID) : requestable(descriptor.tabID) else {
+        guard store.downloadRevision(receipt.engineProfile) == receipt.downloadRevision, current(receipt, run: run),
+          requestable(descriptor.tabID), !automatic || automaticCandidate(descriptor.tabID),
+          eligibleDescriptor(descriptor.tabID) == descriptor else {
           continuation.resume(throwing: PageRegistryError.cancelled(descriptor.registration))
           return
         }
@@ -290,16 +326,31 @@ public final class TabSleepRunner {
     trackedRevision = revision
     for id in lastShown where !shown.contains(id) { hiddenAt[id] = now }
     for id in shown { hiddenAt.removeValue(forKey: id) }
-    for descriptor in pages.descriptors where !shown.contains(descriptor.tabID) && hiddenAt[descriptor.tabID] == nil {
-      hiddenAt[descriptor.tabID] = now
+    for id in pages.registeredTabIDs where !shown.contains(id) && hiddenAt[id] == nil {
+      hiddenAt[id] = now
     }
     hiddenAt = hiddenAt.filter { state.tabs[$0.key] != nil }
     lastChromeReasons = lastChromeReasons.filter { state.tabs[$0.key] != nil }
     lastShown = shown
   }
 
+  public nonisolated static func downloadsAreClear(_ result: [String: Any]) -> Bool {
+    guard let rows = result["downloads"] as? [[String: Any]] else { return false }
+    return rows.allSatisfy { row in
+      switch row["state"] as? String {
+      case "finished", "failed", "cancelled": return true
+      case "downloading": return row["paused"] as? Bool == true
+      default: return false
+      }
+    }
+  }
+
   public func canFreeze(_ descriptor: PageDescriptor) -> Bool {
-    store.sequence { isAvailable() && workspaceEpoch() != nil && eligibleDescriptor(descriptor.tabID) == descriptor }
+    store.sequence {
+      guard ReactNativeLaunch.startsThisLaunch, isAvailable(), workspaceEpoch() != nil,
+        let tab = store.state.tabs[descriptor.tabID], eligibleDescriptor(descriptor.tabID) == descriptor else { return false }
+      return !store.state.downloads.contains { $0.isDownloading && !$0.paused && ($0.profile == nil || $0.profile == store.state.engineProfile(tab.profileId)) }
+    }
   }
 
   public var shownPages: Set<String> { store.sequence { shownIDs(store.state) } }
@@ -316,9 +367,19 @@ public final class TabSleepRunner {
     return shown
   }
 
-  private func candidateIDs() -> [String] {
-    let cursor = store.deliveryCursor()
-    guard cursor.committed == cursor.delivered, observedRevision >= cursor.committed else { return [] }
+  private func automaticCandidate(_ id: String) -> Bool {
+    _ = rankedCandidates()
+    return ranking?.members.contains(id) == true
+  }
+
+  private func rankedCandidates() -> [String] {
+    let revision = store.sleepRankingRevision
+    guard observedRevision >= revision, store.deliveryCursor().delivered >= revision else {
+      ranking = nil
+      return []
+    }
+    if let ranking, ranking.revision == revision { return ranking.ids }
+    ranking = nil
     let state = store.state
     guard state.settings["sleepInactiveTabs"]?.bool != false else { return [] }
     track(state, revision: store.rev)
@@ -331,15 +392,19 @@ public final class TabSleepRunner {
     for descriptor in descriptors {
       if let reason = keepAliveReason(descriptor, state: state) { keepAlive[descriptor.tabID] = reason }
     }
-    return TabSleepPolicy.candidates(
+    let ids = TabSleepPolicy.candidates(
       tabs: state.tabs.values.map { .init(id: $0.id, url: $0.url, profileId: $0.profileId, lastActiveAt: $0.lastActiveAt) },
       shownIds: shownIDs(state), discardedIds: Set(state.live.compactMap { $0.value.discarded ? $0.key : nil }),
       loadedIds: descriptors.map(\.tabID), hiddenAt: hiddenAt, now: now, pressure: memoryPressure,
       unusedProfileIds: Set(unused.eligibleIds), policy: policy, keepAliveReasons: keepAlive)
+    let start = lastAttempt.flatMap { ids.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
+    let ordered = Array(ids[start...] + ids[..<start])
+    ranking = (revision, ordered, Set(ids))
+    return ordered
   }
 
   private func eligibleDescriptor(_ id: String) -> PageDescriptor? {
-    guard let descriptor = pages.descriptors.first(where: { $0.tabID == id }),
+    guard let descriptor = pages.descriptor(tabID: id),
       keepAliveReason(descriptor, state: store.state) == nil else { return nil }
     return descriptor
   }
@@ -358,7 +423,11 @@ public final class TabSleepRunner {
     if pendingPermission(descriptor) { return "asking for permission" }
     guard let facts = store.pageFacts(id), facts.generation == descriptor.sessionGeneration, facts.ready != nil else { return "awaiting page facts" }
     if let runtime = descriptor.runtimeState {
+      if runtime.anyPlaying { return "media" }
       if runtime.capturing { return "capturing" }
+      if runtime.fullscreen { return "fullscreen" }
+      if runtime.crashed { return "crashed" }
+      if runtime.unresponsive { return "unresponsive" }
       if runtime.newTabShown { return "kept for Forward" }
     } else {
       guard let feed = facts.keepAlive, feed.handled >= max(facts.latchedThrough, facts.newestEventSeq) else { return "awaiting page facts" }

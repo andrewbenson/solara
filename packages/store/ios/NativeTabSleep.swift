@@ -42,6 +42,8 @@ final class NativeTabSleep {
     await runner.sleepOnRequest(id)
   }
 
+  var launchGraceRemaining: Double { runner.launchGraceRemaining }
+
   func sweepNow() async -> [String] { await runner.sweep() }
 
   func setPressure(_ pressure: TabSleepPolicy.Pressure) { runner.setMemoryPressure(pressure) }
@@ -49,7 +51,14 @@ final class NativeTabSleep {
   init(store: Store) {
     self.store = store
     runner = TabSleepRunner(store: store,
-      isAvailable: { NativeStoreHandle.ownsWorkspace && !NativeStoreHandle.frozen && NativeStoreHandle.store === store },
+      downloadsClear: { profile in
+        await withCheckedContinuation { continuation in
+          SolaraCoreServices.call("ac_downloads_list", profile: profile, args: nil) { result in
+            continuation.resume(returning: TabSleepRunner.downloadsAreClear(result))
+          }
+        }
+      },
+      isAvailable: { !NativeStore.safeMode && NativeStoreHandle.ownsWorkspace && !NativeStoreHandle.frozen && NativeStoreHandle.store === store },
       workspaceEpoch: { TabSleepPermissionFeed.workspaceEpoch() }, pendingPermission: TabSleepPermissionFeed.protects)
     batterySaver = NativeBatterySaver(store: store, runner: runner)
     PageIssuer.lifecycleObservers.append { [weak self] issuer, binding, event, _ in
@@ -92,7 +101,7 @@ final class NativeTabSleep {
     let minutes = KeepAwakeSites.sleepAfterMinutes(settings["sleepTabsAfterMinutes"])
     configured = (sleeps, minutes)
     runner.policy = TabSleepPolicy.Configuration(idleMs: Double(minutes) * 60_000)
-    if ownsStore && !NativeStoreHandle.frozen && TabSleepPermissionFeed.servesPages {
+    if !NativeStore.safeMode && ownsStore && !NativeStoreHandle.frozen && TabSleepPermissionFeed.servesPages {
       runner.start()
     } else {
       runner.stop()
@@ -385,7 +394,7 @@ private final class NativeBatterySaver {
   }
 
   private func sweep() {
-    guard current, enabled == true, !chromeOwns, !negotiating, !sweeping else { return }
+    guard ReactNativeLaunch.startsThisLaunch, current, enabled == true, !chromeOwns, !negotiating, !sweeping else { return }
     sweeping = true
     let stamp = revision
     guard let epoch = TabSleepPermissionFeed.workspaceEpoch() else { sweeping = false; return }

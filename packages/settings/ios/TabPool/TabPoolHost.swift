@@ -532,7 +532,8 @@ final class TabPoolHost {
       token.execution = PageExecutionMemory(initial: initialNavigation, revision: issuer.store.pageNavigationRevision(tabId))
       let context = issuer.initialContext(for: tab)
       guard let engine = PageEngine(rawValue: spec.engine),
-        let binding = issuer.attach(tabId: tabId, engine: engine, host: .pooled, owner: token, context: context, executedNavigationSeq: blankSeq,
+        let binding = issuer.attach(tabId: tabId, engine: engine, host: .pooled, owner: token,
+          nativeProtection: !ReactNativeLaunch.startsThisLaunch, context: context, executedNavigationSeq: blankSeq,
           onCreated: { [weak self] binding, reestablished in
             guard let self else { return }
             var payload: [String: Any] = ["engine": binding.engine.rawValue, "generation": binding.sessionGeneration,
@@ -592,8 +593,9 @@ final class TabPoolHost {
   private func reportEvent(_ tabId: String, token: PoolPageToken, name: String, payload: [String: Any]) -> Bool {
     guard let issuer = PageIssuer.shared, let binding = token.binding else { return false }
     return issuer.store.sequence {
-      guard pages[tabId]?.token === token || making === token else { return false }
+      guard pages[tabId]?.token === token || making === token else { issuer.lostEvent(binding, name: name); return false }
       if issuer.store.state.tabs[tabId] == nil {
+        issuer.lostEvent(binding, name: name)
         guard PageNativeReport.names.contains(name),
           let data = try? JSONSerialization.data(withJSONObject: payload), let value = try? JSONValue.parse(data),
           var report = PageNativeReport.report(name: name, payload: value)?.object else { return false }
@@ -602,10 +604,14 @@ final class TabPoolHost {
         issuer.store.sequence {}
         return true
       }
-      guard issuer.ensurePageEstablished(binding), issuer.isCurrent(binding) else { return false }
+      guard issuer.ensurePageEstablished(binding), issuer.isCurrent(binding) else {
+        issuer.lostEvent(binding, name: name)
+        return false
+      }
       if name == "onPagePhysical" {
-        guard let page = payload["page"] as? NSView else { return false }
-        issuer.associateNativePage(binding, page: page, loadId: (payload["loadId"] as? String).flatMap(UUID.init(uuidString:)))
+        guard let page = payload["page"] as? NSView else { issuer.lostEvent(binding, name: name); return false }
+        issuer.associateNativePage(binding, page: page, loadId: (payload["loadId"] as? String).flatMap(UUID.init(uuidString:)),
+          replayComplete: payload["replayComplete"] as? Bool == true)
         return true
       }
       if name == "onPageConstructorCaptured" {
@@ -624,8 +630,12 @@ final class TabPoolHost {
         issuer.noteExecuted(binding, execution: execution, loadId: (payload["loadId"] as? String).flatMap(UUID.init(uuidString:)), retry: payload["retry"] as? Bool == true)
         return true
       }
-      guard let data = try? JSONSerialization.data(withJSONObject: payload), let value = try? JSONValue.parse(data),
-        let sequence = issuer.reserveEvent(binding, name: name, payload: value) else { return false }
+      let sequence: Int
+      switch issuer.pooledEvent(binding, name: name, payload: payload) {
+      case .consumed: return true
+      case .failed: return false
+      case .reserved(let eventSeq): sequence = eventSeq
+      }
       if name == "onFavicon", let source = payload["url"] as? String, let page = token.page,
         let tab = issuer.store.state.tabs[tabId], !tab.url.isEmpty, tab.favicon == source {
         let state = issuer.store.state
@@ -667,7 +677,7 @@ final class TabPoolHost {
       if let eventSeq { envelope["eventSeq"] = eventSeq }
       if let emit {
         PageIssuer.shared?.noteDelivery(binding, runtimeID: emit(name, envelope), eventName: name)
-      } else if eventSeq != nil {
+      } else if eventSeq != nil && ReactNativeLaunch.startsThisLaunch {
         PageIssuer.shared?.noteDelivery(binding, runtimeID: nil, eventName: name)
       }
     }

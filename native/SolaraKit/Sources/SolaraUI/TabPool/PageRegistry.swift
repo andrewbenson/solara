@@ -26,6 +26,7 @@ public struct PageRegistration: Equatable, Hashable, Sendable {
 }
 
 public struct PageRuntimeState: Equatable, Sendable {
+  public var anyPlaying = false
   public var capturing = false
   public var newTabShown = false
   public var loadProgress = 0.0
@@ -215,6 +216,13 @@ public final class PageRegistry {
 
   private var rawDescriptors: [PageDescriptor] {
     entries.values.map(\.descriptor).sorted { $0.tabID < $1.tabID }
+  }
+
+  var registeredTabIDs: [String] { Array(entries.keys) }
+
+  func descriptor(tabID: String) -> PageDescriptor? {
+    guard let registration = entries[tabID]?.descriptor.registration else { return nil }
+    return descriptor(registration)
   }
 
   public func descriptor(_ registration: PageRegistration) -> PageDescriptor? {

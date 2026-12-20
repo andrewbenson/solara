@@ -225,6 +225,7 @@ NSDictionary *NowPlayingState(NSDictionary *d, BOOL main) {
     @"album" : Text(d, @"album", 1024) ?: @"",
     @"artwork" : Text(d, @"artwork", 1 << 20) ?: NSNull.null,
     @"playbackState" : state,
+    @"anyPlaying" : @(Flag(d, @"anyPlaying") || [state isEqual:@"playing"]),
     @"position" : @(MAX(position, 0)),
     @"duration" : hasDuration ? @(duration) : NSNull.null,
     @"playbackRate" : @(rate),
@@ -720,6 +721,7 @@ static void AnswerHello(SolaraCoreTab *tab, NSString *profile, NSString *frameId
 @interface SolaraCoreLaunchTabHolder : NSObject <SolaraCoreParkedPageHolder>
 @property (nonatomic, copy) NSString *url;
 @property (nonatomic, copy) NSString *profile;
+- (BOOL)replayCompleteForTab:(SolaraCoreTab *)tab;
 @property (nonatomic, readonly) BOOL closedByChrome;
 @property (nonatomic, readonly) BOOL closedWithWindow;
 - (void)replayTo:(SolaraCoreWebView *)view tab:(SolaraCoreTab *)tab;
@@ -731,6 +733,7 @@ static void AnswerHello(SolaraCoreTab *tab, NSString *profile, NSString *frameId
   NSMutableDictionary<NSString *, NSDictionary *> *_pageState;
   NSUInteger _pageStateBytes;
   NSUInteger _pageStateOrder;
+  BOOL _replayIncomplete;
 }
 
 static const NSUInteger kHeldPageStateEntries = 64;
@@ -740,34 +743,36 @@ static const NSUInteger kHeldPageStateTotalBytes = 256 * 1024;
 - (void)forgetHeldPageStateWhere:(BOOL (^)(NSDictionary *held))matches {
   for (NSString *key in _pageState.allKeys)
     if (matches(_pageState[key])) {
+      _replayIncomplete = YES;
       _pageStateBytes -= [_pageState[key][@"bytes"] unsignedIntegerValue];
       [_pageState removeObjectForKey:key];
     }
 }
 
 - (void)holdPageMessage:(NSString *)kind json:(NSString *)json frame:(NSString *)frame main:(BOOL)main origin:(NSString *)origin {
-  if (![@[ @"hello", @"theme", @"media", @"nowPlaying" ] containsObject:kind ?: @""]) return;
+  if (![@[ @"hello", @"theme", @"media", @"anyPlaying", @"nowPlaying" ] containsObject:kind ?: @""]) { _replayIncomplete = YES; return; }
   if ([kind isEqualToString:@"hello"]) {
     NSString *from = frame ?: @"";
     [self forgetHeldPageStateWhere:^BOOL(NSDictionary *held) { return main || [held[@"frame"] isEqualToString:from]; }];
   }
   const NSUInteger bytes = [json lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
-  if (bytes > kHeldPageStateBytes) return;
+  if (bytes > kHeldPageStateBytes) { _replayIncomplete = YES; return; }
   NSString *key = [NSString stringWithFormat:@"%@|%@", frame ?: @"", kind];
   if ([kind isEqualToString:@"media"]) {
     id value = JSONValue(json);
     NSString *mediaFrame = [value isKindOfClass:NSDictionary.class] ? Text(value, @"frame", 64) : nil;
-    if (!mediaFrame) return;
+    if (!mediaFrame) { _replayIncomplete = YES; return; }
     key = [key stringByAppendingFormat:@"|%@", mediaFrame];
   }
+  if (_pageState[key]) _replayIncomplete = YES;
   if ([kind isEqualToString:@"nowPlaying"] && [json isEqualToString:@"null"]) {
     _pageStateBytes -= [_pageState[key][@"bytes"] unsignedIntegerValue];
     [_pageState removeObjectForKey:key];
     return;
   }
   const NSUInteger replaced = [_pageState[key][@"bytes"] unsignedIntegerValue];
-  if (!_pageState[key] && _pageState.count >= kHeldPageStateEntries) return;
-  if (_pageStateBytes - replaced + bytes > kHeldPageStateTotalBytes) return;
+  if (!_pageState[key] && _pageState.count >= kHeldPageStateEntries) { _replayIncomplete = YES; return; }
+  if (_pageStateBytes - replaced + bytes > kHeldPageStateTotalBytes) { _replayIncomplete = YES; return; }
   if (!_pageState) _pageState = [NSMutableDictionary dictionary];
   _pageStateBytes = _pageStateBytes - replaced + bytes;
   _pageState[key] = @{
@@ -832,7 +837,7 @@ static BOOL HeldSelector(SEL selector) {
   }
   if (!_calls) _calls = [NSMutableArray array];
   if (!_callOrder) _callOrder = [NSMutableArray array];
-  if (_calls.count >= 2000) return;
+  if (_calls.count >= 2000) { _replayIncomplete = YES; return; }
   __unsafe_unretained id none = nil;
   [invocation setArgument:&none atIndex:2];
   invocation.target = nil;
@@ -846,6 +851,15 @@ static BOOL HeldSelector(SEL selector) {
   _closedByChrome = YES;
   _closedWithWindow = [tab respondsToSelector:@selector(closingWithWindow)] && tab.closingWithWindow;
   [SolaraCoreEarlyWindow dropPage:tab];
+}
+
+- (BOOL)replayCompleteForTab:(SolaraCoreTab *)tab {
+  if (_replayIncomplete) return NO;
+  for (NSDictionary *held in _pageState.allValues) {
+    NSString *frame = held[@"frame"];
+    if (frame.length && [tab respondsToSelector:@selector(hasLiveFrame:)] && ![tab hasLiveFrame:frame]) return NO;
+  }
+  return YES;
 }
 
 - (void)replayTo:(SolaraCoreWebView *)view tab:(SolaraCoreTab *)tab {
@@ -926,6 +940,7 @@ static NSString *ProgressLoadID(SolaraCoreTab *tab, BOOL replace = NO) {
 @implementation SolaraCoreWebView {
   SolaraCoreTab *_tab;
   NSString *_credentialURL;
+  BOOL _replayingLaunch;
   BOOL _loadedOnce;
   BOOL _hookPageLoading;
   BOOL _temporaryEmptyReported;
@@ -1288,7 +1303,7 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
       if (!offered.closed) [offered closeNow];
       offered = nil;
     }
-    if (offered && !offered.closed) return [self attach:offered];
+    if (offered && !offered.closed) return [self attach:offered replayComplete:NO];
   }
   NSString *kind = nil, *key = nil;
   NSRange colon = _adoptId ? [_adoptId rangeOfString:@":"] : NSMakeRange(NSNotFound, 0);
@@ -1314,7 +1329,7 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
     if (url.length) [view emit:@"constructorCaptured" payload:@{@"url" : url}];
     if (view->_extensionHost.length && url.length && controller.coreWindow) {
       if (SolaraCoreTab *tab = [controller.coreWindow openExtensionView:url profile:profile kind:view->_extensionHost])
-        return [view attach:tab];
+        return [view attach:tab replayComplete:YES];
     }
     if (standalone) controller = [SolaraCoreWindowController standaloneWindowForProfile:profile] ?: controller;
     if (!standalone && [kind isEqualToString:@"clone"] && [view cloneTab:key profile:profile]) return;
@@ -1334,7 +1349,7 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
                   if (!tab) tab = [now.coreWindow openTab:url profile:profile foreground:NO];
                   now.hostChanges--;
                   if (tab && url.length) [later emit:@"execution" payload:@{@"url" : url, @"constructor" : @YES, @"loadId" : ProgressLoadID(tab)}];
-                  if (tab) [later attach:tab];
+                  if (tab) [later attach:tab replayComplete:YES];
                 }];
       return;
     }
@@ -1349,7 +1364,7 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
     controller.hostChanges--;
     if (url.length && tab.loading) ACFieldMarkNow(view->_transferKey, @"start");
     if (tab && url.length) [view emit:@"execution" payload:@{@"url" : url, @"constructor" : @YES, @"loadId" : ProgressLoadID(tab)}];
-    if (tab) [view attach:tab];
+    if (tab) [view attach:tab replayComplete:YES];
     if (tab && url.length) [view focusAfterLoad];
   });
 }
@@ -1369,7 +1384,7 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
   holder.hostChanges--;
   controller.hostChanges--;
   if (!tab) return NO;
-  [self attach:tab];
+  [self attach:tab replayComplete:NO];
   return YES;
 }
 
@@ -1535,11 +1550,13 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
   NSString *transferred = launch.url ?: tab.url;
   _transferredURL = _pendingURL.length ? nil : transferred;
   if (SamePage(_pendingURL, transferred)) _pendingURL = nil;
-  [self attach:tab];
+  _replayingLaunch = launch != nil;
+  [self attach:tab replayComplete:[launch replayCompleteForTab:tab]];
   if (launch) {
     _loadedOnce = YES;
     _requestedURL = launch.url;
     [launch replayTo:self tab:tab];
+    _replayingLaunch = NO;
     [self focusAfterLoad];
   }
   return YES;
@@ -1561,7 +1578,7 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
   if (_tabIndex >= 0) [self placeTab];
 }
 
-- (void)attach:(SolaraCoreTab *)tab {
+- (void)attach:(SolaraCoreTab *)tab replayComplete:(BOOL)complete {
   if (TraceVisibility()) NSLog(@"[solaracore-vis] %@ attach tab=%d visible=%d", _transferKey, (int)tab.tabId, _visible);
   const BOOL shownEarly = [SolaraCoreEarlyWindow holdsPage:tab];
   [LiveViews() addObject:self];
@@ -1569,7 +1586,7 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
   [self invalidateQueuedProgress];
   _tab = tab;
   NSView *page = tab.view;
-  if (page) [self emit:@"physicalPage" payload:@{@"page" : page, @"loadId" : ProgressLoadID(tab)}];
+  if (page) [self emit:@"physicalPage" payload:@{@"page" : page, @"loadId" : ProgressLoadID(tab), @"replayComplete" : @(complete)}];
   tab.delegate = self;
   [SolaraCoreTabs setView:self forTab:tab];
   [self markTemporary];
@@ -3403,7 +3420,7 @@ static BOOL PinnedLinkGestureBypassed() {
       break;
     }
   }
-  [self emit:@"documentCommitted" payload:@{@"url" : committedURL, @"title" : committedTitle}];
+  [self emit:@"documentCommitted" payload:@{@"url" : committedURL, @"title" : committedTitle, @"replayed" : @(_replayingLaunch)}];
   [SolaraCoreHost extensionInstallRequesterInvalidated:solaracore_host::BrowserId(tab)];
   [self resetUnreadSignals];
   ACFieldMarkNow(_transferKey, @"commit");
@@ -3520,6 +3537,9 @@ static BOOL PinnedLinkGestureBypassed() {
   } else if ([kind isEqualToString:@"hello"]) {
     PeekTrace(@{@"event" : @"hello", @"main" : @(main), @"frame" : frameId ?: @"", @"url" : Text(dict, @"url", 8192) ?: @""});
     if (main) [self resetPageMedia];
+    else [self retireMediaFrame:frameId];
+    if (main && !_replayingLaunch && Flag(dict, @"fresh"))
+      [self emit:@"pageMessage" payload:@{@"kind" : @"freshDocument", @"data" : @YES}];
     if (main && !_pageScriptGreeted) {
       _pageScriptGreeted = YES;
       [self queueNavigation];
@@ -3539,6 +3559,7 @@ static BOOL PinnedLinkGestureBypassed() {
     [self callFrame:frameId kind:@"peekConfig" json:PeekConfigJSON()];
   } else if ([kind isEqualToString:@"peekGone"]) {
     [self forgetScriptFrame:frameId];
+    [self retireMediaFrame:frameId];
   } else if ([kind isEqualToString:@"peekTrace"] && dict) {
     PeekTrace(@{@"event" : @"page", @"main" : @(main), @"page" : dict});
   } else if ([kind isEqualToString:@"selection"] && main) {
@@ -3570,21 +3591,30 @@ static BOOL PinnedLinkGestureBypassed() {
       [self emit:@"pageMessage" payload:@{@"kind" : @"scroll", @"data" : @{@"state" : state}}];
   } else if ([kind isEqualToString:@"drm"] && dict) {
     [self emit:@"pageMessage" payload:@{@"kind" : @"drm", @"data" : @{@"keySystem" : Text(dict, @"keySystem", 64) ?: @"", @"main" : @(main)}}];
+  } else if ([kind isEqualToString:@"anyPlaying"]) {
+    if (!frameId.length || ![dict[@"anyPlaying"] isKindOfClass:NSNumber.class] ||
+        CFGetTypeID((__bridge CFTypeRef)dict[@"anyPlaying"]) != CFBooleanGetTypeID()) {
+      [self emit:@"nowPlaying" payload:@{}];
+      return;
+    }
+    if (!_nowPlaying) _nowPlaying = [NSMutableDictionary dictionary];
+    NSMutableDictionary *report = [_nowPlaying[frameId] mutableCopy] ?: [NSMutableDictionary dictionary];
+    report[@"anyPlaying"] = dict[@"anyPlaying"];
+    _nowPlaying[frameId] = report;
+    [self publishNowPlaying];
   } else if ([kind isEqualToString:@"nowPlaying"]) {
+    if (![json isEqualToString:@"null"] &&
+        (![@[ @"playing", @"paused", @"none" ] containsObject:dict[@"playbackState"] ?: @""] ||
+         ![dict[@"anyPlaying"] isKindOfClass:NSNumber.class] ||
+         CFGetTypeID((__bridge CFTypeRef)dict[@"anyPlaying"]) != CFBooleanGetTypeID())) {
+      [self emit:@"nowPlaying" payload:@{}];
+      return;
+    }
     if (!_nowPlaying) _nowPlaying = [NSMutableDictionary dictionary];
     if (dict) _nowPlaying[frameId] = NowPlayingState(dict, main);
     else [_nowPlaying removeObjectForKey:frameId];
-    _nowPlayingFrame = dict ? frameId : _nowPlaying.allKeys.firstObject;
-    NSDictionary<NSString *, NSDictionary *> *frames = _nowPlaying;
-    NSInteger (^rank)(NSString *) = ^NSInteger(NSString *f) {
-      NSDictionary *np = f ? frames[f] : nil;
-      return ([np[@"controllable"] boolValue] ? 4 : 0) + ([np[@"playbackState"] isEqual:@"playing"] ? 2 : 0) + ([np[@"main"] boolValue] ? 1 : 0);
-    };
-    for (NSString *f in _nowPlaying)
-      if (rank(f) > rank(_nowPlayingFrame)) _nowPlayingFrame = f;
-    NSMutableDictionary *state = [_nowPlaying[_nowPlayingFrame ?: @""] mutableCopy];
-    [state removeObjectsForKeys:@[ @"frame", @"main" ]];
-    [self emit:@"nowPlaying" payload:@{@"state" : state ?: NSNull.null}];
+    _nowPlayingFrame = dict ? frameId : nil;
+    [self publishNowPlaying];
   } else if ([kind isEqualToString:@"theme"]) {
     if (!main || !dict) return;
     NSString *color = [dict[@"color"] isKindOfClass:NSString.class] ? Text(dict, @"color", 64) : nil;
@@ -3819,11 +3849,38 @@ static NSString *LinkKeyAction(NSString *key) {
   [self emit:@"windowClose" payload:payload];
 }
 
+- (void)retireMediaFrame:(NSString *)frameId {
+  if (!_nowPlaying[frameId]) return;
+  [_nowPlaying removeObjectForKey:frameId];
+  [self publishNowPlaying];
+}
+
+- (void)publishNowPlaying {
+  if ([_tab respondsToSelector:@selector(hasLiveFrame:)]) {
+    for (NSString *key in _nowPlaying.allKeys)
+      if (![_tab hasLiveFrame:key]) [_nowPlaying removeObjectForKey:key];
+  }
+  if (!_nowPlaying[_nowPlayingFrame ?: @""][@"playbackState"]) _nowPlayingFrame = nil;
+  NSDictionary<NSString *, NSDictionary *> *frames = _nowPlaying;
+  NSInteger (^rank)(NSString *) = ^NSInteger(NSString *f) {
+    NSDictionary *np = f ? frames[f] : nil;
+    return ([np[@"controllable"] boolValue] ? 4 : 0) + ([np[@"playbackState"] isEqual:@"playing"] ? 2 : 0) + ([np[@"main"] boolValue] ? 1 : 0);
+  };
+  for (NSString *f in _nowPlaying)
+    if (_nowPlaying[f][@"playbackState"] && (!_nowPlayingFrame || rank(f) > rank(_nowPlayingFrame))) _nowPlayingFrame = f;
+  NSMutableDictionary *state = [_nowPlaying[_nowPlayingFrame ?: @""] mutableCopy];
+  [state removeObjectsForKeys:@[ @"frame", @"main" ]];
+  BOOL anyPlaying = NO;
+  for (NSDictionary *report in frames.allValues)
+    if ([report[@"anyPlaying"] boolValue]) anyPlaying = YES;
+  [self emit:@"nowPlaying" payload:@{@"state" : state ?: NSNull.null, @"anyPlaying" : @(anyPlaying)}];
+}
+
 - (void)resetPageMedia {
   const BOOL hadNowPlaying = _nowPlaying.count > 0;
   [_nowPlaying removeAllObjects];
   _nowPlayingFrame = nil;
-  if (hadNowPlaying) [self emit:@"nowPlaying" payload:@{@"state" : NSNull.null}];
+  if (hadNowPlaying) [self emit:@"nowPlaying" payload:@{@"state" : NSNull.null, @"anyPlaying" : @NO}];
 }
 
 - (void)tab:(SolaraCoreTab *)tab rendererGone:(NSString *)status code:(int)code {

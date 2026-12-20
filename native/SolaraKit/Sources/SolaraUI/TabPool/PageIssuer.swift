@@ -71,7 +71,9 @@ public final class PageHostBinding {
   public fileprivate(set) var eventSeq = 0
   public fileprivate(set) var documentRevision = 0
   fileprivate var firstDeliveryRuntimeID: UUID?
+  fileprivate var nativeProtection = false
   fileprivate var protectionHistoryLost = false
+  fileprivate var freshDocumentRevision: Int?
   public fileprivate(set) var navigation: JSONValue?
   fileprivate var navigationPresentation: NavigationPresentation?
   public fileprivate(set) var establishmentSerial = 0
@@ -266,10 +268,9 @@ public final class PageIssuer {
     let snapshotConfigured = registry.configureSnapshot { [weak self] capture in
       guard let self else { return [] }
       return self.store.sequence {
-        for binding in self.bindings.values { _ = self.ensurePageEstablished(binding) }
         return capture().compactMap { descriptor in
           guard let binding = self.registrations[descriptor.registration] else { return descriptor.sessionGeneration == nil ? descriptor : nil }
-          guard self.currentInScope(binding, requirePage: true),
+          guard self.ensurePageEstablished(binding), self.currentInScope(binding, requirePage: true),
             let snapshot = try? self.store.pageHostSnapshotInScope(binding.tabId, generation: binding.sessionGeneration) else { return nil }
           var copy = descriptor
           copy.runtimeState = self.runtimeState(binding)
@@ -340,6 +341,7 @@ public final class PageIssuer {
       guard protectionRuntimeID != id else { return false }
       if let old = protectionRuntimeID { endRuntime(old) }
       let replaced = hasBegunRuntime
+      for binding in bindings.values where binding.nativeProtection { binding.protectionHistoryLost = true }
       protectionRuntimeID = id
       hasBegunRuntime = true
       publishProtectionInScope()
@@ -364,17 +366,34 @@ public final class PageIssuer {
     }
   }
 
+  private static let protectionEvents: Set<String> = [
+    "onReady", "onNavigationChange", "onMedia", "onDocumentCommitted", "onDiscarded", "onPagePhysical",
+    "onNowPlaying", "onPictureInPicture", "onDisplayMediaRequest", "onMediaAccess", "onFullscreen",
+    "onCrashed", "onUnresponsive", "onResponsive", "onPageMessage", "onDownloadNavigation", "onLoadError"
+  ]
+
+  public func lostEvent(_ binding: PageHostBinding, name: String) {
+    guard Self.protectionEvents.contains(name) else { return }
+    store.sequence {
+      guard bindings[binding.tabId] === binding, !binding.retired else { return }
+      binding.protectionHistoryLost = true
+      binding.documentRevision &+= 1
+      publishDocument(binding)
+      publishProtectionInScope(binding)
+    }
+  }
+
   public func noteDelivery(_ binding: PageHostBinding, runtimeID: UUID?, eventName: String? = nil) {
     store.sequence {
-      guard currentInScope(binding, requirePage: true), !binding.protectionHistoryLost else { return }
-      if runtimeID == nil, let eventName,
+      guard currentInScope(binding, requirePage: true) else { return }
+      if runtimeID == nil, !binding.nativeProtection, let eventName,
         !["onNowPlaying", "onPictureInPicture", "onDisplayMediaRequest", "onMediaAccess", "onFullscreen",
           "onCrashed", "onUnresponsive", "onResponsive", "onPageMessage"].contains(eventName) { return }
       guard let runtimeID, binding.host != .reactNative || binding.runtimeID == runtimeID else {
-        binding.protectionHistoryLost = true
-        publishProtectionInScope(binding)
+        lostEvent(binding, name: eventName ?? "onReady")
         return
       }
+      guard !binding.protectionHistoryLost else { return }
       if binding.firstDeliveryRuntimeID == nil { binding.firstDeliveryRuntimeID = runtimeID }
       if let current = protectionRuntimeID, current != runtimeID { binding.protectionHistoryLost = true }
       publishProtectionInScope(binding)
@@ -405,9 +424,12 @@ public final class PageIssuer {
 
   public func protectionKnown(_ binding: PageHostBinding) -> Bool {
     store.sequence {
-      currentInScope(binding, requirePage: true) &&
-        (binding.host != .reactNative || binding.windowId == binding.mountedWindowId) &&
-        !binding.protectionHistoryLost &&
+      guard currentInScope(binding, requirePage: true), !binding.protectionHistoryLost else { return false }
+      if binding.nativeProtection {
+        guard !mediaEnded, let key = binding.physicalIdentity, let execution = nativeExecutions[key] else { return false }
+        return execution.binding === binding && execution.page != nil
+      }
+      return (binding.host != .reactNative || binding.windowId == binding.mountedWindowId) &&
         protectionRuntimeID != nil && binding.firstDeliveryRuntimeID == protectionRuntimeID
     }
   }
@@ -462,7 +484,7 @@ public final class PageIssuer {
   }
 
   public func attach(tabId: String, engine: PageEngine, host: PageHost, owner: AnyObject, runtimeID: UUID? = nil, nativeTag: Int? = nil,
-    context: PageHostContext, executedNavigationSeq: Int? = nil,
+    nativeProtection: Bool = false, context: PageHostContext, executedNavigationSeq: Int? = nil,
     onCreated: @escaping @MainActor (PageHostBinding, Bool) -> Void = { _, _ in },
     onClearNewTabShown: @escaping @MainActor (PageHostBinding, PageIssueGuard) -> Void = { _, _ in },
     onNeedsFollow: @escaping @MainActor (PageHostBinding) -> Void = { _ in },
@@ -486,6 +508,8 @@ public final class PageIssuer {
         _ = self.ensurePageEstablished(binding)
         self.issueInScope(tabId: tabId, identity: binding.identity, command: command, completion: finish)
       }
+      binding.nativeProtection = nativeProtection && host == .pooled && engine == .chromium && !hasBegunRuntime &&
+        (tab.adoptId ?? "").isEmpty
       binding.protectionHistoryLost = hasBegunRuntime && protectionRuntimeID == nil
       binding.setRegistration(registration)
       bindings[tabId] = binding
@@ -709,53 +733,121 @@ public final class PageIssuer {
     pooledPresentationEvents.contains(name)
   }
 
+  public enum EventResult: Equatable {
+    case reserved(Int), consumed, failed
+  }
+
+  public func pooledEvent(_ binding: PageHostBinding, name: String, payload: [String: Any]) -> EventResult {
+    guard JSONSerialization.isValidJSONObject(payload), let data = try? JSONSerialization.data(withJSONObject: payload),
+      let value = try? JSONValue.parse(data) else {
+      lostEvent(binding, name: name)
+      return .failed
+    }
+    return receiveEvent(binding, name: name, payload: value)
+  }
+
+  private func validProtectionEvent(_ name: String, _ value: JSONValue) -> Bool {
+    guard value.object != nil else { return false }
+    switch name {
+    case "onReady": return value["browserId"]?.int != nil && (value["tabId"] == nil || value["tabId"]?.int != nil)
+    case "onDownloadNavigation": return value["url"]?.string != nil && value["skipped"]?.bool != nil
+    case "onLoadError": return value["url"]?.string != nil && value["code"]?.int != nil
+    case "onNavigationChange":
+      return value["url"]?.string != nil && value["title"]?.string != nil &&
+        ["canGoBack", "canGoForward", "isLoading"].allSatisfy { value[$0]?.bool != nil }
+    case "onDocumentCommitted": return value["url"]?.string != nil && value["replayed"]?.bool != nil
+    case "onDiscarded": return value["url"]?.string != nil
+    case "onMedia": return value["playing"]?.bool != nil && value["muted"]?.bool != nil
+    case "onMediaAccess": return ["camera", "microphone", "screen"].allSatisfy { value[$0]?.bool != nil }
+    case "onFullscreen": return value["fullscreen"]?.bool != nil
+    case "onPictureInPicture": return ["video", "document"].contains(value["kind"]?.string ?? "") && value["active"]?.bool != nil
+    case "onNowPlaying":
+      guard let state = value["state"], value["anyPlaying"]?.bool != nil else { return false }
+      return state.isNull || ["none", "paused", "playing"].contains(state["playbackState"]?.string ?? "")
+    case "onPageMessage": return value["kind"]?.string != nil && value["data"] != nil
+    case "onDisplayMediaRequest": return value["id"]?.string?.isEmpty == false && value["origin"]?.string != nil
+    default: return true
+    }
+  }
+
   public func reserveEvent(_ binding: PageHostBinding, name: String, payload: JSONValue) -> Int? {
+    if case .reserved(let sequence) = receiveEvent(binding, name: name, payload: payload) { return sequence }
+    return nil
+  }
+
+  private func receiveEvent(_ binding: PageHostBinding, name: String, payload: JSONValue) -> EventResult {
+    if binding.nativeProtection, Self.protectionEvents.contains(name), !validProtectionEvent(name, payload) {
+      lostEvent(binding, name: name)
+      return .failed
+    }
+    if name == "onPageMessage", payload["kind"]?.string == "freshDocument", binding.nativeProtection {
+      if payload["data"]?.bool == true, !hasBegunRuntime, binding.physicalIdentity != nil,
+        binding.freshDocumentRevision == binding.documentRevision, isCurrent(binding) {
+        binding.protectionHistoryLost = false
+      }
+      binding.freshDocumentRevision = nil
+      return .consumed
+    }
+    let revision = binding.documentRevision
+    let result = processEvent(binding, name: name, payload: payload)
+    if result == .failed {
+      lostEvent(binding, name: name)
+    } else if name == "onDocumentCommitted", binding.nativeProtection, !hasBegunRuntime,
+      binding.physicalIdentity != nil, payload["replayed"]?.bool == false, binding.documentRevision == revision &+ 1 {
+      binding.protectionHistoryLost = true
+      binding.freshDocumentRevision = binding.documentRevision
+    }
+    return result
+  }
+
+  private func processEvent(_ binding: PageHostBinding, name: String, payload: JSONValue) -> EventResult {
     if name == "onActivateRequest" {
       Self.routeRendererActivation?(self, binding, payload["reason"]?.string == "pictureInPicture")
-      return nil
+      return .consumed
     }
     if name == "onNowPlaying" || name == "onPictureInPicture" {
-      store.sequence {
-        guard !mediaEnded, ensurePageEstablished(binding), currentInScope(binding, requirePage: true) else { return }
+      return store.sequence {
+        guard !mediaEnded, ensurePageEstablished(binding), currentInScope(binding, requirePage: true) else { return .failed }
         if name == "onNowPlaying" {
+          binding.runtimeState.anyPlaying = payload["anyPlaying"]?.bool == true
           binding.reportedMedia.insert(.session)
           NowPlayingStore.shared.report(tabId: binding.tabId, NowPlayingReport(json: payload))
         } else if let kind = payload["kind"]?.string, let active = payload["active"]?.bool {
           if kind == "video" || kind == "document" { binding.reportedMedia.insert(.pictureInPicture(kind)) }
           NowPlayingStore.shared.setPictureInPicture(tabId: binding.tabId, kind: kind, active: active)
         }
+        return .consumed
       }
-      return nil
     }
     if ["onDocumentCommitted", "onDiscarded", "onCrashed"].contains(name) {
-      store.sequence {
-        if currentInScope(binding, requirePage: true) {
-          binding.documentRevision &+= 1
-          if name == "onDocumentCommitted" {
-            binding.runtimeState.crashed = false
-            if let commit = PageNativeReport.report(name: name, payload: payload) { _ = report(binding, report: commit) }
-          }
-          publishDocument(binding)
+      guard store.sequence({
+        guard ensurePageEstablished(binding), currentInScope(binding, requirePage: true) else { return false }
+        binding.documentRevision &+= 1
+        publishDocument(binding)
+        if name == "onDocumentCommitted" {
+          guard let commit = PageNativeReport.report(name: name, payload: payload), report(binding, report: commit) else { return false }
+          binding.runtimeState.crashed = false
         }
-      }
+        return true
+      }) else { return .failed }
     }
-    if Self.consumePromptEvent?(self, binding, name, payload) == true { return nil }
+    if Self.consumePromptEvent?(self, binding, name, payload) == true { return .consumed }
     if name == "onOpenWindow", let request = payload.object, let consume = Self.consumePageOpen {
       store.sequence {
         guard ensurePageEstablished(binding), currentInScope(binding, requirePage: true) else { return }
         consume(self, binding, request)
       }
-      return nil
+      return .consumed
     }
     let escape = name == "onCommand" && payload["command"]?.string == "escape"
-    if name == "onWindowClose", Self.rendererCloseAllowed?(store, binding.tabId) != true { return nil }
+    if name == "onWindowClose", Self.rendererCloseAllowed?(store, binding.tabId) != true { return .consumed }
     if escape || name == "onWindowClose", store.sequence({
       guard ensurePageEstablished(binding), currentInScope(binding, requirePage: true) else { return false }
       if escape, Self.consumeLifecycleEvent?(self, binding, name, payload) == true || Self.consumePeekEscape?(self, binding) == true {
         return true
       }
       return Self.consumeLittleWindowEvent?(self, binding, name) == true
-    }) { return nil }
+    }) { return .consumed }
     let sequence = reserveEventInScope(binding, name: name, payload: payload)
     if !mediaEnded, sequence != nil, name == "onMediaAccess" {
       binding.reportedMedia.insert(.capture)
@@ -763,7 +855,7 @@ public final class PageIssuer {
         : payload["camera"]?.bool == true || payload["microphone"]?.bool == true ? .camera : nil
       NowPlayingStore.shared.setCapture(tabId: binding.tabId, kind)
     }
-    if !escape, sequence != nil, Self.consumeLifecycleEvent?(self, binding, name, payload) == true { return nil }
+    if !escape, sequence != nil, Self.consumeLifecycleEvent?(self, binding, name, payload) == true { return .consumed }
     if sequence != nil {
       Self.lifecycleEvent?(self, binding, name, payload)
       for observer in Self.lifecycleObservers { observer(self, binding, name, payload) }
@@ -773,10 +865,10 @@ public final class PageIssuer {
           let options: JSONValue = ["lastClosesWindow": true, "windowClosedByChrome": .bool(payload["withWindow"]?.bool == true)]
           _ = try? store.dispatch(Command("closeTabs", [JSONValue([binding.tabId]), options]), origin: .engine)
         }
-        return nil
+        return .consumed
       }
     }
-    return sequence
+    return sequence.map(EventResult.reserved) ?? .failed
   }
 
   public func activateFromRenderer(_ binding: PageHostBinding, allowsRetained: Bool,
@@ -888,6 +980,8 @@ public final class PageIssuer {
           for (key, value) in binding.context.json { report[key] = value }
         }
         guard self.report(binding, report: .object(report)) else { return nil }
+        if binding.nativeProtection, Self.protectionEvents.contains(name),
+          store.pageFacts(binding.tabId)?.newestEventSeq != sequence { return nil }
         if name == "onReady" || name == "onMedia" {
           reconcileMute(binding, sequence: sequence, name: name, payload: payload)
         }
@@ -1027,12 +1121,15 @@ public final class PageIssuer {
     }
   }
 
-  public func associateNativePage(_ binding: PageHostBinding, page: AnyObject, loadId: UUID? = nil) {
+  public func associateNativePage(_ binding: PageHostBinding, page: AnyObject, loadId: UUID? = nil, replayComplete: Bool = false) {
     store.sequence {
       guard currentInScope(binding, requirePage: true) else { return }
       let key = ObjectIdentifier(page)
       let previous = nativeExecutions[key]
       let replaced = binding.associatedNativePage && (previous?.binding !== binding || previous?.page !== page)
+      if binding.nativeProtection && (!replayComplete || replaced || (previous?.page === page && previous?.binding !== binding)) {
+        lostEvent(binding, name: "onPagePhysical")
+      }
       if replaced {
         resetProgress(binding, cancelled: true)
         binding.progressExecution = nil
@@ -1063,7 +1160,7 @@ public final class PageIssuer {
         return previous.id
       }
       nativeExecutions[key] = NativeExecution(page: page, binding: binding, id: physicalReceipt ?? UUID())
-      if replaced { binding.documentRevision &+= 1 }
+      if replaced && !binding.nativeProtection { binding.documentRevision &+= 1 }
       publishDocument(binding)
       if replaced {
         for observer in Self.lifecycleObservers { observer(self, binding, "onPagePhysicalReplaced", .null) }

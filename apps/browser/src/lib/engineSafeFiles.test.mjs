@@ -42,7 +42,7 @@ test("host leaves saved-history reads available and falls back to opening a tab 
   assert.ok(ensure.includes("RestoreSavedHistory("));
   const consume = ensure.slice(ensure.indexOf('call:@"ac_tab_restore_take"'), ensure.indexOf("const BOOL userInitiated"));
   assert.ok(consume.includes('if (!tab) tab = [now.coreWindow openTab:url profile:profile foreground:NO];'));
-  assert.ok(consume.includes('if (tab) [later attach:tab];'));
+  assert.ok(consume.includes('if (tab) [later attach:tab replayComplete:YES];'));
 });
 
 let status = { active: false };

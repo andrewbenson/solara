@@ -348,7 +348,9 @@ public enum QuitDriver {
     return JSONValue.object(["error": .string("test instances only")]).text()
   }
   guard let tabSleep = NativeStore.shared?.tabSleep else { return JSONValue.object(["error": .string("no native store")]).text() }
-  if action == "status" { return JSONValue.object(["running": .bool(tabSleep.isRunning)]).text() }
+  if action == "status" {
+    return JSONValue.object(["running": .bool(tabSleep.isRunning), "launchGraceMs": .number(tabSleep.launchGraceRemaining)]).text()
+  }
   if action == "sweep" {
     let slept = await tabSleep.sweepNow()
     return JSONValue.object(["running": .bool(tabSleep.isRunning), "slept": .array(slept.map { .string($0) })]).text()

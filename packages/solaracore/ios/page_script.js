@@ -73,8 +73,7 @@
     listenFor(m, 0);
   };
   const isPlaying = (m) => !m.paused && !m.ended;
-  const pickMedia = () => {
-    const all = [...document.querySelectorAll("video,audio")];
+  const pickMedia = (all = [...document.querySelectorAll("video,audio")]) => {
     if (active && !all.includes(active) && tracked.has(active)) all.push(active);
     const current = all.includes(active) ? active : null;
     return (
@@ -92,25 +91,43 @@
       return null;
     }
   };
+  const encoder = new TextEncoder();
+  let textBuffer;
+  const mediaText = (value) => value.slice(0, encoder.encodeInto(value, textBuffer ??= new Uint8Array(1024)).read);
   const artworkOf = (metadata) => {
     const art = metadata && metadata.artwork;
     if (!art || !art.length) return null;
     const size = (a) => Math.max(0, ...String(a.sizes || "0x0").split(/\s+/).map((s) => parseInt(s, 10) || 0));
-    return absolute([...art].sort((a, b) => size(b) - size(a))[0].src);
+    for (const image of [...art].sort((a, b) => size(b) - size(a))) {
+      if (image.src.length > 262144) continue;
+      const url = absolute(image.src);
+      if (url && url.length <= 262144 && encoder.encode(url).length <= 262144) return url;
+    }
+    return null;
   };
   let lastNowPlaying = "";
+  let lastPlaying;
+  let mediaHidden = false;
   const reportNowPlaying = later(() => {
-    const el = pickMedia();
+    if (mediaHidden) return;
+    const all = [...document.querySelectorAll("video,audio")];
+    const el = pickMedia(all);
+    const anyPlaying = all.some(isPlaying) || [...playingMedia].some(isPlaying) || session?.playbackState === "playing";
+    if (lastPlaying !== anyPlaying) {
+      if (send("anyPlaying", { frame, anyPlaying }) === false) return;
+      lastPlaying = anyPlaying;
+    }
     const md = session && session.metadata;
     let state = null;
-    if (el || md) {
+    if (el || md || anyPlaying) {
       const duration = positionState?.duration ?? el?.duration;
       const sessionState = session ? session.playbackState : "none";
       state = {
         frame,
-        title: md?.title || document.title || "",
-        artist: md?.artist || "",
-        album: md?.album || "",
+        anyPlaying,
+        title: mediaText(md?.title || document.title || ""),
+        artist: mediaText(md?.artist || ""),
+        album: mediaText(md?.album || ""),
         artwork: artworkOf(md),
         playbackState: sessionState !== "none" ? sessionState : el ? (el.paused || el.ended ? "paused" : "playing") : "none",
         position: positionState?.position ?? el?.currentTime ?? 0,
@@ -120,17 +137,29 @@
         actions: [...actions.keys()],
         controllable: !!el && heard.has(el) && (sessionState !== "none" || !oneShot(el)),
       };
-      if (!state.title && !el) state = null;
+      if (!state.title && !el && !anyPlaying) state = null;
     }
     const json = serialize(state && { ...state, position: Math.round(state.position) });
     if (json === lastNowPlaying) return;
-    lastNowPlaying = json;
-    send("nowPlaying", state && { ...state, timestamp: Date.now() });
+    const report = state && { ...state, timestamp: Date.now() };
+    const payload = serialize(report);
+    if (payload.length > 524288 || encoder.encode(payload).length > 524288) return;
+    if (post("nowPlaying", payload) !== false) lastNowPlaying = json;
   }, 100);
   let blockAutoplay = false;
   let pipTrace = false;
   let pipHandlerSet = null;
   const playingMedia = new Set();
+  addEventListener("pagehide", (event) => {
+    if (event.isTrusted) mediaHidden = true;
+  });
+  addEventListener("pageshow", (event) => {
+    if (!event.isTrusted || !event.persisted) return;
+    mediaHidden = false;
+    lastPlaying = undefined;
+    lastNowPlaying = "";
+    reportNowPlaying();
+  });
   const onMediaEvent = (e) => {
     const m = e.target;
     if (!(m instanceof HTMLMediaElement)) return;
@@ -771,7 +800,7 @@
     if (config.broadThemeObserver) broadThemeObserver = true;
     if (typeof config.selectionPopover === "boolean" && handlers.selectionPopover) handlers.selectionPopover(config.selectionPopover);
   };
-  send("hello", { top: isTop, url: location.href });
+  send("hello", { top: isTop, url: location.href, fresh: document.prerendering === false && performance.getEntriesByType("navigation")[0]?.activationStart === 0 });
 
   const receive = (kind, json) => {
     const handler = handlers[kind];

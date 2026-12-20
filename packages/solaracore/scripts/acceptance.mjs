@@ -3402,6 +3402,8 @@ try {
     const out = {};
     try {
       out.status = await until("the native runner running", async () => ((await dev("status")).running === true ? true : null), 10000).catch(async () => dev("status"));
+      const grace = (await dev("status")).launchGraceMs;
+      if (grace > 0) await sleep(grace + 100);
       const plain = await openTab(`${base}/b?native-sleep-plain`, "Page B", true);
       opened.push(plain.id);
       const closing = await openTab(`${base}/c?native-sleep-closed`, "Page C", true);

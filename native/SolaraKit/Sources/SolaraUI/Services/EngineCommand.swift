@@ -41,8 +41,9 @@ public enum EngineCommand {
     let fields = forSleep ? """
       const ignored = new Set(["hidden", "submit", "button", "reset", "image", "search", "checkbox", "radio", "range", "color"]);
       for (const field of doc.querySelectorAll("input, textarea")) {
-        if (field.disabled || field.readOnly) continue;
-        if (field.type === "file" ? field.files?.length : !ignored.has(field.type) && field.value && field.value !== field.defaultValue) return true;
+        if (field.type === "file" && field.files?.length) return true;
+        if (field.disabled || field.readOnly || field.type === "file") continue;
+        if (!ignored.has(field.type) && field.value !== field.defaultValue) return true;
       }
       """ : """
       const fields = doc.querySelectorAll('input:not([type=hidden]):not([type=password]):not([type=submit]):not([type=button]), textarea, select');
@@ -58,11 +59,18 @@ public enum EngineCommand {
       """
     let editable = forSleep ? " && active.textContent.trim()" : ""
     let check = forSleep ? """
-      const frameHasWork = frame => typeof frame.onbeforeunload === "function" || dirty(frame.document);
-      let unsaved = frameHasWork(window);
-      for (let i = 0; !unsaved && i < window.frames.length; i++) {
-        try { unsaved = frameHasWork(window.frames[i]); } catch {}
-      }
+      let visited = 0;
+      const frameHasWork = (frame, depth) => {
+        if (depth >= 16 || ++visited >= 256) return true;
+        let doc;
+        try { doc = frame.document; } catch (error) { if (error.name !== "SecurityError") return true; }
+        if (doc && (typeof frame.onbeforeunload === "function" || dirty(doc))) return true;
+        for (let i = 0; i < frame.frames.length; i++) {
+          if (frameHasWork(frame.frames[i], depth + 1)) return true;
+        }
+        return false;
+      };
+      const unsaved = frameHasWork(window, 0);
       """ : "const unsaved = dirty(document);"
     return """
     (() => {

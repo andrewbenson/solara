@@ -1,4 +1,5 @@
 import AppKit
+import JavaScriptCore
 import SolaraModel
 @testable import SolaraStore
 @testable import SolaraUI
@@ -22,6 +23,10 @@ import Testing
     let pages = PageRegistry()
     let notifications = NotificationCenter()
     var now: Double = 0
+    var engineDownloads: [[String: Any]] = []
+    var fullSnapshots = 0
+    var beforeWork: (() -> Void)?
+    var scans: [String] = []
     var commands: [String: [PageCommand]] = [:]
     var replies: [String: Result<PageValue, PageRegistryError>] = [:]
     var workReply: PageValue = .string("false")
@@ -33,9 +38,13 @@ import Testing
     var timerCancelled = false
     var epoch = 0
 
-    init(count: Int = 1, pinned: Bool = false, backgroundSplit: Bool = false, registerPages: Bool = true) throws {
+    init(count: Int = 1, pinned: Bool = false, backgroundSplit: Bool = false, registerPages: Bool = true, otherProfile: Bool = false) throws {
       var state = BrowserState()
       let profile = BrowserState.defaultProfile.id
+      if otherProfile {
+        state.profiles["other"] = Profile(id: "other", name: "Other", color: "plum", icon: nil, createdAt: 1)
+        state.profileOrder.append("other")
+      }
       var window = BrowserWindow(id: "window", profileId: profile, incognito: false, frame: nil, createdAt: 0)
       window.tabIds = ["active"]
       window.activeTabIds[profile] = "active"
@@ -44,7 +53,7 @@ import Testing
       state.tabs[active.id] = active
       for index in 0..<count {
         let id = "target\(index)"
-        var tab = Tab(id: id, windowId: window.id, profileId: profile, url: "https://\(id).example/", now: Double(index))
+        var tab = Tab(id: id, windowId: window.id, profileId: otherProfile && index.isMultiple(of: 2) ? "other" : profile, url: "https://\(id).example/", now: Double(index))
         tab.navigation = Navigation(url: tab.url, seq: 2 + Double(index))
         tab.pinned = pinned
         if pinned { tab.pinnedUrl = tab.url }
@@ -61,14 +70,17 @@ import Testing
       store = Store(state: state)
       epoch = store.registerKeepAliveRuntime()
       if registerPages {
-        #expect(pages.configureSnapshot { capture in
-          capture().map { descriptor in
+        let configured = pages.configureSnapshot { [unowned self] capture in
+          let captured = capture()
+          if captured.count > 1 { fullSnapshots += 1 }
+          return captured.map { descriptor in
             var descriptor = descriptor
             descriptor.protectionKnown = true
             descriptor.documentRevision = 0
             return descriptor
           }
-        })
+        }
+        #expect(configured)
       }
       for index in 0..<count {
         let id = "target\(index)"
@@ -88,6 +100,7 @@ import Testing
           beforeReasons?(id)
           finish(replies[id] ?? .success(.array([])))
         } else if command == workProbe {
+          beforeWork?()
           finish(.success(workReply))
         } else {
           finish(.success(.string(outcomes[id] ?? "discarded")))
@@ -105,10 +118,14 @@ import Testing
         "reveal": ["fullscreen": false, "crashed": false, "unresponsive": false, "scrolledDown": false, "sharing": false]])
     }
 
-    func runner(idleMs: Double = 0, protectedRecent: Int = 0, perSweep: Int = 6) -> TabSleepRunner {
+    func runner(idleMs: Double = 0, protectedRecent: Int = 0, perSweep: Int = 6, launchTime: Double = -300_000) -> TabSleepRunner {
       TabSleepRunner(store: store, pages: pages,
         policy: .init(idleMs: idleMs, protectedRecent: protectedRecent, perSweep: perSweep),
-        clock: { [unowned self] in now }, initiallyActive: true,
+        clock: { [unowned self] in now }, launchTime: launchTime,
+        downloadsClear: { [unowned self] profile in
+          scans.append(profile)
+          return TabSleepRunner.downloadsAreClear(["downloads": profile.isEmpty ? engineDownloads : []])
+        }, initiallyActive: true,
         notificationCenter: notifications,
         schedule: { [unowned self] interval, tick in
           scheduledInterval = interval
@@ -116,6 +133,234 @@ import Testing
           return { [weak self] in self?.timerCancelled = true }
         }, observePressure: { _ in {} },
         pendingPermission: { [unowned self] in pendingPermission.contains($0.tabID) })
+    }
+  }
+
+  @Test(arguments: ["onReady", "onNavigationChange", "onMedia", "onDocumentCommitted", "onDiscarded", "onNowPlaying", "onPictureInPicture", "onDisplayMediaRequest", "onMediaAccess", "onFullscreen", "onCrashed", "onUnresponsive", "onResponsive", "onPageMessage", "runtime"])
+  func unknownNativeHistoryNeverBecomesEligible(_ lost: String) async throws {
+    let fixture = try Fixture(registerPages: false)
+    let issuer = PageIssuer(store: fixture.store, registry: fixture.pages)
+    let owner = NSObject()
+    let page = NSObject()
+    defer { withExtendedLifetime((owner, page)) {} }
+    let tab = try #require(fixture.store.state.tabs["target0"])
+    let binding = try #require(issuer.attach(tabId: tab.id, engine: .chromium, host: .pooled, owner: owner,
+      nativeProtection: true, context: issuer.initialContext(for: tab)) { command, finish in
+        fixture.commands[tab.id, default: []].append(command)
+        finish(.success(Self.successfulReply(command)))
+      })
+    defer { issuer.retire(binding) }
+    issuer.associateNativePage(binding, page: page, replayComplete: true)
+    #expect(issuer.report(binding, report: ["type": "ready", "browserId": 100]))
+    #expect(issuer.protectionKnown(binding))
+    if lost == "runtime" { issuer.beginRuntime(UUID()) }
+    else {
+      let revision = binding.documentRevision
+      #expect(issuer.pooledEvent(binding, name: lost, payload: ["bad": Double.nan]) == .failed)
+      #expect(binding.documentRevision == revision + 1)
+    }
+    _ = issuer.reserveEvent(binding, name: "onResponsive", payload: [:])
+    #expect(!issuer.protectionKnown(binding))
+    let runner = fixture.runner()
+    #expect(runner.start())
+    defer { runner.stop() }
+    runner.setMemoryPressure(.critical)
+    #expect(await runner.sweep().isEmpty)
+    #expect(!(await runner.sleepOnRequest(tab.id)))
+    #expect(fixture.commands.isEmpty)
+  }
+
+  @Test(arguments: ["replay", "onReady", "onNavigationChange", "onDocumentCommitted", "onDiscarded", "onMedia",
+    "onMediaAccess", "onFullscreen", "onNowPlaying", "onPictureInPicture", "onPageMessage", "onDisplayMediaRequest",
+    "onDownloadNavigation", "onLoadError"])
+  func onlyAFreshDocumentRecoversIncompleteHistory(_ cause: String) throws {
+    let fixture = try Fixture(registerPages: false)
+    let issuer = PageIssuer(store: fixture.store, registry: fixture.pages)
+    let owner = NSObject(), page = NSObject()
+    defer { withExtendedLifetime((owner, page)) {} }
+    let tab = try #require(fixture.store.state.tabs["target0"])
+    let binding = try #require(issuer.attach(tabId: tab.id, engine: .chromium, host: .pooled, owner: owner,
+      nativeProtection: true, context: issuer.initialContext(for: tab)) { _, _ in })
+    defer { issuer.retire(binding) }
+    issuer.associateNativePage(binding, page: page, replayComplete: cause != "replay")
+    #expect(issuer.report(binding, report: ["type": "ready", "browserId": 100]))
+    #expect(issuer.pooledEvent(binding, name: "onPictureInPicture", payload: ["kind": "video", "active": false]) == .consumed)
+    if cause != "replay" {
+      #expect(issuer.protectionKnown(binding))
+      if cause == "onMediaAccess" {
+        _ = issuer.pooledEvent(binding, name: cause, payload: ["camera": true, "microphone": false, "screen": false])
+      }
+      let revision = binding.documentRevision
+      #expect(issuer.pooledEvent(binding, name: cause, payload: [:]) == .failed)
+      #expect(binding.documentRevision > revision)
+      if cause == "onMediaAccess" { #expect(issuer.runtimeState(tabId: tab.id)?.capturing == true) }
+    }
+    _ = issuer.pooledEvent(binding, name: "onDocumentCommitted", payload: ["url": tab.url, "replayed": true])
+    _ = issuer.pooledEvent(binding, name: "onResponsive", payload: [:])
+    #expect(!issuer.protectionKnown(binding))
+    _ = issuer.pooledEvent(binding, name: "onDocumentCommitted", payload: ["url": tab.url, "replayed": false])
+    #expect(!issuer.protectionKnown(binding))
+    _ = issuer.pooledEvent(binding, name: "onPageMessage", payload: ["kind": "freshDocument", "data": true])
+    #expect(issuer.protectionKnown(binding))
+    _ = issuer.pooledEvent(binding, name: "onDocumentCommitted", payload: ["url": tab.url, "replayed": false])
+    #expect(!issuer.protectionKnown(binding))
+    issuer.lostEvent(binding, name: "onMedia")
+    _ = issuer.pooledEvent(binding, name: "onPageMessage", payload: ["kind": "freshDocument", "data": true])
+    #expect(!issuer.protectionKnown(binding))
+    issuer.endMedia()
+    let revision = binding.documentRevision
+    #expect(issuer.pooledEvent(binding, name: "onPictureInPicture", payload: ["kind": "video", "active": false]) == .failed)
+    #expect(binding.documentRevision == revision + 1)
+    #expect(!issuer.protectionKnown(binding))
+  }
+
+  @Test(arguments: ["onDocumentCommitted", "onNavigationChange", "retire"])
+  func lostDeliveryDuringWorkInvalidatesEvenARecoveredPage(_ event: String) async throws {
+    let fixture = try Fixture(registerPages: false)
+    let issuer = PageIssuer(store: fixture.store, registry: fixture.pages)
+    let owner = NSObject(), page = NSObject()
+    defer { withExtendedLifetime((owner, page)) {} }
+    let tab = try #require(fixture.store.state.tabs["target0"])
+    let binding = try #require(issuer.attach(tabId: tab.id, engine: .chromium, host: .pooled, owner: owner,
+      nativeProtection: true, context: issuer.initialContext(for: tab)) { command, finish in
+        fixture.commands[tab.id, default: []].append(command)
+        if command == Self.workProbe, let current = issuer.binding(tabId: tab.id) {
+          if event == "retire" {
+            issuer.retire(current)
+          } else {
+            #expect(issuer.pooledEvent(current, name: event, payload: [:]) == .failed)
+            _ = issuer.pooledEvent(current, name: "onDocumentCommitted", payload: ["url": tab.url, "replayed": false])
+            _ = issuer.pooledEvent(current, name: "onPageMessage", payload: ["kind": "freshDocument", "data": true])
+            #expect(issuer.protectionKnown(current))
+          }
+        }
+        finish(.success(Self.successfulReply(command)))
+      })
+    defer { issuer.retire(binding) }
+    issuer.associateNativePage(binding, page: page, replayComplete: true)
+    #expect(issuer.report(binding, report: ["type": "ready", "browserId": 100]))
+    let runner = fixture.runner()
+    #expect(runner.start())
+    defer { runner.stop() }
+    #expect(await runner.sweep().isEmpty)
+    #expect(fixture.commands[tab.id] == [.reasonsNotToSleep, Self.workProbe])
+  }
+
+  @Test func nativeHistoryFollowsThePhysicalPageAndItsRegistration() throws {
+    let fixture = try Fixture(registerPages: false)
+    let issuer = PageIssuer(store: fixture.store, registry: fixture.pages)
+    let owners = [NSObject(), NSObject(), NSObject()]
+    let page = NSObject()
+    let fresh = NSObject()
+    defer { withExtendedLifetime((owners, page, fresh)) {} }
+    func attach(_ index: Int, _ physical: NSObject) throws -> PageHostBinding {
+      let tab = try #require(fixture.store.state.tabs["target0"])
+      let binding = try #require(issuer.attach(tabId: "target0", engine: .chromium, host: .pooled, owner: owners[index], nativeProtection: true, context: issuer.initialContext(for: tab)) { command, finish in
+        finish(.success(Self.successfulReply(command)))
+      })
+      issuer.associateNativePage(binding, page: physical, replayComplete: true)
+      #expect(issuer.report(binding, report: ["type": "ready", "browserId": JSONValue(100 + index)]))
+      return binding
+    }
+    let original = try attach(0, page)
+    let destination = try #require(try fixture.store.dispatch(Command("createWindow", [])).result?.string)
+    _ = try fixture.store.dispatch(Command("moveTabsToWindow", [["target0"], .string(destination)]))
+    #expect(issuer.protectionKnown(original))
+    _ = issuer.reserveEvent(original, name: "onMediaAccess", payload: ["camera": true, "screen": false, "microphone": false])
+    #expect(issuer.runtimeState(tabId: "target0")?.capturing == true)
+    let transferred = try attach(1, page)
+    #expect(!issuer.protectionKnown(original))
+    #expect(!issuer.protectionKnown(transferred))
+    _ = issuer.reserveEvent(transferred, name: "onCrashed", payload: [:])
+    let recreated = try attach(2, fresh)
+    defer { issuer.retire(recreated) }
+    #expect(!issuer.protectionKnown(transferred))
+    #expect(issuer.protectionKnown(recreated))
+    issuer.associateNativePage(recreated, page: page)
+    #expect(!issuer.protectionKnown(recreated))
+  }
+
+  @Test func pooledPageWithNativeHistorySleepsWithoutAJavaScriptRuntime() async throws {
+    let fixture = try Fixture(registerPages: false)
+    let issuer = PageIssuer(store: fixture.store, registry: fixture.pages)
+    let owner = NSObject()
+    let page = NSObject()
+    defer { withExtendedLifetime((owner, page)) {} }
+    let context = PageHostContext(navigationSeq: 2, contextRevision: 1, wasNewTab: false, newTabShownUrl: nil)
+    let binding = try #require(issuer.attach(tabId: "target0", engine: .chromium, host: .pooled, owner: owner, nativeProtection: true, context: context) { command, finish in
+      fixture.commands["target0", default: []].append(command)
+      finish(.success(Self.successfulReply(command)))
+    })
+    #expect(!issuer.protectionKnown(binding))
+    issuer.associateNativePage(binding, page: page, replayComplete: true)
+    #expect(issuer.report(binding, report: ["type": "ready", "browserId": 100]))
+    defer { issuer.retire(binding) }
+    let runner = fixture.runner(idleMs: 900_000)
+    runner.start()
+    defer { runner.stop() }
+    #expect(await runner.sweep() == [])
+    #expect(fixture.commands.isEmpty)
+    #expect(issuer.protectionKnown(binding))
+    let descriptor = try #require(fixture.pages.descriptors.first)
+    if !ReactNativeLaunch.startsThisLaunch { #expect(!runner.canFreeze(descriptor)) }
+    runner.setMemoryPressure(.critical)
+    #expect(await runner.sweep() == ["target0"])
+    #expect(fixture.commands["target0"] == [.reasonsNotToSleep, Self.workProbe, .sleepIfEligible(false)])
+  }
+
+  @Test(arguments: ["camera", "microphone", "screen", "onFullscreen", "onUnresponsive", "onCrashed", "onNowPlaying", "onPictureInPicture", "otherStream", "activityOnly", "download", "draft", "upload"])
+  func nativeProtectionKeepsBusyPooledPageAwake(_ reason: String) async throws {
+    let fixture = try Fixture(registerPages: false)
+    let issuer = PageIssuer(store: fixture.store, registry: fixture.pages)
+    let owner = NSObject()
+    let page = NSObject()
+    defer { withExtendedLifetime((owner, page)) {} }
+    let context = PageHostContext(navigationSeq: 2, contextRevision: 1, wasNewTab: false, newTabShownUrl: nil)
+    let binding = try #require(issuer.attach(tabId: "target0", engine: .chromium, host: .pooled, owner: owner, nativeProtection: true, context: context) { command, finish in
+      fixture.commands["target0", default: []].append(command)
+      if command == Self.workProbe && ["draft", "upload"].contains(reason) { finish(.success(.string("true"))) }
+      else { finish(.success(Self.successfulReply(command))) }
+    })
+    defer { issuer.retire(binding) }
+    issuer.associateNativePage(binding, page: page, replayComplete: true)
+    #expect(issuer.report(binding, report: ["type": "ready", "browserId": 100]))
+    switch reason {
+    case "camera", "microphone", "screen":
+      _ = issuer.reserveEvent(binding, name: "onMediaAccess", payload: ["camera": .bool(reason == "camera"), "microphone": .bool(reason == "microphone"), "screen": .bool(reason == "screen")])
+    case "onFullscreen":
+      _ = issuer.reserveEvent(binding, name: reason, payload: ["fullscreen": true])
+    case "activityOnly":
+      #expect(issuer.pooledEvent(binding, name: "onNowPlaying", payload: ["anyPlaying": true, "state": NSNull()]) == .consumed)
+    case "onNowPlaying", "otherStream":
+      #expect(issuer.pooledEvent(binding, name: "onNowPlaying", payload: ["anyPlaying": true,
+        "state": ["playbackState": reason == "otherStream" ? "paused" : "playing", "title": "Fixture"]]) == .consumed)
+    case "onPictureInPicture":
+      _ = issuer.reserveEvent(binding, name: reason, payload: ["kind": "video", "active": true])
+    case "download":
+      fixture.engineDownloads = [["state": "downloading", "paused": false]]
+      _ = try fixture.store.dispatch(Command("upsertDownload", [["id": "fixture", "state": "downloading", "url": "https://target0.example/file"]]))
+    case "draft", "upload": break
+    default:
+      _ = issuer.reserveEvent(binding, name: reason, payload: [:])
+    }
+    let runner = fixture.runner()
+    runner.start()
+    defer { runner.stop() }
+    runner.setMemoryPressure(.critical)
+    #expect(issuer.protectionKnown(binding))
+    #expect(await runner.sweep().isEmpty)
+    #expect(!(await runner.sleepOnRequest("target0")))
+    let calls = fixture.commands["target0"] ?? []
+    if ["draft", "upload"].contains(reason) {
+      #expect(calls == [.reasonsNotToSleep, Self.workProbe, .reasonsNotToSleep, Self.workProbe])
+    } else {
+      #expect(calls.isEmpty)
+    }
+    if reason == "activityOnly" || reason == "otherStream" {
+      #expect(issuer.pooledEvent(binding, name: "onNowPlaying", payload: ["anyPlaying": true, "state": NSNull()]) == .consumed)
+      #expect(!(await runner.sleepOnRequest("target0")))
+      #expect(issuer.pooledEvent(binding, name: "onNowPlaying", payload: ["anyPlaying": false, "state": NSNull()]) == .consumed)
+      #expect(await runner.sleepOnRequest("target0"))
     }
   }
 
@@ -228,7 +473,7 @@ import Testing
     let page = try #require(fixture.pages.descriptors.first)
     #expect(page.protectionKnown)
     #expect(page.ready?.browserId == 100)
-    #expect(runner.canFreeze(page))
+    #expect(runner.canFreeze(page) == ReactNativeLaunch.startsThisLaunch)
     if timing.manual { #expect(await runner.sleepOnRequest("target0") == false) }
     else { #expect(await runner.sweep().isEmpty) }
     withExtendedLifetime((owner, replacementOwner)) {}
@@ -370,16 +615,176 @@ import Testing
     #expect(fixture.commands["target0"] == [.reasonsNotToSleep, Self.workProbe, .reasonsNotToSleep, Self.workProbe])
   }
 
-  @Test func capCountsSuccessfulDiscards() async throws {
+  @Test func probeFindsNestedWorkAndStopsAtLimits() throws {
+    let context = try #require(JSContext())
+    context.evaluateScript("""
+      var result, post = (_, value) => result = value;
+      var frame = (...frames) => ({frames, document: {querySelectorAll: () => []}});
+      var leaf = frame(), window = frame(frame(leaf)), fields = [];
+      leaf.document.querySelectorAll = () => fields;
+      """)
+    for (setup, expected) in [
+      ("fields = []", "false"), ("fields = [{type:'textarea', value:'draft', defaultValue:''}]", "true"),
+      ("fields = [{type:'text', value:'', defaultValue:'original'}]", "true"),
+      ("fields = [{type:'file', disabled:true, files:[{}]}]", "true"),
+      ("window = frame(...Array.from({length:255}, () => frame()))", "true"),
+      ("window = frame(); for (let i=0;i<16;i++) window=frame(window)", "true")
+    ] {
+      context.evaluateScript("result = null; " + setup)
+      context.evaluateScript(EngineCommand.tabSleepWork)
+      #expect(context.exception == nil)
+      #expect(context.evaluateScript("result")?.toString() == expected)
+    }
+  }
+
+  @Test(arguments: [TabSleepPolicy.Pressure.normal, .warning, .critical])
+  func firstFiveMinutesBlockOnlyAutomaticSleep(_ pressure: TabSleepPolicy.Pressure) async throws {
+    let fixture = try Fixture()
+    let runner = fixture.runner(launchTime: 0)
+    #expect(runner.start())
+    defer { runner.stop() }
+    runner.setMemoryPressure(pressure)
+    fixture.now = 299_999
+    #expect(await runner.sweep().isEmpty)
+    #expect(fixture.scans.isEmpty && fixture.commands.isEmpty)
+    #expect(await runner.sleepOnRequest("target0"))
+    fixture.now = 300_000
+    #expect(await runner.sweep() == ["target0"])
+  }
+
+  @Test func downloadSnapshotIgnoresOrphansAndPausedRowsButNeverExpiresLiveWork() async throws {
+    let fixture = try Fixture(count: 3)
+    _ = try fixture.store.dispatch(Command("upsertDownload", [["id": "orphan", "state": "downloading", "url": "https://example.org/file"]]))
+    let runner = fixture.runner()
+    #expect(runner.start())
+    defer { runner.stop() }
+    fixture.engineDownloads = [["state": "downloading", "paused": false, "received": 1, "speed": 0]]
+    fixture.now = 86_400_000
+    #expect(await runner.sweep().isEmpty)
+    #expect(fixture.scans.count == 1)
+    fixture.engineDownloads = [["state": "downloading", "paused": true]]
+    #expect(await runner.sweep().count == 3)
+    #expect(fixture.scans.count == 5)
+    fixture.engineDownloads = []
+    #expect(await runner.sleepOnRequest("target0"))
+    #expect(!TabSleepRunner.downloadsAreClear([:]))
+    #expect(!TabSleepRunner.downloadsAreClear(["downloads": [["state": "unknown"]]]))
+  }
+
+  @Test func zeroByteDownloadProtectsOnlyItsEngineProfile() async throws {
+    let fixture = try Fixture(count: 4, otherProfile: true)
+    _ = try fixture.store.dispatch(Command("upsertDownload", [["id": "orphan", "profile": "other", "state": "downloading", "url": "https://example.org/file"]]))
+    fixture.engineDownloads = [["state": "downloading", "paused": false, "received": 0, "speed": 0]]
+    let runner = fixture.runner()
+    #expect(runner.start())
+    defer { runner.stop() }
+    #expect(await runner.sweep().sorted() == ["target0", "target2"])
+    #expect(fixture.scans.sorted() == ["", "other", "other", "other"])
+    #expect(fixture.commands["target1"] == nil && fixture.commands["target3"] == nil)
+  }
+
+  @Test func liveResumeWithoutStoreNotificationBlocksFinalRequest() async throws {
+    let fixture = try Fixture()
+    fixture.beforeWork = { [unowned fixture] in
+      fixture.engineDownloads = [["state": "downloading", "paused": false]]
+    }
+    let runner = fixture.runner()
+    #expect(runner.start())
+    defer { runner.stop() }
+    #expect(!(await runner.sleepOnRequest("target0")))
+    #expect(fixture.scans == ["", ""])
+    #expect(fixture.commands["target0"] == [.reasonsNotToSleep, Self.workProbe])
+  }
+
+  @Test func unrelatedDownloadProgressDoesNotCancelWork() async throws {
+    let fixture = try Fixture(otherProfile: true)
+    fixture.beforeReasons = { [unowned fixture] _ in
+      try! fixture.store.dispatch(Command("upsertDownload", [["id": "live", "state": "downloading", "url": "https://example.org/file"]]))
+    }
+    let runner = fixture.runner()
+    #expect(runner.start())
+    defer { runner.stop() }
+    #expect(await runner.sweep() == ["target0"])
+    #expect(fixture.scans == ["other", "other"])
+  }
+
+  @Test func stableSweepRanksOnceAndPressureChangeRechecksRecency() async throws {
+    let fixture = try Fixture(count: 12)
+    let runner = fixture.runner()
+    #expect(runner.start())
+    defer { runner.stop() }
+    fixture.fullSnapshots = 0
+    #expect(await runner.sweep().count == 6)
+    #expect(fixture.fullSnapshots == 1)
+    runner.policy = .init(idleMs: 0, protectedRecent: 20)
+    runner.setMemoryPressure(.critical)
+    fixture.beforeReasons = { [weak runner] _ in runner?.setMemoryPressure(.normal) }
+    #expect(await runner.sweep().isEmpty)
+  }
+
+  @Test func downloadStartingDuringReasonsCancelsTheProbe() async throws {
+    let fixture = try Fixture()
+    fixture.beforeReasons = { [unowned fixture] _ in
+      _ = try! fixture.store.dispatch(Command("upsertDownload", [["id": "live", "state": "downloading", "url": "https://example.org/file"]]))
+    }
+    let runner = fixture.runner()
+    #expect(runner.start())
+    defer { runner.stop() }
+    #expect(await runner.sweep().isEmpty)
+    #expect(fixture.commands["target0"] == [.reasonsNotToSleep])
+  }
+
+  @Test func refusalsCountAgainstCapAndNextSweepContinues() async throws {
     let fixture = try Fixture(count: 3)
     fixture.outcomes["target0"] = "refused"
     let runner = fixture.runner(perSweep: 1)
     #expect(runner.start())
     defer { runner.stop() }
+    #expect(await runner.sweep().isEmpty)
+    #expect(fixture.commands.count == 1)
     #expect(await runner.sweep() == ["target1"])
     #expect(fixture.commands["target0"] == [.reasonsNotToSleep, Self.workProbe, .sleepIfEligible(false)])
     #expect(fixture.commands["target1"] == [.reasonsNotToSleep, Self.workProbe, .sleepIfEligible(false)])
     #expect(fixture.commands["target2"] == nil)
+  }
+
+  @Test(arguments: [false, true])
+  func restoreRefusalsRotateWithoutExceedingTheBudget(loaded: Bool) async throws {
+    let fixture = try Fixture(count: 500, registerPages: loaded)
+    for i in 0..<500 { fixture.outcomes["target\(i)"] = "refused" }
+    let runner = fixture.runner(launchTime: 0)
+    #expect(runner.start())
+    defer { runner.stop() }
+    for time in [0.0, 299_999] {
+      fixture.now = time
+      for pressure in [TabSleepPolicy.Pressure.warning, .critical] {
+        runner.setMemoryPressure(pressure)
+        #expect(await runner.sweep().isEmpty)
+        #expect(fixture.scans.isEmpty && fixture.commands.isEmpty)
+      }
+    }
+    fixture.now = 300_000
+    for sweep in 1...2 {
+      #expect(await runner.sweep().isEmpty)
+      #expect(fixture.scans.count == (loaded ? 7 * sweep : 0))
+      #expect(fixture.commands.count == (loaded ? 6 * sweep : 0))
+      #expect(fixture.commands.values.allSatisfy { $0 == [.reasonsNotToSleep, Self.workProbe, .sleepIfEligible(false)] })
+    }
+    try fixture.store.dispatch(Command("updateSettings", [["sleepInactiveTabs": false]]))
+    await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+    fixture.commands = [:]
+    #expect(await runner.sweep().isEmpty)
+    #expect(fixture.commands.isEmpty)
+    if loaded {
+      try fixture.store.dispatch(Command("updateSettings", [["sleepInactiveTabs": true]]))
+      await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+      fixture.beforeReasons = { [unowned fixture] _ in
+        try! fixture.store.dispatch(Command("updateSettings", [["sleepInactiveTabs": false]]))
+      }
+      #expect(await runner.sweep().isEmpty)
+      #expect(fixture.commands.count == 1)
+      #expect(fixture.commands.values.allSatisfy { $0 == [.reasonsNotToSleep] })
+    }
   }
 
   @Test func criticalPressureIgnoresRecentProtection() async throws {
@@ -430,7 +835,7 @@ import Testing
     var cancelled = false
     let pages = PageRegistry(scheduleTimeout: { _, _ in { cancelled = true } })
     let runner = TabSleepRunner(store: fixture.store, pages: pages,
-      policy: .init(idleMs: 0, protectedRecent: 0), initiallyActive: true,
+      policy: .init(idleMs: 0, protectedRecent: 0), launchTime: -300_000, downloadsClear: { _ in true }, initiallyActive: true,
       schedule: { _, _ in {} }, observePressure: { _ in {} }, pendingPermission: { _ in false })
     pages.register(tabID: "target0", engine: .chromium, host: .pooled, sessionGeneration: "G") { _, finish in
       runner.stop()

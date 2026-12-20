@@ -103,6 +103,10 @@ public struct ChangeSet: Sendable, Equatable {
       && lists.isEmpty && settingsChanged.isEmpty && settingsRemoved.isEmpty && !fileOwnChanged && !downloadRemovalsChanged
   }
 
+  public var affectsSleepRanking: Bool {
+    !tabs.isEmpty || !windows.isEmpty || !profiles.isEmpty || !splits.isEmpty || !peeks.isEmpty || settings
+  }
+
   public var downloads: Bool { lists.contains("downloads") }
   public var settings: Bool { !settingsChanged.isEmpty || !settingsRemoved.isEmpty || fileOwnChanged }
 }

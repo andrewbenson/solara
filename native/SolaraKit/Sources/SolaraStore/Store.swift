@@ -46,6 +46,8 @@ public final class Store: Sendable {
     var state: BrowserState
     var memory: StoreMemory
     var rev: Int
+    var downloadRevisions: [String: Int] = [:]
+    var sleepRankingRevision = 0
     var focusRevision = 0
     var windowActivationRevisions: [String: Int] = [:]
     var pagePlacementRevisions: [String: Int] = [:]
@@ -82,6 +84,13 @@ public final class Store: Sendable {
 
     mutating func record(_ patch: Patch, state next: BrowserState, commit: Commit, retainsReplicaHistory: Bool) {
       let changes = commit.changes
+      if changes.downloads {
+        let previous = Set(state.downloads.filter { $0.isDownloading && !$0.paused })
+        for row in next.downloads where row.isDownloading && !row.paused && !previous.contains(row) {
+          downloadRevisions[next.downloadSession(row) ?? row.profile ?? ""] = patch.rev
+        }
+      }
+      if changes.affectsSleepRanking { sleepRankingRevision = patch.rev }
       if state.ui.focusedWindowId != next.ui.focusedWindowId { focusRevision = patch.rev }
       for id in changes.windows.upserted {
         let before = state.windows[id]
@@ -249,6 +258,8 @@ public final class Store: Sendable {
     #endif
   }
 
+  public func downloadRevision(_ profile: String) -> Int { sequence { core.withLock { $0.downloadRevisions[profile] ?? 0 } } }
+  public var sleepRankingRevision: Int { sequence { core.withLock { $0.sleepRankingRevision } } }
   public var rev: Int { sequence { core.withLock { $0.rev } } }
   public var state: BrowserState { sequenceIfNeeded { core.withLock { $0.state } } }
   public var snapshot: (rev: Int, state: BrowserState) { sequence { core.withLock { ($0.rev, $0.state) } } }

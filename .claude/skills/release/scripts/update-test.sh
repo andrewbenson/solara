@@ -65,6 +65,8 @@ ditto "$old/Contents/Frameworks/Sparkle.framework" "$work/fw/Sparkle.framework"
 codesign --force --deep --timestamp=none --sign "$identity" ${test_keychain:+--keychain "$test_keychain"} "$work/fw/Sparkle.framework" 2>/dev/null
 frameworks="$work/fw"
 if [ ! -d "$frameworks/Sparkle.framework/Modules" ] || [ ! -d "$frameworks/Sparkle.framework/Headers" ]; then
+  pods="$(git -C "$here" rev-parse --show-toplevel)/apps/browser/macos/Pods/Sparkle"
+  [ -d "$pods/Sparkle.framework" ] && : "${SPARKLE_FRAMEWORK_DIR:=$pods}"
   frameworks="${SPARKLE_FRAMEWORK_DIR:?set SPARKLE_FRAMEWORK_DIR to matching Sparkle development frameworks for a stripped archive}"
   for key in CFBundleVersion CFBundleShortVersionString; do
     [ "$(plist -c "Print :$key" "$frameworks/Sparkle.framework/Resources/Info.plist")" = "$(plist -c "Print :$key" "$work/fw/Sparkle.framework/Resources/Info.plist")" ] || fail "Sparkle $key does not match the old app"

@@ -1,6 +1,6 @@
 import { workspace } from "./carryover-state.mjs";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -106,7 +106,7 @@ async function storage(page, prefix, write) {
   const tab = await instance.page((target) => target.url === origin + "/" + page, { timeout: 30000 });
   try {
     for (let n = 0; n < 100; n++) {
-      if (await tab.eval("document.readyState === 'complete'")) break;
+      if (await tab.eval(`location.origin === ${JSON.stringify(origin)} && document.readyState === "complete"`).catch(() => false)) break;
       await sleep(100);
     }
     if (write) await tab.eval(`document.cookie = "${prefix}_persist=yes; max-age=31536000; path=/"; document.cookie = "${prefix}_session=yes; path=/"; localStorage.setItem("${prefix}_ls", "yes"); true`);
@@ -170,7 +170,9 @@ try {
   for (const parent of tree) {
     try { tree.push(...execFileSync("pgrep", ["-P", parent], { encoding: "utf8" }).trim().split(/\s+/).filter(Boolean)); } catch (error) { if (error.status !== 1) throw error; }
   }
-  const opened = execFileSync("lsof", ["-p", tree.join(","), "-Fn"], { encoding: "utf8", maxBuffer: 16 << 20 }).split("\n");
+  const listed = spawnSync("lsof", ["-p", tree.join(","), "-Fn"], { encoding: "utf8", maxBuffer: 16 << 20 });
+  assert.ok(!listed.error && listed.status <= 1, "lsof failed");
+  const opened = listed.stdout.split("\n");
   assert.ok(opened.some((line) => line.startsWith("n" + realpathSync(engine) + "/")), "scratch Chromium profile was not opened");
   for (const folder of ["Application Support", "Caches"])
     assert.ok(!opened.some((line) => line.startsWith("n" + join(homedir(), "Library", folder, "com.solara"))), "real Solara folder opened");

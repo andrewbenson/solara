@@ -87,6 +87,20 @@ private struct FixtureAction: ActionCandidate {
 }
 
 @Suite struct FuzzyDifferential {
+  @Test func actionEditsAreVisibleOnTheNextMatch() {
+    var actions = [FixtureAction(id: "reload", title: "Reload")]
+    func ids(_ query: String) -> [String] { matchActions(query, actions).map { $0.action.id } }
+    #expect(ids("reload") == ["reload"])
+    actions[0].title = "New Tab"
+    #expect(ids("new tab") == ["reload"])
+    actions.append(FixtureAction(id: "close", title: "Close Tab", keywords: ["shut"]))
+    #expect(ids("close tab") == ["close"])
+    actions[1].keywords = ["quit"]
+    #expect(ids("quit") == ["close"])
+    actions.removeLast()
+    #expect(ids("close tab").isEmpty)
+  }
+
   @Test func matchActionsAndFuzzyScore() throws {
     var m = Mismatches()
     for run in try Fixture.load("fuzzy.json").items {

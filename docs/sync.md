@@ -68,18 +68,7 @@ Code:
     in the sync folder.
 - `packages/sync/ios/PairingCoordinator.swift`: runs one joining and one trusted pairing at a time
   and asks for Touch ID or the login password before Allow sends anything.
-- `packages/sync/ios/SyncModule.swift`: the Expo module (`SolaraSyncAdapter`). It also reads this app's saved passwords.
-- `packages/sync/src`: the merge, in TypeScript with no dependencies.
-  - `scope.ts`: replica, logs, snapshots, compaction.
-  - `hlc.ts`: hybrid logical clocks.
-  - `order.ts`: fractional positions.
-- `apps/browser/src/sync`:
-  - `adapters.ts`: store ↔ records.
-  - `pinned.ts`: the pinned area (`pin:`, `pinn:`, `pinrow:`, `pord:g:`, `tilefold:`, `pgc:`, `pgh:`). `pinnedAreaAdapters` gives
-    its five adapters in the order they have to run: tile folders, rows, the row order, pinned group tabs' homes, then
-    the pins.
-  - `engine.ts`: state, setup flows, the cycle.
-  - `menu.ts`: the overflow menu's synced devices.
+- `native/SolaraKit/Sources/SolaraSync` holds the merge, clocks, fractional ordering, adapters, journal and native cycle.
 - `native/SolaraKit/Sources/SolaraUI/Settings/Panes/SyncPane.swift` and `SyncSheets.swift`: Settings › Sync.
 
 ## Threat model
@@ -462,8 +451,7 @@ can therefore survive a restart and be published again.
 
 ### Extensions
 
-What Chrome Sync does for extensions, through our folder (`packages/sync/src/extensions.ts`, the app's host in
-`apps/browser/src/sync/extensions.ts`, Chrome's side in `engine/chromium/…/solara/ac_extensions_sync.cc`).
+What Chrome Sync does for extensions, through our folder (`native/SolaraKit/Sources/SolaraSync/Extensions.swift`, Chrome's side in `engine/chromium/…/solara/ac_extensions_sync.cc`).
 - **What syncs.** Extensions from the Chrome Web Store that Chrome itself would sync (`sync_util::ShouldSync`:
   installed by the user from the store, not by default, policy or a component, not blocklisted, no other update
   URL), and not themes or apps. Unpacked extensions, Solara Scripts and uBlock Origin (bundled) stay on their Mac. Per
@@ -780,35 +768,9 @@ unlock restores eligibility without making automatic identical-key recovery call
   - `swift test` on macOS includes these checks. BIP39 reference vectors; tampering and truncation are detected; the
     wrong phrase opens nothing; the folder holds no plaintext in names or contents; deleting one
     chain leaves another.
-  - `node --test` covers extensions, including install with state and approval, no echo; on/off,
-    incognito and pin both ways; a removal as a live record, never reinstalled, beaten by a reinstall; an uninstall and
-    reinstall before publishing; union on joining; a joiner takes the synced state; no grant for a newer store version
-    or other permissions; a grant for a Mac that already has the approved version; a missing or null record and an
-    ineligible extension never remove anything; nothing before Chrome is ready; a lost pending install retried; a
-    change while pending; a removal cancels a pending install; an older Mac keeps the records through its snapshots;
-    an upgraded Mac doesn't republish a copy whose removal it held; another Chrome's reading of the same version's
-    permissions is added without a loop; an install still settling isn't published; on a framework without the engine
-    calls nothing is published or applied and the records wait. Concurrent edits converge in any order; deletes, re-adds and
-    edit-after-delete; clock skew; late, out-of-order and half-copied files; an edit during a read;
-    an old snapshot put back after its tombstones were collected; a tombstone kept past its age
-    limit while an older log is missing, for twice the limit at most; a write that fails before or
-    after the file lands; 40 randomized three-device runs with flaky delivery, compaction and crashes.
-- `bun run --filter @solara/browser test` runs `test-fixtures/sync/adapters.test.mjs` (4 tests against the reference
-  store: delete versus add, concurrent moves that would make a cycle, parked pinned tabs, passwords
-  both ways), `test-fixtures/sync/pinned.test.mjs` (the pinned area's adapters in their order: a row and a tile folder land as
-  such, an unpin deletes the marks with the pin, the app's old names are read as today's, pinned group tabs' homes go across and
-  survive a Mac on the previous version) and `test-fixtures/sync/engine.test.mjs` (the engine against a fake native module: a crash the
-  moment a batch lands re-sends the journalled batches byte for byte and numbers the next one after
-  them; nothing is published before its journal is on disk). `test-fixtures/sync/engineSafety.test.mjs` and
-  `test-fixtures/sync/engineRecovery.test.mjs` pin each engine bug a review or the oracle found (B1–B74), each
-  failing on the commit before its fix.
-- Convergence oracle: `node apps/browser/scripts/native/engineScenario.mjs --oracle <n> --seed <s>`
-  runs two Macs in separate processes against the real engine, store and adapters. They edit,
-  crash, lose, damage or roll back their state, go locked and fail writes at random, then settle.
-  Both must end with the same data, the latest choice for each key by stamp must win, and no seq
-  may carry two different batches (`--help` lists what it excuses). It also hides the newest folder
-  files from one Mac as pending or damaged for up to nine minutes, inside the fresh scope's wait. It doesn't cover extensions (no fake of
-  Chrome's engine calls).
+- In `native/SolaraKit`, run `swift test --filter SolaraSyncTests` on a Mac. ScenarioTests and
+  ExtensionScenarioTests replay frozen traces. AdapterReplayTests, SyncPinsApplyReplayTests,
+  NativeCycleTests and NativeSyncJournalTests cover application, recovery and publication.
 - End to end: `node packages/sync/scripts/e2e.mjs [Debug app] [work dir]` drives two hidden
   instances (then a third) with their own data folders through a temporary sync folder, never
   iCloud Drive. The driver uses the Debug probe for app and Sync actions. Its checks include

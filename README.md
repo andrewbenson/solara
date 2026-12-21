@@ -91,7 +91,7 @@ scripts/agent/ac quit "$data"
 The build uses `SOLARACORE_FRAMEWORK` if set. Otherwise it looks for a matching prebuilt engine,
 then a matching local build. See [the engine guide](docs/engine-build.md) if neither is available.
 
-For tests and TypeScript checks, use the Bun version in `package.json`.
+For tests and Raycast TypeScript checks, use the Bun version in `package.json`.
 Run `bun install --frozen-lockfile`, `bun run typecheck` and `bun run test`.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for contributing, [docs/agent-brief.md](docs/agent-brief.md) for the architecture

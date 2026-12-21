@@ -569,41 +569,21 @@ async function checkOwnBuild(flags, out, ceilings, mark) {
 }
 
 async function run(flags) {
-  if (flags["skip-js"] && !flags.own && flags["skip-micro"]) throw new Error("No measurements selected");
+  if (flags["skip-js"] && !flags.own) throw new Error("No measurements selected");
   if (flags.instr) throw new Error("The historical instruction ceiling includes retired React selectors");
   const started = Date.now();
   const out = resolve(flags.out ?? join(process.env.TMPDIR ?? "/tmp", "ac-ratchet"));
   mkdirSync(out, { recursive: true });
   const mark = (what) => console.error(`[ratchet +${((Date.now() - started) / 1000).toFixed(0)}s] ${what}`);
   const ceilings = readCeilings();
-  if (!flags["skip-js"] || flags.own) await checkOwnBuild(flags, out, ceilings, mark);
-  let micro = null;
-  if (!flags["skip-micro"]) {
-    mark("counting the Node hot paths");
-    micro = microCounts();
-    ceilings.micro = Object.fromEntries(Object.entries(ceilings.micro).filter(([key]) => key.startsWith("suggest.")));
-    assert.deepEqual(Object.keys(micro).sort(), Object.keys(ceilings.micro).sort());
-    assert.ok(Object.values(micro).every((count) => Number.isSafeInteger(count) && count > 0));
-    mark("Excluded legacy selector counts and combined instruction ceiling");
-  }
-  mark("checking");
-  const result = evaluate(ceilings, { files: [], micro });
-  const ok = printCheck(result, ceilings, { quiet: true });
-  console.error(`[ratchet] ${((Date.now() - started) / 1000).toFixed(0)}s`);
-  process.exit(ok ? 0 : 1);
+  await checkOwnBuild(flags, out, ceilings, mark);
+  console.log("ratchet: ok");
 }
 
 async function baseline(flags) {
   const out = resolve(flags.out ?? join(process.env.TMPDIR ?? "/tmp", "ac-ratchet-baseline"));
   sh(process.execPath, [join(here, "native-baseline.mjs"), "--app", flags.app ?? newestApp(), "--out", out,
     "--md", join(out, "baseline.md"), "--runs", String(flags.runs ?? 8), ...(flags.control ? ["--control", flags.control] : [])], { stdio: "inherit" });
-}
-
-export function microCounts() {
-  const text = sh(process.execPath, ["--no-warnings", "scripts/perf/micro-bench.mjs", "core-counts"], { cwd: appDir });
-  const line = text.split("\n").find((l) => l.startsWith("COUNTS "));
-  if (!line) throw new Error("micro-bench counts printed no COUNTS line");
-  return JSON.parse(line.slice("COUNTS ".length));
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
@@ -617,7 +597,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     else if (command === "check") process.exit(check(positional, micro, instr) ? 0 : 1);
     else if (command === "lower") lower(positional, micro, instr);
     else if (command === "init") {
-      const microRuns = flags.micro ? flags.micro.map(readJson) : [microCounts(), microCounts()];
+      const microRuns = flags.micro ? flags.micro.map(readJson) : [];
       init(positional, microRuns, instr, { adopt: !!flags.adopt });
     }
     else if (command === "census") census(positional);

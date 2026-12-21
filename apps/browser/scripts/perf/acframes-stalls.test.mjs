@@ -110,7 +110,7 @@ int main(int argc, char **argv) {
   return 0;
 }
 `);
-execFileSync("clang", ["-std=c11", "-pthread", program, "-o", binary], { timeout: 30000, stdio: "pipe" });
+execFileSync(process.env.CC ?? "cc", ["-std=c11", "-pthread", program, "-lm", "-o", binary], { timeout: 30000, stdio: "pipe" });
 after(() => rmSync(scratch, { recursive: true, force: true }));
 const cases = [
   "clips a completed iteration that began before the measurement",

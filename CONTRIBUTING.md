@@ -51,7 +51,7 @@ Keep tests away from your installed app and personal data.
 | `packages/store/ios` | Workspace ownership and startup |
 | `packages/solaracore` | Swift and Objective-C++ adapters for Chromium |
 | `packages/shell` | Menus, shortcuts, windows, native views |
-| `packages/core` | TypeScript reference implementation and tests |
+| `packages/core` | Frozen URL cleaning vectors for the Swift shell tests |
 | `packages/import`, `packages/sync`, `packages/shaders` | Importing from other browsers, folder sync, Metal views |
 | `engine/` | Our patches to Chromium and our Chrome-side code |
 | `apps/cli` | The command-line tool, shipped with each release |

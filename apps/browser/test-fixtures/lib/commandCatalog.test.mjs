@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-const { COMMANDS } = await import("./commandCatalog.ts");
-const { PRODUCT } = await import("./productName.ts");
+const titles = JSON.parse(readFileSync(new URL("./menu-titles.json", import.meta.url), "utf8"));
+const PRODUCT = "Solara";
 
 const swift = readFileSync(new URL("../../../../packages/shell/ios/Menus.swift", import.meta.url), "utf8").replaceAll("\\(Bundle.main.productName)", PRODUCT);
 
@@ -90,8 +90,6 @@ function nativeGroups() {
 test("every menu bar command has the catalog's title", () => {
   for (const [id, title] of nativeGroups()) {
     if (id.startsWith("std:")) continue;
-    const [command, arg] = id.split(":");
-    const spec = COMMANDS[command];
-    assert.equal((arg ? spec?.variants?.[arg] : spec)?.title, title, `${id} title`);
+    assert.equal(titles[id], title, `${id} title`);
   }
 });

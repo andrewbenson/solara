@@ -296,7 +296,7 @@ node apps/browser/scripts/perf/ratchet.mjs run --own --app dist/<version>-rc/exp
 ```
 
 `--own` launches the release in its default native mode. Both seed sizes must restore a page, open, navigate and
-switch tabs, open and close a window, and quit within 15 s. The gate checks the Node micro-counts and must print
+switch tabs, open and close a window, and quit within 15 s. The native gate must print
 `ratchet: ok`.
 The wall-clock gate is a separate step in `docs/perf/README.md`.
 

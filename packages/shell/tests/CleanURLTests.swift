@@ -11,6 +11,15 @@ final class CleanURLTests: XCTestCase {
       .appendingPathComponent("../../core/src/cleanUrl.vectors.json").standardizedFileURL
     let vectors = try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: file))
     XCTAssertGreaterThan(vectors.cases.count, 150)
+    let inputs = vectors.cases.map { $0[0] }.joined(separator: " ")
+    var names = CleanURL.globalParams.union(CleanURL.globalPrefixes)
+    for rule in CleanURL.siteRules {
+      names.formUnion(rule.params)
+      names.formUnion(rule.prefixes)
+    }
+    for name in names {
+      XCTAssertTrue(inputs.contains("?\(name)"), name)
+    }
     for pair in vectors.cases {
       XCTAssertEqual(CleanURL.clean(pair[0]), pair[1], pair[0])
     }

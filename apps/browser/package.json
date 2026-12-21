@@ -5,10 +5,9 @@
   "scripts": {
     "macos": "../../scripts/agent/build-app --config Debug",
     "build": "../../scripts/agent/build-app --config Release",
-    "test": "node --no-warnings --import ./test-fixtures/test-loader.mjs --test \"test-fixtures/**/*.test.mjs\" && SYNC_REDESIGN=off node --no-warnings --import ./test-fixtures/test-loader.mjs --test \"test-fixtures/sync/redesign/**/*.test.mjs\""
+    "test": "node --test \"test-fixtures/**/*.test.mjs\""
   },
   "devDependencies": {
-    "promise": "8.3.0",
-    "zustand": "5.0.15"
+    "promise": "8.3.0"
   }
 }

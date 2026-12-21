@@ -82,6 +82,7 @@
     "dev": "ray develop",
     "lint": "ray lint",
     "fix-lint": "ray lint --fix",
+    "typecheck": "tsc -p .",
     "test": "node --test src/scripts.test.ts"
   }
 }

@@ -1,15 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import { exercisePage } from "./native-input.mjs";
-import { microCounts } from "./ratchet.mjs";
-
-test("core-only samples cover every active micro ceiling", () => {
-  const { micro } = JSON.parse(readFileSync(new URL("./ratchet.json", import.meta.url)));
-  const counts = microCounts();
-  assert.deepEqual(Object.keys(counts).sort(), Object.keys(micro).filter((key) => key.startsWith("suggest.")).sort());
-  for (const [key, count] of Object.entries(counts)) assert.ok(count > 0 && count <= micro[key], key);
-});
 
 test("page input checks typed text and scrolling and closes the CDP client", async () => {
   const url = "http://127.0.0.1:8000/test";

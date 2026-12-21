@@ -7,6 +7,28 @@ import SolaraOmnibox
 import Testing
 @testable import SolaraUI
 
+@MainActor
+struct KnownHostsTests {
+  @Test func tabsPrecedeUniqueHistoryHostsWithinEachProfile() {
+    let sources = NewTabSources()
+    func tab(_ id: String, _ url: String) -> TabRow { TabRow(id: id, url: url, title: "", favicon: nil) }
+    func visit(_ url: String) -> HistoryRow { HistoryRow(url: url, title: "", favicon: nil, visits: 1, lastVisit: 0) }
+    sources.setTabs([tab("a", "https://www.github.com/x"), tab("c", ""), tab("d", "https://x.com/")], profileId: "p")
+    sources.setTabs([tab("b", "https://other.org/")], profileId: "q")
+    sources.setHistory([visit("https://x.com/home"), visit("https://news.ycombinator.com/"), visit("https://x.com/b")], profileId: "p")
+    #expect(sources.knownHosts("p") == ["github.com", "x.com", "x.com", "news.ycombinator.com"])
+    #expect(sources.knownHosts("q") == ["other.org"])
+    sources.setTabs([tab("a", "https://b.com/")], profileId: "p")
+    sources.setHistory([visit("https://a.com/")], profileId: "p")
+    #expect(sources.knownHosts("p") == ["b.com", "a.com"])
+    sources.setTabs([tab("a", "https://b.com/"), tab("c", "https://c.com/")], profileId: "p")
+    #expect(sources.knownHosts("p") == ["b.com", "c.com", "a.com"])
+    sources.setHistory([visit("https://d.com/")], profileId: "p")
+    #expect(sources.knownHosts("p") == ["b.com", "c.com", "d.com"])
+    #expect(sources.knownHosts("none").isEmpty)
+  }
+}
+
 struct NewTabSpringTests {
   func run(_ params: SpringParams, from: Double) -> [Double] {
     var spring = RNSpring(params, from: from)

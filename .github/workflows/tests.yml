@@ -1,0 +1,26 @@
+name: Portable tests
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run test
+      - name: Keep TypeScript confined to Raycast
+        run: |
+          files=$(git ls-files '*.ts' '*.tsx' '*.mts' '*.cts' ':!extras/raycast-solara/**')
+          test -z "$files" || { echo "$files"; exit 1; }

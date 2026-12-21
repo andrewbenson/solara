@@ -505,6 +505,25 @@ struct HistoryRetirementTimeout: Error {}
     #expect(snapshot.floor == 59)
   }
 
+  @Test func revisitKeepsTheOldTitleAndMovesOnlyTheVisitedRow() async {
+    let client = FakeEngineClient()
+    client.rows["p"] = (0..<10).map { i in
+      EngineHistoryRow(url: "https://example.com/p/\(i)", title: "Page \(i)", visits: 1, visitTimes: [Double(1_000_000 - i * 1000)])
+    }
+    let catalog = LibraryCatalog(client: client)
+    await catalog.start(engineProfiles: ["p"])
+    let before = catalog.history(engineProfile: "p").entries
+    let url = "https://example.com/p/6"
+    client.emit(.visit(profile: "p", url: url, title: "", visits: 2, at: 2_000_000))
+    await catalog.flushPending()
+    let after = catalog.history(engineProfile: "p").entries
+    #expect(after.count == 10)
+    #expect(after.first?.url == url)
+    #expect(after.first?.title == "Page 6")
+    #expect(after.first?.visitTimes == [994_000, 2_000_000])
+    #expect(Array(after.dropFirst()) == before.filter { $0.url != url })
+  }
+
   @Test func batchesChangesAndIncrementsRevisionOnlyForChangedViews() async {
     let client = FakeEngineClient()
     let catalog = LibraryCatalog(client: client)

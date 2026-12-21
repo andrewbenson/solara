@@ -132,6 +132,25 @@ private func build(_ text: String, tabs: [TabRow] = [], history: [HistoryRow] = 
     #expect(build("bookm", history: host, bookmarks: deep).completion == "arked.example.org")
   }
 
+  @Test func editsToOpenTabsRefreshTheSuggestedPage() {
+    var tabs: [TabRow] = []
+    let options = SuggestOptions(now: 1_791_244_800_000, preference: .search)
+    func matches() -> [Suggestion] {
+      build("example", tabs: tabs, history: [], options).items.filter {
+        if case .page(_, _, _, "t", _, _) = $0 { return true }
+        return false
+      }
+    }
+    #expect(matches().isEmpty)
+    for icon: String? in [nil, "new.ico"] {
+      let tab = TabRow(id: "t", url: "https://example.com/", title: "Example", favicon: icon)
+      if tabs.isEmpty { tabs.append(tab) } else { tabs[0] = tab }
+      #expect(matches() == [.page(url: tab.url, title: tab.title, favicon: icon, tabId: "t")])
+    }
+    tabs.removeAll()
+    #expect(matches().isEmpty)
+  }
+
   @Test func openTabsAreMarkedExceptTheBarsOwnTab() {
     let tabs = [TabRow(id: "t1", url: "https://github.com/pulls", title: "Pull requests", favicon: nil)]
     if case .page(_, _, _, let tabId, _, _)? = build("pull", tabs: tabs).items.first { #expect(tabId == "t1") } else { Issue.record("no page row") }

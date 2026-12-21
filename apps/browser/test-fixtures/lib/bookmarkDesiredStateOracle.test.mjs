@@ -1,17 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-const { generateBookmarkDesiredFixtures, serializeBookmarkDesiredFixtures, bookmarkDesiredFixtureURL } = await import("../../../../native/SolaraKit/Scripts/bookmark-desired-fixtures.mts");
+const fixture = JSON.parse(readFileSync(new URL("../../../../native/SolaraKit/Tests/SolaraEngineTests/Fixtures/bookmark-desired.json", import.meta.url), "utf8"));
 
-test("the unchanged reducer, diff, replay, adapter and scope regenerate identical bytes", async () => {
-  const first = serializeBookmarkDesiredFixtures(await generateBookmarkDesiredFixtures());
-  const second = serializeBookmarkDesiredFixtures(await generateBookmarkDesiredFixtures());
-  assert.equal(first, second);
-  assert.equal(readFileSync(bookmarkDesiredFixtureURL, "utf8"), first);
-});
-
-test("the oracle pins structural break, exact duplicate removal and sync idle output", async () => {
-  const fixture = await generateBookmarkDesiredFixtures();
+test("the oracle pins structural break, exact duplicate removal and sync idle output", () => {
   const suffix = fixture.pure.find(r => r.name === "partial-delete-valid-suffix-resurrected");
   assert.equal(suffix.replayed.filter(n => n.kind === "url").length, 1);
   const duplicates = fixture.reducer.find(r => r.name === "toggle-all-exact-duplicates");
@@ -28,8 +20,7 @@ test("the oracle pins structural break, exact duplicate removal and sync idle ou
   assert.equal(fixture.traces.keptMigrationLaunch.attempts.length, 1);
 });
 
-test("wire publication observes desired edits through actual failed Chrome pushes in both origin modes", async () => {
-  const fixture = await generateBookmarkDesiredFixtures();
+test("wire publication observes desired edits through actual failed Chrome pushes in both origin modes", () => {
   assert.deepEqual(fixture.wireModes.off, fixture.wireModes.on);
   assert.equal(fixture.wire.enginePushes.length, 2);
   for (const push of fixture.wire.enginePushes) {
@@ -44,8 +35,7 @@ test("wire publication observes desired edits through actual failed Chrome pushe
   assert.deepEqual(fixture.traces.partialBatch.actualTitles, ["URL 3"]);
 });
 
-test("every reducer command freezes its immediate desired document and allocation receipt", async () => {
-  const fixture = await generateBookmarkDesiredFixtures();
+test("every reducer command freezes its immediate desired document and allocation receipt", () => {
   const duplicate = fixture.reducer.find(s => s.name === "duplicate-bulk-remove-and-restore");
   assert.deepEqual(duplicate.steps[0].result.nodes.map(n => n.id), ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000001"]);
   assert.deepEqual(duplicate.steps[0].result.places.map(p => p.id), ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000001"]);

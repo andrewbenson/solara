@@ -4,6 +4,32 @@ import Testing
 
 @MainActor
 struct DockAnimatorLifetimeTests {
+  @Test func springTracksMeasuredTravel() {
+    let samples: [(Double, Double)] = [
+      (0.0337, 0.303), (0.0629, 0.616), (0.0837, 0.805), (0.1212, 0.968), (0.1379, 1.011), (0.1629, 1.011), (0.1837, 1.003),
+      (0.0263, 0.246), (0.0596, 0.524), (0.0805, 0.8), (0.1055, 0.951), (0.1305, 1.008), (0.1555, 1.011), (0.1805, 1.003),
+      (0.0324, 0.316), (0.0657, 0.586), (0.0949, 0.846), (0.1032, 0.973), (0.1365, 1.011), (0.1532, 1.011), (0.1782, 1.005),
+    ]
+    let error = samples.reduce(0.0) { sum, sample in
+      let delta = DockMotion.springAt(sample.0) - sample.1
+      return sum + delta * delta
+    }
+    #expect((error / Double(samples.count)).squareRoot() < 0.04)
+    #expect(DockMotion.springAt(0.1) > 0.88)
+    let peak = (0..<60).map { DockMotion.springAt(Double($0) / 120) }.max()!
+    #expect(peak > 1.005 && peak < 1.03)
+    #expect(abs(DockMotion.springAt(0.3) - 1) < 0.003)
+  }
+
+  @Test func trafficLightsFollowTheSidebar() {
+    #expect(DockMotion.lightsCenter(offset: 0.2) == nil)
+    #expect(DockMotion.lightsCenter(offset: 95) == CGPoint(x: -70, y: 27))
+    #expect(DockMotion.lightsCenter(offset: 95, base: ShellMetrics.arcLightsCenter) == CGPoint(x: -70, y: 24))
+    for width: CGFloat in [160, 190, 400] {
+      #expect(DockMotion.lightsCenter(offset: width)!.x + 46 + 7 < 0)
+    }
+  }
+
   @Test func aStoppedRunCanBeResumedToTheSameTarget() {
     let animator = DockAnimator(value: 1)
     var settled: Double?

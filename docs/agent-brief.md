@@ -21,8 +21,7 @@ The rules are in `AGENTS.md`; this is the detail behind them. Solara aims at ful
   Review the generated files. `node scripts/lib/native-sources.mjs` checks them before build and release.
 - Use the Node version in `.nvmrc` and Bun from `package.json` for tooling. Run
   `bun install --frozen-lockfile`, `bun run typecheck` and `bun run test`. Node runs the tests.
-  The TypeScript under `apps/browser/test-fixtures` is reference code. The Raycast extension lives in
-  `extras/raycast-solara`. Neither ships inside the browser.
+  Only `extras/raycast-solara` uses TypeScript. Swift tests replay the frozen browser fixtures.
 - Review dependency changes in `bun.lock`. `bunfig.toml` sets a one-day release age.
   Bun omits peer-only installs. The root trusts no dependency install scripts. There are no dependency patches.
 

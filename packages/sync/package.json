@@ -5,10 +5,6 @@
   "description": "End-to-end-encrypted sync through a folder the user chooses (iCloud Drive, Dropbox, a NAS, a USB drive)",
   "type": "module",
   "scripts": {
-    "typecheck": "tsc -p .",
-    "test": "if [ \"$(uname -s)\" = Darwin ]; then swift test --scratch-path \"${TMPDIR:-/tmp}/solara-sync-swiftpm\"; else echo \"Skipping macOS Swift tests\"; fi && node --test \"src/**/*.test.ts\""
-  },
-  "devDependencies": {
-    "@types/node": "^24.13.6"
+    "test": "if [ \"$(uname -s)\" = Darwin ]; then swift test --scratch-path \"${TMPDIR:-/tmp}/solara-sync-swiftpm\"; else echo \"Skipping macOS Swift tests\"; fi"
   }
 }

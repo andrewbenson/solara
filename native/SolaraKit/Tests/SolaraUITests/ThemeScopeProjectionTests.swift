@@ -64,6 +64,17 @@ struct ThemeScopeProjectionTests {
     #expect(ThemeScopeProjection.project(state).powerUpColor == "#666666")
   }
 
+  @Test func neutralAndPlumKeepTheirPowerUpColorsAcrossAppearances() {
+    var state = fixture()
+    for dark in [false, true] {
+      state.ui.appDark = dark
+      state.profiles["work"]?.color = "neutral"
+      #expect(ThemeScopeProjection.project(state, windowId: "w").powerUpPalette == ["#808080A6"])
+      state.profiles["work"]?.color = "plum"
+      #expect(ThemeScopeProjection.project(state, windowId: "w").powerUpPalette == ["#B5556B"])
+    }
+  }
+
   @Test func lowContrastInkAndLiveStoreUpdates() throws {
     var state = fixture()
     state.settings["spacesFollowAppearance"] = false

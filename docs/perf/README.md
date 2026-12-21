@@ -26,10 +26,9 @@ All of them are in `apps/browser/scripts/perf/`.
 | `seed.mjs` | JS, render | The big profile those runs start from: 200 tabs, 5000 history entries, 1000 bookmarks. |
 | `render-bench.mjs` | render | Wasted renders per interaction, using React's profiling build (`js-bench.mjs bundle <dir> --profiling 1`). |
 | `census.mjs` | render | Per action of each journey (Cmd-T, keystroke, Cmd-L, tab switch, Enter, page load, hover): components rendered, wasted renders, hooks run, store subscriptions notified, selectors evaluated, native view updates, timers scheduled. Its results and fix list: [render-census.md](render-census.md). |
-| `micro-bench.mjs` | Node | Store-side work that grows with a profile (sidebar entries, group names, omnibox) in Node. No app needed. Its `counts` and `instr` cases feed the ratchet. |
-| `suggest-instr.mjs`, `suggest-hermes.mjs`, `bar-actions.json` | Node, Hermes | One command-bar keystroke on the seed profile (typing `github.com/net` and `react native perf`: site check, the bar's 46 actions, suggestions). `micro-bench.mjs suggest-keys` prints ops and time per key (`SUGGEST_BEFORE=1` runs the code as it was before the J2 hill-climb: the frozen spec `packages/core/src/suggest.reference.ts`); `suggest-instr.mjs` the instructions retired per round; `suggest-hermes.mjs` the same keys in the app's Hermes (the app's babel transform, the `hermes` CLI from Pods), per key, run under the perflab lock. `packages/core/src/suggest.property.test.ts` and `fuzzy.property.test.ts` hold the live code to the frozen spec on random profiles and typing sequences. |
+| `bench-seed.json.gz` | OmniboxBench | Frozen keystroke inputs and expected results used by the native baseline. |
 | `ratchet.mjs`, `ratchet.json` | ratchet | Ceilings on counts that can only go down, and the commands that check, lower and rebuild them. |
-| `ratchet-app.js`, `ops.mjs`, `ratchet-proof.mjs` | ratchet | The `launch` scenario the ratchet adds to js-bench, the builtin-call counter micro-bench uses, and the before/after proof that counts track wall-clock. |
+| `ratchet-app.js`, `ops.mjs`, `ratchet-proof.mjs` | ratchet | The `launch` scenario the ratchet adds to js-bench, the historical builtin-call counter, and the before/after proof that counts track wall-clock. |
 
 The app side of the JS benches is `apps/browser/src/lib/perfProbe.ts`. It only turns on in an isolated instance
 whose data folder holds a `perf-probe` file.
@@ -252,9 +251,7 @@ again shows up here at once: `switchTabs.subNotified` grows by the row count per
 - **noisy**: a group total that moves between runs because pages and timers finish at their own pace, with its median
   within 30% of its largest value. Its ceiling is the largest value plus 10%: it catches a regression, not a few
   percent. `lower` leaves these alone.
-- **micro**: builtin-call counts of `micro-bench.mjs counts` (omnibox keystrokes on the seed profile, sidebar, strip and
-  group entries at 500 and 1000 tabs, group names). Exact: Node runs them with nothing else going on.
-- **instr**: instructions retired per round of `micro-bench.mjs instr`: the largest of 3 baseline measurements plus 4%.
+- The micro and instruction ceilings are historical. Only archived reports supply those counts.
 - Not gated: counts that wobble beyond that, which are the ones driven by how fast a page loads: `openClose` (20 tabs
   loading), `startup` (a race against the rest of the launch; `launch` replaces it), and the byte count of the session
   writes. They stay in the js-bench report.
@@ -277,7 +274,7 @@ again shows up here at once: `switchTabs.subNotified` grows by the row count per
 
 Step 4b of the release skill: `ratchet.mjs run --own --app dist/<v>-rc/export/Solara.app` must print `ratchet: ok` before
 publishing. Both seed sizes must restore and load a page, create a tab, navigate it, switch back, open a separate window,
-close the tab and window, and quit cleanly. The gate also checks the Node micro-counts. Run the benchmark-bundle
+close the tab and window, and quit cleanly. Run the benchmark-bundle
 mode to get a JS report for `ratchet.mjs lower`.
 
 The shipped gate retires the old JavaScript counters. Startup, idle, tab switch, page load and open/close have
@@ -287,7 +284,7 @@ selectors, timers and store counters cannot measure Swift UI work. Their histori
 remain available. The new native scenarios check behavior and leave performance ceilings to the measured
 native rows and the existing Node counters.
 
-### Node instruction counts
+### Historical Node instruction counts
 
 Valgrind doesn't run on macOS arm64, and `perf` doesn't exist. What works without root is the CPU's own counter through
 `/usr/bin/time -l` (`instructions retired`, from `proc_pid_rusage`). Under `node --predictable` (one thread, no concurrent

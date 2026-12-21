@@ -26,17 +26,17 @@ bun run typecheck
 bun run test
 ```
 
-Bun runs the workspace scripts. Node runs the JavaScript and TypeScript tests.
-Typecheck covers core, sync and Raycast. The root test runs the workspaces below and the
-explicit list of tooling and Raycast tests in `package.json`. The three C++ tests need a C++20 compiler.
+Bun runs the workspace scripts. Node runs tooling, browser and Raycast tests.
+Typecheck covers Raycast. The root test runs the workspaces below and the
+explicit list of tooling and Raycast tests in `package.json`. The native probes need C and C++20 compilers.
 Linux skips the Mac suites. Use a Mac for SwiftPM, AppKit, Foundation,
 the native fixture programs and the property list check. SolaraKit and the host harnesses run separately.
 
 | Package | Command | Coverage |
 | --- | --- | --- |
-| Browser | `bun run --cwd apps/browser test` | Frozen reference fixtures and native checks. Sync redesign runs again with `SYNC_REDESIGN=off`. |
-| Core | `bun run --cwd packages/core test` | TypeScript omnibox and URL tests |
-| Sync | `bun run --cwd packages/sync test` | Swift and Node |
+| Browser | `bun run --cwd apps/browser test` | Native host checks, frozen data and page scripts |
+| Omnibox | `swift test --filter SolaraOmniboxTests` in `native/SolaraKit` | Parsing, suggestions and frozen differential cases |
+| Sync | `bun run --cwd packages/sync test` | Swift package tests on macOS |
 | Import | `bun run --cwd packages/import test` | Swift |
 | Shell | `bun run --cwd packages/shell test` | Swift |
 | SolaraCore | `bun run --cwd packages/solaracore test` | PiP, tab and window behavior, CLI sidebar and Node tests |
@@ -47,7 +47,7 @@ the native fixture programs and the property list check. SolaraKit and the host 
 | Native overlay hosts | `scripts/agent/host-harnesses --only sad-tab-host,selection-host,swipe-host,frozen-page-host,area-recovery-host,favicon-host --scratch <outside-repo-dir>` | Actual Swift hosting/state mapping, actions, replacement, current receipts and unmount; swipe also covers native New Tab marks. Recovery and Search controls cover explicit keyboard traversal, Space/Return/keypad Enter, AX press, preserved page focus on presentation and inactive first clicks through AppKit with a rejecting first-mouse control |
 | Main-process memory soak | `node apps/browser/scripts/main-process-memory-soak.mjs <Debug app> <new scratch directory> [--repetitions 600] [--max-growth-mib 28]` on the workhorse VM | Opens and closes 600 fixture tabs in a hidden native-only instance after a 100 s settle and fails if the main process's `phys_footprint` grows past the bound (main before the closed-tab replay fix: +38 MiB; after: +19 MiB). A measurement, not a landing gate: idle transients reach about 35 MiB, so read the trend, and `PagePatchRingTests` is the deterministic guard |
 | Closed tabs free their page views | `node apps/browser/scripts/closed-page-views-test.mjs <Debug app> <new scratch directory> [--closes 8]` | Opens and closes fixture tabs in a hidden Debug instance and fails unless every closed tab's `WebContentsViewCocoa` deallocates within 10 s (`page.driver` `closedPageViews`). Debug-only bookkeeping such as `NoteEvent`'s event log must not keep a closed page alive, or Debug memory soaks report leaks Release doesn't have |
-| Sync pin apply corpus | `node test-fixtures/sync/recordPinsApply.mjs --help` in `apps/browser`; `--representative <fresh-dir>` regenerates the four checked-in fixtures, `<fresh-dir>` records the exhaustive pairs; `PIN_APPLY_DIR=<dir> swift test --filter SyncPinsApplyReplayTests` in `native/SolaraKit` | Six kinds, 22 named regressions, six labelled schedules and both Legacy fixtures; every apply replays under both native configurations |
+| Sync pin apply corpus | `swift test --filter SyncPinsApplyReplayTests` in `native/SolaraKit` | Four frozen representative fixtures replay under both native configurations |
 
 Use `RelaunchPersistenceTests` for restoration from disk. The sync fixtures' `simulateReload`
 checks convergence in memory. See [the store guide](store-api.md) for the writer and quit path.
@@ -81,9 +81,11 @@ tests: every other agent's UI test waits for it.
 
 ## Running a single test
 
-The fixture loader uses frozen adapters and in-memory native fakes. From
-`apps/browser`, run `node --no-warnings --import ./test-fixtures/test-loader.mjs --test test-fixtures/store/tabs.test.mjs`.
+From the root, run `node --test apps/browser/test-fixtures/lib/pageScriptTheme.test.mjs`.
+For Swift, run `swift test --filter ReplayTests` in `native/SolaraKit` on a Mac.
 Archived guest tests require an older app with its own bundle.
+
+The recorded JSON, compressed cases and generated Swift are frozen. Review expected-data changes alongside the Swift behavior they cover. Historical source hashes in `SolaraSyncTests/sources.json` describe the original recorders. For live catalog updates run `node native/SolaraKit/Scripts/bang-list.mjs --help` or `node native/SolaraKit/Scripts/icon-catalog.mjs --help`.
 
 ## End-to-end checks
 
@@ -329,15 +331,15 @@ lose or leak data, or when the bug is invisible by eye and has shipped before.
 
 | File | Kept | Why |
 | --- | --- | --- |
-| `apps/browser/test-fixtures/store/privacy.test.mjs` | Private windows and incognito: nothing in `session.json`, `downloads.json` or favicon files, no history, no closed-tab records, no dragging tabs across; history time-range clearing; profile deletion queues Chrome's data and keeps shared data | Privacy and data loss. 0.2.11 shipped private tabs saved to disk and a deleted profile's data left behind |
-| `apps/browser/test-fixtures/store/session.test.mjs` | `hydrate` repairing workspace state; reopened windows keeping back/forward; pinned tabs unloading, parking and returning once. Native `RelaunchPersistenceTests` covers disk restoration | Session and history persistence |
-| `apps/browser/test-fixtures/store/tabs.test.mjs` | Opener placement and close → activate rules; group contiguity; broken splits dropped; clean-up and abandoned New Tab cleanup never closing a window or the shown tab; Chrome's echo of the app's own tab switch; an extension's default search engine; the mini player staying closed (0.2.12) | Core behavior that's hard to see by eye |
+| `PrivateSessionEffectsTests`, `PrivateSessionRetentionTests` | Private data exclusion and private session lifetime | Privacy |
+| `RelaunchPersistenceTests` | Disk restoration | Session and history persistence |
+| `ReplayTests` | Recorded tab, window, group, split, pin and settings transitions | Workspace regressions |
 | `OmniboxCommandSourceParityTests` | Swift rows, extensions and shortcut hints are compared with the frozen JavaScript fixture in `SolaraOmniboxTests/Fixtures/command-sources.json`. The workspace feed test covers live bookmark and hint updates and ownership loss. | Preserves the legacy row, title and ordering contract through the native cutover. |
-| `apps/browser/test-fixtures/sync/adapters.test.mjs`, `engine.test.mjs` | Bookmark delete-vs-add and move cycles, parked pinned tabs, passwords (newest wins); a crash right after a batch lands; nothing published before its journal is on disk | Sync data loss (0.2.11) |
-| `apps/browser/test-fixtures/sync/pairs.test.mjs` | Two in-memory Macs, every ordered pair of pinned-tab edits (pin, unpin, re-pin, row/tile, moves into groups, new groups, group unpin/re-pin/delete/restyle, rename, loaded pages, a member's page, a trip away and back, and a page copied to a new mirror before its window closes, profile moves) and lifecycle steps (park and reopen, a mirror window, a simulated reload for sync convergence, a snapshot collecting tombstones 46 days on) in six schedules (one after the other, concurrent, concurrent with a third Mac running the shipped 0.2.38 pinned adapter and scope from `fixtures`, either Mac's log delayed, a third Mac joining from the folder after B's delayed log, A's first log 44 days late while B compacts and a third Mac joins from that snapshot, without the ops that compact again), 7,402 runs in about 8 s: all Macs converge on the same pins, names, icons and group styles, every record names a group that exists, nothing pinned or kept regular is lost, the Mac that unpins a group keeps it, windows, splits and groups stay whole and ordered, each edit's outcome holds (renames, restyles, the page a Mac navigated to is sent, the later explicit choice), and nothing is sent once settled. Fourteen more cases: a member waiting for a group that never comes stands alone after 90 days on an idle Mac; seven page changes (a member navigated behind another window, copied to a new mirror whose window then closes, copied to a third window, a new group's mirror navigated before its first sync, navigated and unpinned then re-pinned elsewhere, a tile navigated then moved into a group, a mirror copy navigated in front), each with and without an edit from the other Mac, sent exactly as the shipped 0.2.38 adapter sends them, checked side by side; a Mac keeps the regular group it unpinned when the other restyles the pinned one; and, as documented in `docs/sync.md`, two Macs showing a pin at different pages, the page-change-versus-unpin conflict and three compaction residuals. The settle checks let a pin two Macs show at different pages keep sending; anything else must go quiet | Concurrent pinned-tab sync (0.2.40) |
-| `packages/core/src/url.test.ts` | Typed text → URL (`resolveInput`, `fixupUrl`); IDN homograph spoofing stays punycode; tracking parameters stripped without touching the rest; `solara://` shown, never `chrome://` | URL parsing and security |
-| `packages/core/src/suggest.test.ts` | Inline completion never fills a long sign-in URL; free text never autocompletes; open tabs switchable; frecency ranking; a newer fetch aborts the older one | Omnibox ranking |
-| `packages/sync` | The 9 convergence cases above, and the crypto's 5 (`docs/sync.md` › Tests) | Sync correctness and encryption |
+| `AdapterReplayTests`, `NativeCycleTests`, `NativeSyncJournalTests` | Recorded adapter calls, journal recovery and publication | Sync data loss |
+| `SyncPinsApplyReplayTests` | Recorded pin changes | Cross-device pin ordering |
+| `DifferentialTests.swift`, `CleanURLTests` | Typed and pasted URLs, IDN display and tracking parameters | URL parsing and security |
+| `SuggestDifferentialTests.swift` | Suggestions, ranking and inline completion | Omnibox behavior |
+| `ScenarioTests`, `ExtensionScenarioTests`, `packages/sync` | Recorded merges, extension traces and native encryption tests | Sync correctness |
 | `packages/import/tests/ImportTests.swift` | Importing never writes to the source profile, never leaves its data folder, decrypts logins only with the right key and only after consent | Another browser's data and secrets |
 | `extras/raycast-solara` | Tab and profile ids, and what's typed into New Tab, are quoted in the AppleScript it sends; its answer reads back into the right tabs and profiles; a profile name matches whole, then by a start only one profile has, ignoring case, and a start several share names them instead of picking one | Script injection; New Window opening the wrong profile |
 
@@ -354,7 +356,7 @@ React fibers and React Native pane roots. Those checks depend on the React Nativ
 | The rest of `pinnedClose`, `openers`, `idn`, `suggest`, `sanitize`, sync and import | Variations of a kept case |
 | `profile-pager-race-test.mjs` | Loaded the pager's source with its dependencies mocked; `profile-swipe-test.mjs` runs the same races against the real app |
 | `profile-motion-stall-test.mjs`, `profile-swipe-replay.mjs` (and the owner's trackpad recording) | One-off investigation harnesses for the native pager, done in 0.2.18 |
-| `packages/import/src/index.test.ts`, Swift tests for Dia tabs, file imports, Firefox and Chromium parsing | The JS wrapper is a thin bridge; parsing failures show in the importer's own result |
+| Swift import tests | Dia tabs, file imports, Firefox and Chromium parsing |
 
 ## Historical port checks
 

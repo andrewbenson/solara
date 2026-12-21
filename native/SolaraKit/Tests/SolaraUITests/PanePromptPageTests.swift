@@ -11,6 +11,17 @@ import Testing
     #expect(!["accept", "nope", "never"].contains(where: PaneAutofillPrompt.closesOffer))
   }
 
+  @Test func crashTakesPrecedenceOverAHang() {
+    var page = PanePromptPage()
+    page.crashed = true
+    page.unresponsive = true
+    #expect(page.sadMode == .crashed)
+    page.crashed = false
+    #expect(page.sadMode == .unresponsive)
+    page.unresponsive = false
+    #expect(page.sadMode == nil)
+  }
+
   @Test func crashShowsUntilThePageChanges() {
     var page = PanePromptPage()
     #expect(take(&page, "onNavigationChange", ["url": "https://a.test/x#one"]))

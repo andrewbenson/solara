@@ -24,6 +24,26 @@ private func splitState(sizes: [Double] = [0.5, 0.5]) throws -> BrowserState {
   let left = CGRect(x: 0, y: 0, width: 600, height: 700)
   let right = CGRect(x: 607, y: 0, width: 600, height: 700)
 
+  @Test func leadingPaneIsIndependentOfCardSize() {
+    let splits = [
+      SplitView(id: "s", windowId: "w", tabIds: ["a", "b"], orientation: "horizontal", sizes: [0.5, 0.5]),
+      SplitView(id: "s", windowId: "w", tabIds: ["a", "b"], orientation: "vertical", sizes: [0.3, 0.7]),
+      SplitView(id: "s", windowId: "w", tabIds: ["a", "b", "c"], orientation: "horizontal", sizes: [0.2, 0.5, 0.3]),
+      SplitView(id: "s", windowId: "w", tabIds: ["a", "b", "c"], orientation: "horizontal", sizes: [0.5, 0.5], stack: SplitStack(index: 1, sizes: [0.5, 0.5])),
+      SplitView(id: "s", windowId: "w", tabIds: ["a", "b", "c"], orientation: "vertical", sizes: [0.6, 0.4], stack: SplitStack(index: 0, sizes: [0.4, 0.6]))
+    ]
+    for split in splits {
+      func leading(_ width: CGFloat, _ height: CGFloat) -> Set<String> {
+        Set(ShellGeometry.split(split, width: width, height: height).panes.filter { $0.value.origin == .zero }.keys)
+      }
+      let unit = leading(1000, 1000)
+      #expect(unit.count == 1)
+      #expect(leading(1440, 900) == unit)
+      #expect(leading(900, 1400) == unit)
+      #expect(leading(500, 400) == unit)
+    }
+  }
+
   @Test func zonesSitWhereRnPutsThem() {
     #expect(near(SplitDrop.zoneRect(left, .left, .rest), CGRect(x: 15, y: 215.95, width: 79.44, height: 268.1)))
     #expect(near(SplitDrop.zoneRect(left, .right, .grown), CGRect(x: 459, y: 136.15, width: 129, height: 427.7)))

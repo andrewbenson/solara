@@ -17,7 +17,7 @@ in [docs/agent-brief.md](docs/agent-brief.md): read it before your first change.
 | `packages/store/ios` | Native store startup and app services |
 | `packages/solaracore` | Swift and Objective-C++ adapters for Chrome's framework |
 | `packages/shell` | Menus, shortcuts, windows, native views |
-| `packages/core` | TypeScript reference tests for omnibox parsing and suggestions |
+| `packages/core` | Frozen URL cleaning vectors for the shell tests |
 | `packages/{import,sync,shaders}` | Importing from other browsers, iCloud sync, Metal views |
 | `engine/` | Our Chromium patch series (`engine/patches`), our Chrome-side code (`engine/chromium`, the `ac_*` C calls) and SolaraCore's window and tab layer (`engine/solaracore`) |
 | `apps/cli` | The `solara` command-line tool (Python), shipped in each release |
@@ -32,7 +32,7 @@ in [docs/agent-brief.md](docs/agent-brief.md): read it before your first change.
 | Install test tools | `bun install --frozen-lockfile` (app and release builds need no JS install) |
 | Build the app | `scripts/agent/build-app --as <you>` (in the background; `--config Release`, `--force`) |
 | Launch it hidden | `scripts/agent/ac launch <app> --data <scratch>/data`; `ac probe`, `ac page`, `ac quit` take that data dir |
-| Typecheck / unit tests | `bun run typecheck` / `bun run test` (one package: `bun run --cwd apps/browser test`) |
+| Raycast typecheck / unit tests | `bun run typecheck` / `bun run test` (one package: `bun run --cwd apps/browser test`) |
 | End-to-end checks | one script per area, listed in [docs/testing.md](docs/testing.md) |
 | Engine build | `scripts/agent/engine-build --as <you>` (incremental, under the chromium lock) |
 | Engine patch series | `python3 engine/patches/series.py check` |

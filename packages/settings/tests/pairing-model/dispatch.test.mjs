@@ -10,7 +10,6 @@ for (const [file, action, reason, count] of [
   ['SyncPane.swift', 'model.chooseFolder()', 'folder', 1],
   ['SyncSheets.swift', 'model.changeFolderForPhrase()', 'folder', 1],
   ['SyncSheets.swift', 'submit()', 'rekey', 1],
-  ['SyncSheets.swift', 'finish(deleteData:', 'stop', 2],
 ]) {
   test(`Settings ${action} invalidates before creating its action Task`, () => {
     const lines = contents(file).split('\n').filter((line) => line.includes(`Task { await ${action}`));
@@ -23,4 +22,14 @@ for (const [file, action, reason, count] of [
 }
 test('Settings separate-sync confirmation invalidates before action dispatch', () => {
   assert.match(contents('SyncSheets.swift'), /invoke: \{\s*model\.invalidatePairing\("rekey"\)\s*let captured = inspectionID\s*Task \{ await model\.confirmSeparateSync/);
+});
+
+test('both stop choices validate the installation before invalidating pairing and dispatching', () => {
+  const sheets = contents('SyncSheets.swift');
+  for (const choice of ['true', 'false']) assert.ok(sheets.includes('Task { await finish(deleteData: ' + choice + ') }'));
+  assert.match(sheets, /func finish\(deleteData: Bool\) async \{\s*busy = true\s*await model\.stop\(deleteData: deleteData, confirmation: confirmation\)/);
+  const stop = contents('SyncPane.swift').match(/func stop\(deleteData: Bool, confirmation: SyncDestructiveConfirmation\?\) async \{([\s\S]*?)\n  \}/)?.[1];
+  assert.ok(stop);
+  assert.match(stop, /^\s*guard !finishingStop, let confirmation, confirms\(confirmation, sheet: \.deleteData\) else \{ return \}\s*services\.invalidatePairing\("stop"\)/);
+  assert.match(stop, /await services\.stopSync\(deleteData: deleteData, installation: confirmation\.installation\)/);
 });

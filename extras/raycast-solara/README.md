@@ -37,16 +37,16 @@ Solara has to be running. The first time, macOS asks whether Raycast may control
 
 ## Install (development)
 
-Needs [Raycast](https://raycast.com) and Node 22 or newer.
+Needs [Raycast](https://raycast.com), Node and Bun. Start in the repo root.
 
 ```bash
+bun install --frozen-lockfile
 cd extras/raycast-solara
-npm install
-npm run dev     # ray develop: adds the extension to Raycast and rebuilds on save
+bun run dev     # ray develop: adds the extension to Raycast and rebuilds on save
 ```
 
-Stop `npm run dev` when you're done: the extension stays in Raycast. `npm run build` checks that it
-compiles, `npm run lint` runs Raycast's linter, and `npm test` checks the AppleScript it sends
+Stop `bun run dev` when you're done: the extension stays in Raycast. `bun run build` checks that it
+compiles, `bun run lint` runs Raycast's linter, and `bun run test` checks the AppleScript it sends
 and how it reads the answer.
 
 ## How it works
@@ -63,7 +63,7 @@ and how it reads the answer.
   {active profile:(profile id "…")}` when that fails, then `activate`;
 - New Tab runs `make new tab with properties {URL:"…"}`, or `make new tab` when empty, then
   `activate`; Solara resolves the text with the same parser as its command bar (`resolveInput`
-  in `packages/core`);
+  in `SolaraOmnibox`);
 - New Window runs `make new window`, with `{active profile:(profile id "…")}` for a profile or
   `{incognito:true}`, then `activate`.
 

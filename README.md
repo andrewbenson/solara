@@ -70,30 +70,29 @@ stable releases. Switching back to Stable waits for a newer stable build; it doe
 
 ## Build from source
 
-You need an Apple Silicon Mac, Xcode, CocoaPods, Node 22.13 or later, and pnpm 11. Use the Node version in `.nvmrc`.
+Solara is a native Swift app for Apple Silicon Macs running macOS 26 or later.
+Install Xcode, Python 3 and Node (see `.nvmrc`). Xcode resolves Swift packages.
+The app and release builds need no JavaScript dependency install.
 
 ```sh
-pnpm install
-pnpm pods
+scripts/agent/build-app --as dev
 ```
 
-Start Metro in one terminal. Reuse it if it is already running.
+Launch the Debug app hidden with a fresh data directory. Use the app path printed by the build.
+The usual path is shown here.
 
 ```sh
-pnpm dev
+data="$(mktemp -d)/data"
+scripts/agent/ac launch apps/browser/build-dev/Build/Products/Debug/Solara.app --data "$data"
+scripts/agent/ac probe "$data" probe.hello
+scripts/agent/ac quit "$data"
 ```
 
-In another terminal, build and run the Debug app. It uses its own data folder, `Solara Dev`, unless you set
-`SOLARA_DATA_DIR`.
+The build uses `SOLARACORE_FRAMEWORK` if set. Otherwise it looks for a matching prebuilt engine,
+then a matching local build. See [the engine guide](docs/engine-build.md) if neither is available.
 
-```sh
-pnpm macos
-```
-
-The app links a Chromium framework. If you have a local engine build in `~/chromium-build`, the app build uses it.
-Otherwise, it downloads a prebuilt engine that matches your checkout's `engine/` tree and verifies its SHA-256.
-If no matching engine is available, build it from source or use the release tag named by the error.
-[docs/engine-build.md](docs/engine-build.md) covers the engine build.
+For tests and TypeScript checks, use the Bun version in `package.json`.
+Run `bun install --frozen-lockfile`, `bun run typecheck` and `bun run test`.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for contributing, [docs/agent-brief.md](docs/agent-brief.md) for the architecture
 and hidden development instances, and [docs/releasing.md](docs/releasing.md) for signed releases.

@@ -1,6 +1,6 @@
 # Contributing to Solara
 
-Solara is a macOS browser with Dia's polish and Arc's sidebar, running on Chrome's own framework (Chromium 156) built from source. Hill
+Solara is a macOS browser with Dia's polish and Arc's sidebar, running on Chrome's own framework built from source. Hill
 Technologies ships it, with a lot of help from coding agents. Pull requests are welcome. This page is what the owner keeps
 asking for, written down so you don't have to learn it from a review.
 
@@ -12,7 +12,7 @@ behave more like Dia is almost always welcome. A change that restyles it to tast
 Out of scope:
 
 - **AI features.** The owner decided against them. Dia's AI rows in `docs/dia-feature-parity.md` stay ⏸.
-- **Accounts or sign-in of our own.** Sync goes through the user's iCloud Drive and nothing else.
+- **Accounts or sign-in of our own.** Sync uses a folder the user chooses.
 - **Telemetry.** Solara sends no usage data and no crash reports.
 
 `docs/dia-feature-parity.md` is the checklist of what's done and what isn't. Pick from there if you want something
@@ -20,39 +20,39 @@ to do, and update its row in the same PR.
 
 ## Getting it running
 
-You need an Apple Silicon Mac on macOS 14 or later, Xcode, CocoaPods, Node and pnpm 11.
+Solara is a native Swift app for Apple Silicon Macs running macOS 26 or later.
+Install Xcode, Python 3 and Node (see `.nvmrc`). Xcode resolves Swift packages.
+The app and release builds need no JavaScript dependency install.
 
 ```sh
-pnpm install
-pnpm pods
-pnpm dev      # Metro, leave it running
-pnpm macos    # builds the Debug app and opens it
+scripts/agent/build-app --as dev
 ```
 
-The app links a Chromium framework you build yourself: `docs/engine-build.md` has the whole thing, and a first build
-takes about five hours. Without a Chromium tree at `~/chromium-build`, the app's build falls back to a prebuilt engine
-from this repo's releases (`packages/solaracore/scripts/fetch-engine.sh`) when one matches `engine/`'s tree.
-
-`pnpm macos` runs the app on its own data folder, `~/Library/Application Support/Solara Dev`, so it never touches the
-Solara you browse with. Keep it that way. A Debug build refuses to start without `SOLARA_DATA_DIR`, and every test
-instance should get a throwaway one. To run a build without it popping up over your work:
+Launch the Debug app hidden with a fresh data directory. Use the app path printed by the build.
+The usual path is shown here.
 
 ```sh
-open -g -n --env SOLARA_BACKGROUND=1 --env SOLARA_DATA_DIR=/tmp/solara-test \
-  --env SOLARA_REMOTE_DEBUGGING_PORT=9333 apps/browser/build/Build/Products/Debug/Solara.app
+data="$(mktemp -d)/data"
+scripts/agent/ac launch apps/browser/build-dev/Build/Products/Debug/Solara.app --data "$data"
+scripts/agent/ac probe "$data" probe.hello
+scripts/agent/ac quit "$data"
 ```
 
-A JS-only change doesn't need a rebuild. Metro reloads it, though relaunch the instance before you judge the result.
+The build uses `SOLARACORE_FRAMEWORK` if set. Otherwise it looks for a matching prebuilt engine,
+then a matching local build. See [the engine guide](docs/engine-build.md) if neither is available.
 
-Where things live:
+Rebuild the app after native changes. Debug needs its own `SOLARA_DATA_DIR`.
+Keep tests away from your installed app and personal data.
 
 | Path | What |
 | --- | --- |
-| `apps/browser` | The React Native macOS app: UI, store, actions |
-| `packages/solaracore` | The engine, SolaraCore: Chrome's framework and the native modules the app calls |
+| `apps/browser/macos` | Swift entry point, app delegate and Xcode workspace |
+| `native/SolaraKit/Sources` | Swift model, commands, persistence, UI, omnibox and sync |
+| `packages/store/ios` | Workspace ownership and startup |
+| `packages/solaracore` | Swift and Objective-C++ adapters for Chromium |
 | `packages/shell` | Menus, shortcuts, windows, native views |
-| `packages/core` | Omnibox parsing and suggestions, pure TypeScript with tests |
-| `packages/import`, `packages/sync`, `packages/shaders` | Importing from other browsers, iCloud sync, Metal views |
+| `packages/core` | TypeScript reference implementation and tests |
+| `packages/import`, `packages/sync`, `packages/shaders` | Importing from other browsers, folder sync, Metal views |
 | `engine/` | Our patches to Chromium and our Chrome-side code |
 | `apps/cli` | The command-line tool, shipped with each release |
 
@@ -113,10 +113,8 @@ to follow real wall-clock time doesn't count as proof.
   sense.
 - Read `docs/store-api.md` before you touch app state.
 - Skills live only in the root `.claude/skills`.
-- Patched npm dependencies live in `patches/`, listed in `pnpm-workspace.yaml`. `docs/agent-brief.md` explains how
-  to change one.
-- When JS starts needing native code older builds lack, bump `NATIVE_API_VERSION` in `apps/browser/src/nativeApi.tsx`
-  and `apiVersion` in `packages/shell/ios/AppModule.swift` together.
+- Edit project settings in `apps/browser/macos/Native/project.json`. Regenerate with
+  `python3 scripts/lib/native-project.py --write`. Check with `node scripts/lib/native-sources.mjs`.
 
 ## Testing
 
@@ -127,11 +125,13 @@ Run what covers your change, once before and once after, then the checks next to
 for a small fix.
 
 ```sh
-pnpm typecheck
-pnpm test                               # every unit test, cached by Turbo
+bun install --frozen-lockfile
+bun run typecheck
+bun run test
 python3 engine/patches/series.py check  # if you touched engine/patches
 ```
 
+Run SolaraKit tests separately with `swift test -Xswiftc -DSOLARA_PROBES` in `native/SolaraKit`.
 The end-to-end checks (shortcuts, tab dragging, profile swipes, windowing, sync, import, the engine acceptance run)
 need a built app and run hidden instances. `docs/testing.md` lists each one with what it guards. When you fix a
 regression, add its case to the matching check so it can't come back quietly.
@@ -148,7 +148,7 @@ both. A PR that changes `engine/` means the next release publishes a new prebuil
 description.
 
 Security-sensitive code gets extra care. Passwords and card numbers stay on their native path and never go through
-the generic JS-to-engine call. Anything that weakens a Chrome security UI (the full-screen exit notice, permission
+the generic engine call. Anything that weakens a Chrome security UI (the full-screen exit notice, permission
 prompts, re-auth) needs a strong reason in the PR.
 
 ## Reporting a bug

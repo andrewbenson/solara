@@ -1,4 +1,5 @@
 # Swift command ownership plan
+Finished. Swift owns browser commands.
 
 Base: `655b2a783a60bf2bf0f1161e88310b310b1e7895` (main HEAD). Scope: inventory every browser command, then implement tabs/windows only. This is the first part of roadmap 0.4.2's command row; the complete row remains unfinished until navigation, focus and the other groups also work with JS handlers disabled.
 

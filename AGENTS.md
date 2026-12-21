@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Solara is a macOS browser by Andrew Benson: Arc's sidebar and Dia's polish on Chrome's own framework, built from
-source (Chromium 156 with Helium's patches and ours), with no account, no AI features and no telemetry. This repo is
+source (Chromium 159.0.8154.58 with Helium's patches and ours), with no account, no AI features and no telemetry. This repo is
 `andrewbenson/solara`; NOTICE credits the code it began from.
 
 `CLAUDE.md` is a symlink to this file: edit this one. It holds the rules every session needs and points to the docs
@@ -12,10 +12,12 @@ in [docs/agent-brief.md](docs/agent-brief.md): read it before your first change.
 
 | Path | Holds |
 | --- | --- |
-| `apps/browser` | The app: Expo SDK 54 + react-native-macos 0.81, zustand store (`src/store`), UI (`src/components`), Xcode project (`macos/`) |
-| `packages/solaracore` | SolaraCore, the engine as the app sees it: Chrome's framework linked in, its Expo modules and JS API |
+| `apps/browser/macos` | Swift app, Xcode workspace and generated project. Edit `Native/project.json` and run `python3 scripts/lib/native-project.py --write` |
+| `native/SolaraKit/Sources` | Swift model, store, persistence, sync, omnibox and UI |
+| `packages/store/ios` | Native store startup and app services |
+| `packages/solaracore` | Swift and Objective-C++ adapters for Chrome's framework |
 | `packages/shell` | Menus, shortcuts, windows, native views |
-| `packages/core` | Omnibox parsing and suggestions, pure TypeScript with tests |
+| `packages/core` | TypeScript reference tests for omnibox parsing and suggestions |
 | `packages/{import,sync,shaders}` | Importing from other browsers, iCloud sync, Metal views |
 | `engine/` | Our Chromium patch series (`engine/patches`), our Chrome-side code (`engine/chromium`, the `ac_*` C calls) and SolaraCore's window and tab layer (`engine/solaracore`) |
 | `apps/cli` | The `solara` command-line tool (Python), shipped in each release |
@@ -27,12 +29,10 @@ in [docs/agent-brief.md](docs/agent-brief.md): read it before your first change.
 
 | Task | Command |
 | --- | --- |
-| Install | `scripts/agent/locked pod -- pnpm install --frozen-lockfile` |
-| Pods | `scripts/agent/locked pod -- pnpm pods` |
-| Metro | already running on :8081 for every instance; never start a second one |
+| Install test tools | `bun install --frozen-lockfile` (app and release builds need no JS install) |
 | Build the app | `scripts/agent/build-app --as <you>` (in the background; `--config Release`, `--force`) |
-| Launch it hidden | `scripts/agent/ac launch <app> --data <scratch>/data`; `ac eval`, `ac page`, `ac quit` take that data dir |
-| Typecheck / unit tests | `pnpm typecheck` / `pnpm test` (one package: `pnpm -C apps/browser test`) |
+| Launch it hidden | `scripts/agent/ac launch <app> --data <scratch>/data`; `ac probe`, `ac page`, `ac quit` take that data dir |
+| Typecheck / unit tests | `bun run typecheck` / `bun run test` (one package: `bun run --cwd apps/browser test`) |
 | End-to-end checks | one script per area, listed in [docs/testing.md](docs/testing.md) |
 | Engine build | `scripts/agent/engine-build --as <you>` (incremental, under the chromium lock) |
 | Engine patch series | `python3 engine/patches/series.py check` |
@@ -81,8 +81,8 @@ in [docs/agent-brief.md](docs/agent-brief.md): read it before your first change.
   New feedback goes to the agent that owns the area (SendMessage).
 - **Second opinion.** Risky logic (races, lifetimes, security, migrations, sync) gets an independent model review
   before and after the change. Reproduce each finding before fixing it.
-- **Verify in proportion.** Typecheck, build, and exercise the change in a hidden instance. A JS-only change needs no
-  Debug app build (Metro reloads it; relaunch before judging). Run the checks for what you changed once before and once
+- **Verify in proportion.** Typecheck, build, and exercise the change in a hidden instance. A JS tooling-only change needs no
+  Debug app build. Run the checks for what you changed once before and once
   after, then the nearby ones; the full suite is for engine, native lifetime, focus, quit and security changes. When
   the screen is locked, use the in-process snapshots ([docs/agent-brief.md](docs/agent-brief.md)) and list what still
   needs a visual check.
@@ -96,8 +96,7 @@ in [docs/agent-brief.md](docs/agent-brief.md): read it before your first change.
 ## Building features
 
 - **New UI is native.** Build every new surface, control and behaviour in Swift (SolaraKit, packages/shell,
-  SolaraCore), never in React Native: React Native is on its way out (docs/roadmap.md, 0.4.0 to 1.0.0). A change to
-  an existing React Native surface is fine when it's small; when it's large, port the surface first.
+  SolaraCore). React Native has been removed.
 - **Sources of truth.** [docs/dia-feature-parity.md](docs/dia-feature-parity.md) is the checklist: update its row
   when you ship. [docs/dia-spec.md](docs/dia-spec.md) has Dia's measured values. [docs/roadmap.md](docs/roadmap.md)
   says what ships in which version: update an item's status when it lands.
@@ -135,4 +134,4 @@ in [docs/agent-brief.md](docs/agent-brief.md): read it before your first change.
 | work on the omnibox | [docs/omnibox-ux.md](docs/omnibox-ux.md) |
 | touch the CLI | [docs/cli.md](docs/cli.md) |
 | write release notes | [docs/release-notes/README.md](docs/release-notes/README.md) |
-| change a dependency patch | [docs/agent-brief.md](docs/agent-brief.md) › Stack (`patches/`) |
+| change a dependency patch | [docs/agent-brief.md](docs/agent-brief.md) › Stack |

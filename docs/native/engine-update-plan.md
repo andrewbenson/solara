@@ -1,4 +1,5 @@
 # Engine update plan: Chromium 156.0.8078.79 on Helium 0.20.3 (for 0.2.0)
+Finished. The Chromium 156 update shipped.
 
 Planned on 2026-11-02, from source only. Nothing has run in `~/chromium-build` yet. The procedure is
 [engine-build.md](../engine-build.md) › Rebuilding › "Moving to a new Chromium version"; this note says what to expect

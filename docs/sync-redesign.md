@@ -733,7 +733,7 @@ Residuals the audit leaves, from this Mac's own clock or Chrome's lack of edit t
 ## Test plan
 
 Every repro above is a failing-first test, and so is each finding. The suite is tracked in
-apps/browser/src/sync/redesign/ and runs with `pnpm test`. Each test red on HEAD is marked
+apps/browser/test-fixtures/sync/redesign/ and runs with `bun run test`. Each test red on HEAD is marked
 `{ todo: "step N" }` (§ Implementation plan); the oracle seeds run from `oracle-seeds.test.mjs`.
 
 Harness notes:
@@ -874,7 +874,7 @@ rules back to failures, so these pass on their merits.
 ## Implementation plan
 
 Each step is one commit to main, or a short run of commits that land together. Each lands with its
-tests turning green, and the full suite (`pnpm test`, the engine checks for the engine steps, the
+tests turning green, and the full suite (`bun run test`, the engine checks for the engine steps, the
 oracle seeds) never goes backwards: no test that passed before a step fails after it. The riskiest
 parts come first, the password ledger and journal durability, so their review and their soak in
 nightlies start earliest. Nothing of the old guard is removed until what replaces it is in and green.

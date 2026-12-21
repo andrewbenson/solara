@@ -776,11 +776,11 @@ After building packages/sync's Swift tests, `python3 packages/sync/scripts/test-
 compiles the actual native unlock registration and KeyState against that package to check that explicit same-key
 unlock restores eligibility without making automatic identical-key recovery callbacks loop.
 
-- `pnpm --filter @solara/sync test`:
-  - `swift test`: 5 tests. BIP39 reference vectors; tampering and truncation are detected; the
+- `bun run --filter @solara/sync test`:
+  - `swift test` on macOS includes these checks. BIP39 reference vectors; tampering and truncation are detected; the
     wrong phrase opens nothing; the folder holds no plaintext in names or contents; deleting one
     chain leaves another.
-  - `node --test`: 28 tests. Extensions (19): install with state and approval, no echo; on/off,
+  - `node --test` covers extensions, including install with state and approval, no echo; on/off,
     incognito and pin both ways; a removal as a live record, never reinstalled, beaten by a reinstall; an uninstall and
     reinstall before publishing; union on joining; a joiner takes the synced state; no grant for a newer store version
     or other permissions; a grant for a Mac that already has the approved version; a missing or null record and an
@@ -788,19 +788,19 @@ unlock restores eligibility without making automatic identical-key recovery call
     change while pending; a removal cancels a pending install; an older Mac keeps the records through its snapshots;
     an upgraded Mac doesn't republish a copy whose removal it held; another Chrome's reading of the same version's
     permissions is added without a loop; an install still settling isn't published; on a framework without the engine
-    calls nothing is published or applied and the records wait. The rest (9): Concurrent edits converge in any order; deletes, re-adds and
+    calls nothing is published or applied and the records wait. Concurrent edits converge in any order; deletes, re-adds and
     edit-after-delete; clock skew; late, out-of-order and half-copied files; an edit during a read;
     an old snapshot put back after its tombstones were collected; a tombstone kept past its age
     limit while an older log is missing, for twice the limit at most; a write that fails before or
     after the file lands; 40 randomized three-device runs with flaky delivery, compaction and crashes.
-- `pnpm --filter @solara/browser test` runs `src/sync/adapters.test.mjs` (4 tests against the real
+- `bun run --filter @solara/browser test` runs `test-fixtures/sync/adapters.test.mjs` (4 tests against the reference
   store: delete versus add, concurrent moves that would make a cycle, parked pinned tabs, passwords
-  both ways), `src/sync/pinned.test.mjs` (the pinned area's adapters in their order: a row and a tile folder land as
+  both ways), `test-fixtures/sync/pinned.test.mjs` (the pinned area's adapters in their order: a row and a tile folder land as
   such, an unpin deletes the marks with the pin, the app's old names are read as today's, pinned group tabs' homes go across and
-  survive a Mac on the previous version) and `src/sync/engine.test.mjs` (the engine against a fake native module: a crash the
+  survive a Mac on the previous version) and `test-fixtures/sync/engine.test.mjs` (the engine against a fake native module: a crash the
   moment a batch lands re-sends the journalled batches byte for byte and numbers the next one after
-  them; nothing is published before its journal is on disk). `src/sync/engineSafety.test.mjs` and
-  `src/sync/engineRecovery.test.mjs` pin each engine bug a review or the oracle found (B1–B74), each
+  them; nothing is published before its journal is on disk). `test-fixtures/sync/engineSafety.test.mjs` and
+  `test-fixtures/sync/engineRecovery.test.mjs` pin each engine bug a review or the oracle found (B1–B74), each
   failing on the commit before its fix.
 - Convergence oracle: `node apps/browser/scripts/native/engineScenario.mjs --oracle <n> --seed <s>`
   runs two Macs in separate processes against the real engine, store and adapters. They edit,

@@ -23,7 +23,7 @@ Build numbers continue above 81: 0.0.1 is **82 or higher**, each later build str
 ## Cutting an unsigned 0.0.x
 
 Export `SOLARA_RELEASE_UNSIGNED=1` before the whole workflow (including smoke/update/channel tests and publish).
-`release.sh --unsigned` affects only release.sh. Bump both project configurations to the intended 0.0.x and a build
+`release.sh --unsigned` affects only release.sh. Use step 3 to set both configurations in `apps/browser/macos/Native/project.json` to the intended 0.0.x and a build
 above 81 and every published build, write notes, commit, then follow the stable steps below. The script rejects a
 stable unsigned version outside 0.0.x and any signed 0.0.x. Keep the existing bundle id and `AC_PUBLIC_ED_KEY`.
 
@@ -70,7 +70,7 @@ For each fix:
      from 1 since `$stable` (`git tag -l "v<next stable>-nightly.*"`). The build number goes up by one, as always.
      With no stable yet (`$stable` empty), there's no nightly: cut the first release, unsigned 0.0.1 (step 0).
    - Notes: `docs/release-notes/<version>.md` with `channel: nightly` in the frontmatter, the headline and one to three
-     bullets (`docs/release-notes/README.md` › Nightlies). Source: `git log $prev..HEAD -- apps/browser packages engine`.
+     bullets (`docs/release-notes/README.md` › Nightlies). Source: `git log $prev..HEAD -- apps/browser native/SolaraKit packages engine`.
    - Bump and build: step 3 below, with `scripts/release.sh <version> --channel nightly`.
    - Smoke test: `.claude/skills/release/scripts/smoke.sh <version> ${prev#v}`. Its update test runs the nightly's own
      appcast item twice: a copy of the previous build on Stable must not be offered it, one on Nightly must install it.
@@ -110,11 +110,11 @@ With no `v*` tag (`git describe --tags --match 'v*'` finds nothing), the release
 (`docs/releasing.md` › The first release):
 
 - Notes: from every commit since the code Solara began from, `git log --no-merges --format='%h %s%n%b' main --not c508a9f33566
-  -- apps/browser packages engine` (c508a9f33566 is the last commit Solara took from the code it began from), written for people meeting Solara for the first time.
+  -- apps/browser native/SolaraKit packages engine` (c508a9f33566 is the last commit Solara took from the code it began from), written for people meeting Solara for the first time.
 - Build: `SOLARA_RELEASE_UNSIGNED=1 APPCAST_BASE=none scripts/release.sh 0.0.1` (there's no published feed to build on).
 - Smoke test: `SOLARA_RELEASE_UNSIGNED=1 .claude/skills/release/scripts/smoke.sh 0.0.1 none` (no earlier export: the update, carryover and same-identity checks are skipped).
-- Perf: run the ratchet as usual. There's no previous stable to gate against, so run native-bench and js-bench on
-  0.0.1 alone and record them in `docs/perf/0.0.1-baseline.md`; keep `dist/0.0.1/export` as the next stable's control.
+- Perf: run the ratchet as usual. There's no previous stable to gate against, so run native-bench on
+  0.0.1 alone and record the results in `docs/perf/0.0.1-baseline.md`; keep `dist/0.0.1/export` as the next stable's control.
 - Publish: `publish.sh` sees no release in the repo and publishes 0.0.1's appcast as the feed. First run the real self-update proof in `docs/releasing.md`.
 
 ## 1. Check the tree
@@ -124,9 +124,9 @@ git status --short
 git log --oneline v<previous>..HEAD
 ```
 
-Anything modified or untracked under `apps/browser`, `packages/`, `engine/` or `scripts/dmg` that isn't committed
+Anything modified or untracked under `apps/browser`, `apps/cli`, `packages/`, `engine/` or `scripts/dmg` that isn't committed
 would end up in the build (release.sh refuses to run with it). If it belongs to a running agent, wait for it or ask; don't commit
-someone else's work in progress. Untracked files under `output/` don't affect the app.
+someone else's work in progress. Check `native/SolaraKit` yourself too. Untracked files under `output/` don't affect the app.
 
 For a stable release `<previous>` is the last stable tag (`git describe --tags --abbrev=0 --match 'v*' --exclude
 '*-nightly*'`); nightlies in between don't count, for the notes range, the smoke test or the perf gate. The next version
@@ -145,7 +145,7 @@ change said dry and calm, true, no pun and no politics, with an open-country tou
 the README's Voice section), then `## New` / `## Faster` (the
 perf-gate table, step 4c) / `## Fixed` / `## Smaller` bullets written from the user's side.
 
-Source material: `git log --format='%h %s%n%b' v<previous>..HEAD -- apps/browser packages`. The commit
+Source material: `git log --format='%h %s%n%b' v<previous>..HEAD -- apps/browser native/SolaraKit packages`. The commit
 bodies already describe the user-visible symptom; translate them, don't paste them. Leave out docs
 and version bumps that changed nothing visible. Each bold lead says what the user can do or what stopped being
 broken; no file names, flags or commit hashes. Items that came from an outside contributor's PR, or a
@@ -193,19 +193,32 @@ most 2 s once it has started, load unblocked meanwhile, and are blocked from the
 Verify after release.sh that `dist/<version>/export/Solara.app/Contents/Resources/WebKitBlocker/manifest.json` has the
 pinned version (`node packages/solaracore/scripts/ubol-verify.mjs` on that folder exits 0).
 
+Edit `apps/browser/macos/Native/project.json`. Set both `MARKETING_VERSION` entries to the release
+version and both `CURRENT_PROJECT_VERSION` entries to the same new build number. Check Debug and Release.
+Regenerate the Xcode project and contracts. The build uses Node and Python 3 without a JS install.
+
 ```bash
-sed -i '' 's/MARKETING_VERSION = <previous>;/MARKETING_VERSION = <version>;/; s/CURRENT_PROJECT_VERSION = <n>;/CURRENT_PROJECT_VERSION = <n+1>;/' \
+python3 scripts/lib/native-project.py --write
+node scripts/lib/native-sources.mjs
+files=(
+  docs/release-notes/<version>.md
+  apps/browser/macos/Native/project.json
   apps/browser/macos/Solara.xcodeproj/project.pbxproj
-git add docs/release-notes/<version>.md apps/browser/macos/Solara.xcodeproj/project.pbxproj
-git commit -m "Release <version>"
-scripts/release.sh <version>     # ~15–25 min with notarization; run it in the background and wait
+  apps/browser/macos/Native/contracts.json
+)
+git add -- "${files[@]}"
+git diff --cached
+git commit -m "Release <version>" --only -- "${files[@]}"
+scripts/release.sh <version>
 ```
+
+Run the build in the background. Allow time for notarization.
 
 For a nightly, set `MARKETING_VERSION` to `<version>` (`0.1.1-nightly.1`) the same way, commit as "Nightly <version>",
 and run `scripts/release.sh <version> --channel nightly`.
 
 `CURRENT_PROJECT_VERSION` is the build number Sparkle compares — it must go up every release, nightlies included
-(release.sh refuses one that isn't above every build in the published feed; read the current value with `grep CURRENT_PROJECT_VERSION …project.pbxproj | sort -u`). release.sh refuses to run
+(release.sh refuses one that isn't above every build in the published feed; read the current value with `grep CURRENT_PROJECT_VERSION apps/browser/macos/Native/project.json | sort -u`). release.sh refuses to run
 if `MARKETING_VERSION` doesn't match, the notes file is missing, the tree has uncommitted app or engine
 changes, or the engine framework is stale (`docs/releasing.md` lists what it checks). It notarizes the app and the DMG with the
 `solara` notarytool profile (an App Store Connect API key in the login keychain, set up 2026-09-26) and
@@ -284,7 +297,7 @@ node apps/browser/scripts/perf/ratchet.mjs run --own --app dist/<version>-rc/exp
 
 `--own` launches the release in its default native mode. Both seed sizes must restore a page, open, navigate and
 switch tabs, open and close a window, and quit within 15 s. The gate checks the Node micro-counts and must print
-`ratchet: ok`. The benchmark-bundle mode measures the React Native fallback separately.
+`ratchet: ok`.
 The wall-clock gate is a separate step in `docs/perf/README.md`.
 
 ### 4c. Perf gate: the RC against the previous stable release (stable only)
@@ -292,7 +305,7 @@ The wall-clock gate is a separate step in `docs/perf/README.md`.
 Every stable release is timed against the previous stable one before it publishes (never against a nightly: the
 control is `dist/<previous stable>/export/Solara.app`), and ships only when every row is the same or
 better (`docs/perf/README.md` › Gating a release: native-bench with `--control dist/<previous>/export/Solara.app`,
-interleaved, launch x6+, session x2 and standalone windows x2, with React Native off). It runs alone on a quiet Mac, holding
+interleaved, launch x6+, session x2 and standalone windows x2). It runs alone on a quiet Mac, holding
 the perflab lock, after the smoke test and the ratchet. Call a row a regression only when the ranges separate.
 Afterwards read `scripts/agent/cpu-cap`'s log (`cpu-cap.log`): a pause of the bench or its instances during the run
 invalidates it, so rerun. Put the numbers in `docs/perf/<previous>-to-<version>.md`.
@@ -310,7 +323,7 @@ Run every Settings native host harness before publishing a stable release; this 
 scripts/agent/host-harnesses
 ```
 
-The runner builds SolaraKit once in native/SolaraKit/.build (the one swift test uses), runs all seven harnesses with
+The runner builds SolaraKit once in native/SolaraKit/.build (the one swift test uses), runs all registered harnesses with
 separate scratch directories and logs under the clone's .hill/host-harnesses (reused by every run), and must print PASS for every harness and exit 0. A failure or timeout blocks stable
 publication; fix it and rerun. The default whole-run deadline is 540 seconds (`--deadline SECS`, always under ten
 minutes). `--only` is for focused checks; the stable gate requires the full run.

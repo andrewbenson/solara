@@ -1,4 +1,5 @@
 # Omnibox Swift actions implementation plan
+Finished. Swift owns omnibox actions.
 
 Goal: Return, opening destinations, clipboard, dismissal and opening Command Bar actions work with JavaScript omnibox action handlers disabled.
 

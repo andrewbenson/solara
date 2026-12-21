@@ -1,5 +1,7 @@
 # SolaraCore parity: the app's engine API on SolaraCore
 
+The cutover and JS API below are historical. For the Swift app, see [the code map](agent-brief.md#solaracore-code-map) and the build steps below.
+
 **The owner chose a full cutover (2026-10-01):** the next release ships SolaraCore only, and CEF's native side leaves
 the repo. The JS API (once `packages/cef/src`, now `packages/solaracore/src`, imported as `@solara/solaracore`) doesn't
 change: `packages/solaracore` registers the same Expo modules and view names (`SolaraCEF`, `SolaraExtensions`,
@@ -104,25 +106,19 @@ needs.
 
 ## How to build and check it
 
+Build engine changes with `scripts/agent/engine-build --as <you>` under the chromium lock.
+Otherwise use a matching staged framework. Build the app and pass its printed path to acceptance.
+
 ```bash
-# Engine (once, and after engine/ changes): both apply.sh, then autoninja, under the chromium lock
-#   scripts/agent/engine-build --as <you>   (docs/engine-build.md)
-# App: apps/browser/macos (the only app project; pod install there after adding native files).
-scripts/agent/build-app --as <you>     # into apps/browser/build-<you>; --help
-# Acceptance, hidden (open -g -n, SOLARA_BACKGROUND=1, a scratch data dir); METRO_PORT is a Metro for this checkout.
-METRO_PORT=8081 node packages/solaracore/scripts/acceptance.mjs apps/browser/build-<you>/Build/Products/Debug/Solara.app <scratch dir> [check…]
+scripts/agent/build-app --as <you>
+node packages/solaracore/scripts/acceptance.mjs <Debug app> <scratch dir> [check…]
 ```
 
-The app (bundle id `network.benson.solara.dev` in Debug, Apple Development signing with the hardened runtime in
-Debug; `scripts/release.sh` signs releases with Developer ID). A Debug build refuses to start without
-`SOLARA_DATA_DIR` (it never falls back to a real profile). A test run hands it its Metro in `SOLARA_JS_LOCATION`
-(that launch's argument domain, never written); never `defaults write network.benson.solara`, the installed app's. Its build stages a copy of the engine framework
-(`packages/solaracore/scripts/stage-framework.sh`, under the chromium lock, into `SOLARACORE_STAGE_DIR`), links that, and
-`embed.sh` signs the embedded copy with the build's identity.
+Use a fresh scratch directory. The driver launches hidden with its own `SOLARA_DATA_DIR`.
+It uses native Debug probes and page DevTools. Never write defaults for the installed app.
 
-Test hygiene the run keeps (each was a real failure):
-- Metro is reached through a proxy that refuses its websockets (`/hot`, `/message`), so another session's edits
-  never reload the app mid-run.
+Test hygiene:
+
 - Every file the app is asked to read lives in the scratch dir: the checkout is under `~/Documents`, and an ad hoc
   build reading it raises macOS's folder-access prompt and blocks the main thread on it (the extension fixture is
   copied).
@@ -420,10 +416,8 @@ the theme card as the page's base after 53ed19ca made it transparent; it now che
 reload and after an opaque page). `window-close`'s "cdp timeout" was the check's: `window.close()` inside the
 evaluate races its own reply (closeFromPage). Runs of the same bundle at once now each find their own app by its data dir.
 
-Full hidden runs on committed b1a94afe (2026-10-02, the screen locked): 119/119 twice in a row, on a `git archive` of HEAD with its own
-`pnpm install`, `pod install`, derived data and Metro (`react-native start --port <p>` in the archive, `METRO_PORT=<p>`),
-and the framework built from the same commit (`engine/solaracore/apply.sh --check`). Run it that way: the shared Metro and
-working tree carry other agents' uncommitted edits, which turned earlier runs' failures into noise.
+Full hidden runs on b1a94afe (2026-10-02, screen locked) passed 119/119 twice with isolated
+build inputs and a matching framework.
 
 The earlier visibility flake is gone. What the 0.2.22 push found and fixed:
 - A reloaded or navigated page lost the app's page background (the window's backdrop showed through): a new

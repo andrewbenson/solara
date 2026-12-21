@@ -1147,7 +1147,7 @@ on its window.
   `LastVideoPIPPosition`. A thrown window is remembered by its corner and a dropped one by its frame.
 - **Tilt**: Dia also tilts the window while it's dragged (`dragAngleAnimation`, 0.005 × speed).
 
-**Solara** (`SolaraCorePictureInPicture.mm`, the maths in `SolaraCorePiPThrow.h`, tested by `pnpm -C packages/solaracore test`)
+**Solara** (`SolaraCorePictureInPicture.mm`, the maths in `SolaraCorePiPThrow.h`, tested by `bun run --cwd packages/solaracore test`)
 does the same on Chrome's video PiP window, using the same thresholds, corner rule, 10 pt inset and spring. It
 differs in a few places:
 - Chrome's window can't tilt.

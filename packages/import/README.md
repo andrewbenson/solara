@@ -1,7 +1,7 @@
 # @solara/import
 
-Imports another browser's data into Solara. The native code lives in `ios/`; `ios/Core/` is plain Swift with no
-Expo dependency, so `Package.swift` builds and tests it on its own. `src/index.ts` retains the typed bridge for password CSV and the profile theme picker. The Import UI
+Imports another browser's data into Solara. The native code lives in `ios/`. SwiftPM builds and tests
+`ios/Core/` on its own. The Import UI
 is `native/SolaraKit/Sources/SolaraUI/Import/`. Every test reads fixtures. Never point anything at a real profile.
 
 ## Which file reads what
@@ -66,12 +66,12 @@ Shared code: `Model.swift` (`ImportKind`, `ImportResult` and the other result ty
 - Cookie values, addresses and card numbers never reach JS. `ImportResult` and `SafariExport` leave them out of their
   `CodingKeys` and encode only the counts. They're held in `SecretBytes`; `Wire.swift` serializes them into
   `SecretBytes` too, and `ImportWriter` copies that once into the buffer the bridge zeroes after the call. Vault entries expire after 10 minutes. Swift discards the token for a private or missing profile.
-- Import runs save passwords directly from Swift through the engine. The retained legacy Expo wrapper is not used by the Import window.
+- Import runs save passwords directly from Swift through the engine.
 - `forgetUnlockedKeys` drops the derived keys and the whole vault.
 
 ## Fixtures
 
-`pnpm --filter @solara/import fixtures` runs `fixtures/generate.py`, which wipes `fixtures/home/` and
+`bun run --filter @solara/import fixtures` runs `fixtures/generate.py`, which wipes `fixtures/home/` and
 `fixtures/misc/` and rebuilds everything below deterministically. The test secrets are in `fixtures/secrets.json`.
 `fixtures/dia/` and `fixtures/extensions/` are written by hand. Don't open the Firefox `places.sqlite` with the
 sqlite3 CLI: it checkpoints the WAL the tests depend on.
@@ -94,9 +94,8 @@ sqlite3 CLI: it checkpoints the WAL the tests depend on.
 
 | What | Command |
 |---|---|
-| Swift tests (`tests/`, against `fixtures/`) | `pnpm --filter @solara/import test` (`swift test`, scratch path in `$TMPDIR`) |
-| Rebuild fixtures | `pnpm --filter @solara/import fixtures` |
-| Typecheck the JS wrapper | `pnpm --filter @solara/import typecheck` |
+| Swift tests (`tests/`, against `fixtures/`) | `bun run --filter @solara/import test` (`swift test`, scratch path in `$TMPDIR`) |
+| Rebuild fixtures | `bun run --filter @solara/import fixtures` |
 | End to end through the native Import window in a hidden instance (cookies, addresses, cards) | `node packages/settings/scripts/import-e2e.mjs <Debug.app> <scratch dir>` |
 
 ## Test hooks (`ios/ImportEnvironment.swift`)
@@ -121,14 +120,14 @@ The Debug fixture override behavior and ignored Release overrides remain covered
 1. **Source**: add a `BrowserDefinition` to `BrowserDefinition.all` in `Discovery.swift`. A Chromium fork usually
    needs only `chromium(id, name, bundleIds, dataPath, keychainName)`. A new family needs a case in
    `BrowserDiscovery.source` and in `Importer.unlock`.
-2. **Kind**: add the case to `ImportKind` (`Model.swift`) and to the `ImportKind` union in `src/index.ts`, plus a
-   result field on `ImportResult` and its TS type. If the kind carries secrets, leave it out of `CodingKeys`, encode a
+2. **Kind**: add the case to `ImportKind` (`Model.swift`) and a result field on `ImportResult`.
+   If the kind carries secrets, leave it out of `CodingKeys`, encode a
    count instead, and keep it in `ImportVault`.
 3. Write the reader in `ios/Core/<Source><Kind>.swift`. Read SQLite through `SQLiteSnapshot`, check `cancellation`,
    and throw `ImportError`. Then add its `(kind, family)` case in `Importer.importData`.
 4. Add a fixture: a `build_*` function in `fixtures/generate.py`, or a branch of an existing one. Run
-   `pnpm --filter @solara/import fixtures` and write a test in `tests/`.
+   `bun run --filter @solara/import fixtures` and write a test in `tests/`.
 5. Apply it in the app. Add the kind to the native Import window's kinds (`SolaraUI/Import`, in `ImportKind.encrypted` if it
    is), and implement its placement in `SolaraUI/Import` and `ImportRunEngine`. A secret kind goes through `ImportWriter` and an engine call.
-6. Run `test`, `typecheck` and `pnpm -w typecheck`. For anything that reaches the engine, also run
+6. Run `bun run --filter @solara/import test` and `bun run typecheck`. For anything that reaches the engine, also run
    `packages/settings/scripts/import-e2e.mjs` against a fresh build.

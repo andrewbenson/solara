@@ -1,4 +1,5 @@
 # 0.4.0 layout port: design and patch plan
+Finished. Swift owns browser window layout.
 
 **Baseline:** `209d9238` (v0.3.4). All source references below are repository-relative `file:line` at that revision. Proposed names and estimates are design choices, not existing APIs. This document is the design and its implementation plan.
 

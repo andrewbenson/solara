@@ -1,4 +1,5 @@
 # Solara native architecture
+Finished. The Swift app replaced the React Native host in 4a60bf303.
 
 This doc covers moving Solara off React Native and JavaScript to a native Swift app. It records what the app is
 today (§1), what it becomes (§2), how the owner's data carries over (§3), how both stacks run side by side during the

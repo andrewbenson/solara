@@ -21,9 +21,9 @@ the release skill's `publish.sh`. Each release has these assets:
   repo (`scripts/engine-source.sh`), and where Chromium's source is. See "Source and licenses" below.
 
 Each version's notes are a file in the repo, `docs/release-notes/<version>.md` (how to write one:
-`docs/release-notes/README.md`). The GitHub release and the update dialog come from it. The first
-launch after an update opens `AC_NOTES_URL` in a new tab (`apps/browser/src/lib/releaseNotesPage.ts`): Solara's GitHub
-releases page.
+`docs/release-notes/README.md`). The GitHub release and the update dialog come from it. On the first normal launch after an update,
+`packages/settings/ios/Services/NativeAppStartup.swift` opens the release page.
+`AppStartupPolicy.releaseNotesURL` appends the version fragment to `AC_NOTES_URL`.
 
 ## Channels
 
@@ -127,7 +127,7 @@ Owner-only describes the audience, not access control: a public GitHub release r
 ## Once per machine
 
 Developer ID and notarization setup below applies to signed 0.1.0 and later. Unsigned 0.0.x needs the engine,
-Pods and Sparkle signing key (on the signing Mac), with no Apple identity or notary credentials.
+Xcode and the Sparkle signing key on the signing Mac. No Apple identity or notary credentials are required.
 
 - The identity's **Developer ID Application** certificate (team `AC_TEAM_ID`: `555T74U353`) in the login keychain.
   Set `SOLARA_ICLOUD_PROVISIONING_PROFILE` to the Developer ID profile for the app's bundle ID with the
@@ -135,7 +135,7 @@ Pods and Sparkle signing key (on the signing Mac), with no Apple identity or not
 - The **Sparkle EdDSA key**, a login keychain item (service `https://sparkle-project.org`, account
   `AC_SPARKLE_ACCOUNT`: `solara`; `SPARKLE_ACCOUNT` overrides). Its public half is `SUPublicEDKey` in
   `apps/browser/macos/Solara-macOS/Info.plist`. Every update must be signed with it, so keep a backup:
-  `apps/browser/macos/Pods/Sparkle/bin/generate_keys --account <account> -x <file>` exports it, and `-f <file>`
+  `"$(scripts/lib/sparkle-tools.sh apps/browser/build-release/SparkleTools)/generate_keys" --account <account> -x <file>` exports it, and `-f <file>`
   imports it on another machine.
 - For notarization, an App Store Connect API key (Team Keys, Developer role). Keep `AuthKey_<id>.p8`
   outside the repo (e.g. `~/.private_keys/`, mode 600) and point `scripts/.notary.env` (untracked) at it:
@@ -146,21 +146,29 @@ Pods and Sparkle signing key (on the signing Mac), with no Apple identity or not
   app-specific password). Signed mode refuses missing credentials unless `ALLOW_UNNOTARIZED=1` is explicitly set for an experiment;
   that override is not a notarized release.
 - The engine: SolaraCore's `Chromium Framework.framework` built in `~/chromium-build` (`scripts/agent/engine-build`;
-  `docs/engine-build.md`), and `pod install` in `apps/browser/macos`. A framework built elsewhere goes in through
+  `docs/engine-build.md`). A framework built elsewhere goes in through
   `SOLARACORE_FRAMEWORK`. That skips the tree checks and ships no engine archive, unless `SOLARACORE_FRAMEWORK_ENGINE`
   names the `engine/` git tree it was built from (`git rev-parse HEAD:engine`, checked against HEAD). Then the
   release packs that engine, and its source when it's Helium, as a build from the tree would.
 
 ## Cutting a release
 
-1. Bump `MARKETING_VERSION` (the version) and `CURRENT_PROJECT_VERSION` (the build number, which Sparkle
-   compares: it must exceed 81 and go up every release) in both configurations of the `Solara-macOS` target in
-   `apps/browser/macos/Solara.xcodeproj`. The helpers and the Dock tile plug-in take the same values.
+Use Xcode, Python 3 and Node. The build needs no JS install. SwiftPM supplies Sparkle.
+`scripts/lib/sparkle-tools.sh` verifies the pinned archive for the release tools.
+For a stripped previous app, set `SPARKLE_FRAMEWORK_DIR` to the directory containing
+the matching development `Sparkle.framework` with headers and modules.
+
+1. Edit `apps/browser/macos/Native/project.json`. Change both `MARKETING_VERSION` values and both
+   `CURRENT_PROJECT_VERSION` values. Debug and Release must agree. The build number must exceed 81
+   and every published build, including nightlies. Run `python3 scripts/lib/native-project.py --write`
+   from the root. Verify with `node scripts/lib/native-sources.mjs`.
 2. Write `docs/release-notes/<version>.md` from `git log v<previous>..HEAD` (`docs/release-notes/README.md`; for the
    first release, "The first release" below).
-3. Commit both ("Release <version>" or "Nightly <version>") and run `scripts/release.sh <version>` (`--channel nightly`
+3. Commit the notes with `apps/browser/macos/Native/project.json`,
+   `apps/browser/macos/Solara.xcodeproj/project.pbxproj` and `apps/browser/macos/Native/contracts.json`
+   ("Release <version>" or "Nightly <version>") and run `scripts/release.sh <version>` (`--channel nightly`
    for a nightly). It stops right away if the notes file is missing or lacks its `date` and
-   `headline`, if the tree under `apps/browser`, `packages`, `engine` or `scripts/dmg` has uncommitted changes, or if the engine
+   `headline`, if the tree under `apps/browser`, `apps/cli`, `packages`, `engine` or `scripts/dmg` has uncommitted changes, or if the engine
    framework is older than the tree's SolaraCore sources or the Chromium tree differs from `engine/solaracore`
    (`apply.sh --check`), if the version doesn't fit the channel or the notes' `channel`, if it can't read the published
    appcast, or if the build number isn't above every build in it. It writes `dist/<version>/`:
@@ -173,10 +181,9 @@ Pods and Sparkle signing key (on the signing Mac), with no Apple identity or not
      localizations, and Solara has none, so it runs in en-US whatever the Mac's language), SwiftShader and its Vulkan
      loader (WebGL and WebGPU run on Metal; Chrome dropped SwiftShader's WebGL fallback), Chrome's first-run sounds
      and pictures inside `resources.pak` (blanked by hash, `first-run-resources.sha256`; Solara always passes
-     `--no-first-run`), uBlock Origin's other locales, React Native's `@3x` images (Macs draw at 1x or 2x) and hermes's
-     local symbols. Each step has a kill switch: `SOLARA_PRUNE_LOCALES`, `SOLARA_PRUNE_SWIFTSHADER`,
-     `SOLARA_PRUNE_FIRST_RUN`, `SOLARA_PRUNE_UBO_LOCALES`, `SOLARA_PRUNE_RN_3X`, `SOLARA_STRIP_HERMES` (or `SOLARA_PRUNE` for
-     all) set to `off`. Chrome's opt-in software GPU modes are unsupported in a release build: with
+     `--no-first-run`), and uBlock Origin's other locales. Each step has a kill switch.
+     Set `SOLARA_PRUNE_LOCALES`, `SOLARA_PRUNE_SWIFTSHADER`, `SOLARA_PRUNE_FIRST_RUN`,
+     `SOLARA_PRUNE_UBO_LOCALES` or the global `SOLARA_PRUNE` to `off`. Chrome's opt-in software GPU modes are unsupported in a release build: with
      `--use-angle=swiftshader`, `--enable-unsafe-swiftshader --disable-gpu` or WebGPU's
      `requestAdapter({forceFallbackAdapter: true})` under `--enable-unsafe-webgpu`, WebGL and WebGPU are unavailable
      (chrome://gpu says Disabled, the adapter is null) while pages, video and the GPU process carry on, with no crash or
@@ -228,14 +235,14 @@ build's data opening in the new one (`carryover.sh`). By hand, check the build t
 `SOLARA_REMOTE_DEBUGGING_PORT`, and load a page over CDP. Afterwards `codesign --verify --deep --strict` must still
 pass on it.
 
-Stable releases also require `scripts/agent/host-harnesses` before publishing (optional for nightly): all seven
+Stable releases also require `scripts/agent/host-harnesses` before publishing (optional for nightly): all registered
 Settings native host harnesses, without `--only`; every harness must print PASS and the runner must exit 0. It shares one SolaraKit build and retains
 separate logs, with a 540-second whole-run deadline by default. See the release skill's step 4d.
 
 To check the after-update tab too: in that data dir, set `lastVersion` in `release-notes.json` to the
 previous version (`{"version":1,"lastVersion":"<previous>","pending":null}`) and relaunch with
 `SOLARA_RELEASE_NOTES=1` added (test instances skip the tab without it). `curl localhost:<port>/json` must
-list one `…/release-notes#<version>` page; a second launch opens none.
+list one `…/releases#<version>` page; a second launch opens none.
 
 ## Homebrew
 
@@ -260,8 +267,8 @@ loads a third-party tap's casks) and `brew install --cask solara`.
 
 ## The app's identity
 
-Everything that names the app comes from one file, `apps/browser/macos/Identity.xcconfig`. It's the base
-configuration of the project (not the target's, so `pod install` never touches it).
+Everything that names the app comes from one file, `apps/browser/macos/Identity.xcconfig`. The generated
+`Native.xcconfig` includes it.
 
 | Setting | Read by | Value |
 |---|---|---|
@@ -323,13 +330,13 @@ refuses a nightly while the repo has no stable release. With no `v*` tag yet:
   same-identity checks, and runs every launch check. For this unsigned bootstrap it authenticates the local
   appcast/ZIP and configured HTTPS feed URL; publish checks the hosted feed once it exists.
 - **The perf gate** has no earlier stable to time against. The perf ratchet runs as always (its ceilings are absolute);
-  native-bench and js-bench run once on 0.0.1 alone and their numbers go in `docs/perf/0.0.1-baseline.md`, which the
+  run native-bench once on 0.0.1 alone and put the numbers in `docs/perf/0.0.1-baseline.md`, which the
   next stable is gated against together with 0.0.1's own export. Run the local self-update proof below before shipping
   0.0.1: smoke with `none` alone cannot establish that it can update.
 
 ## Local self-update proof (Hill Studio and the signing Mac)
 
-Run this on Hill Studio before publishing 0.0.1, from a disposable patched checkout with dependencies, Pods and the
+Run this on Hill Studio before publishing 0.0.1, from a disposable patched checkout with the native build tools and the
 engine already available. These commands intentionally change that checkout's project versions. Nothing installs in
 `/Applications`. The terminal running the proof must already have Accessibility permission: the driver presses only
 English Sparkle install/relaunch buttons belonging to the exact scratch app PID, without activating it.
@@ -340,12 +347,16 @@ English Sparkle install/relaunch buttons belonging to the exact scratch app PID,
 export SOLARA_RELEASE_UNSIGNED=1 APPCAST_BASE=none
 python3 - <<'PYBUILD'
 from pathlib import Path
-import re, subprocess
-p = Path('apps/browser/macos/Solara.xcodeproj/project.pbxproj')
+import json, subprocess
+p = Path('apps/browser/macos/Native/project.json')
+project = json.loads(p.read_text())
 for version, build in [('0.0.1', 82), ('0.0.2', 83)]:
-    s = re.sub(r'MARKETING_VERSION = [^;]+;', f'MARKETING_VERSION = {version};', p.read_text())
-    s = re.sub(r'CURRENT_PROJECT_VERSION = [^;]+;', f'CURRENT_PROJECT_VERSION = {build};', s)
-    p.write_text(s)
+    for config in ('Debug', 'Release'):
+        settings = project['application'][config]
+        settings['MARKETING_VERSION'] = version
+        settings['CURRENT_PROJECT_VERSION'] = str(build)
+    p.write_text(json.dumps(project, indent=2, ensure_ascii=False) + '\n')
+    subprocess.run(['python3', 'scripts/lib/native-project.py', '--write'], check=True)
     subprocess.run(['scripts/release.sh', version, '--unsigned', '--rc', '--phase', 'build'], check=True)
 PYBUILD
 proof="$PWD/.hill/unsigned-self-update-proof"

@@ -1,8 +1,8 @@
 # Building the engine from source
 
 Solara runs on SolaraCore: Chrome's own framework (`//chrome:chrome_framework`) built from our Chromium tree, with our
-layers linked in (`docs/solaracore-spike.md`). The tree is **Chromium 158.0.8127.107** (`CHROMIUM_VERSION` in
-`env.sh`), plus **Helium** 0.22.6 (helium-chromium) and 0.22.6.1 (helium-macos) minus a short skip list, then our
+layers linked in (`docs/solaracore-spike.md`). The tree is **Chromium 159.0.8154.58** (`CHROMIUM_VERSION` in
+`env.sh`), plus **Helium** 0.23.1 (helium-chromium) and 0.23.1.1 (helium-macos) minus a short skip list, then our
 patch series. Nothing of CEF's is checked out or built. CEF left the tree
 on 2026-10-09: its 117 patches to Chrome are gone, except a few kept as `chromium-cef-carryover.patch`
 ([below](#cefs-117-patches)), and the seams of theirs SolaraCore used are our own hooks H1–H6
@@ -85,7 +85,7 @@ What the build adds:
 | `chromium-temporary-tab-restore-hook.patch` | A tab SolaraCore marks temporary (`SolaraCoreTab.temporary`: the Peek's page, until it becomes a tab) never reaches Chrome's Recently Closed: `TabRestoreServiceHelper::PopulateTab` asks `g_solara_live_tab_skips_restore` (SolaraCore: the tab's `SessionID` is in `TabBridge`'s temporary set) and records no navigations for it, so the single-tab close, an extension's `tabs.remove` and a window's or group's close all leave it out, and no real entry is evicted to make room for it. A window entry renumbers the tabs it keeps and maps the selected tab into them; when the temporary tab itself was selected, its source (the hook names it) is selected instead, else the nearest kept tab, so `chrome.sessions` reports the right active tab |
 | `chromium-hosted-browsers-no-session-service.patch` | Chrome's `SessionService` tracks no Browser SolaraCore hosts (`g_solara_omits_from_session_service`, answered by `ACBrowserWindow::IsOurs`), the ones Chrome creates and SolaraCore adopts (`chrome.windows.create`) included, as its own already were (`omit_from_session_restore`). Solara keeps its own session (`session.json`), so after a crash Chrome's last session brings back nothing, a Peek included, into Recently Closed |
 | `chromium-auto-pip-setting-inherits-in-incognito.patch` | Auto Picture in Picture's content setting (`AUTO_PICTURE_IN_PICTURE`) is registered `INHERIT_IN_INCOGNITO` instead of `INHERIT_IF_LESS_PERMISSIVE`, so a private window follows its profile: SolaraCore's allow default (`ApplyAutoPictureInPicture`), the Settings switch and any per-site block. Without it, a profile's allow reaches incognito as ask, which `AutoPictureInPictureTabHelper` treats as block in a primary off-the-record profile, and an off-the-record profile's own default can't be set (`DefaultProvider` ignores off-the-record writes). pip-call's private-window leg covers it. Drop it when Chrome lets an allowed auto-PiP default through in incognito |
-| `chromium-battery-saver-full-rate-on-input.patch` | Chrome's Battery Saver caps every frame sink at 30 Hz (`content::StartThrottlingAllFrameSinks`), scrolling and typing included, and Solara turns Battery Saver on at 20 % battery or less and in Low Power Mode by default, or whenever on battery if the user picks When unplugged (Settings › Advanced; `tabLifecycle.ts`). The patch gives `BatterySaverModeManager` `HoldFullFrameRateForInput()` (frame throttling lifts at once and comes back 1 s after the last call) and `SetFullFrameRateInputInProgress()` (while true the throttling stays lifted; the second starts when it turns false). `//chrome/browser/solara` `ac_input_frame_rate.mm` calls them from an `NSEvent` local monitor installed the first time the app calls `ac_battery_saver`: every scroll, key, mouse and gesture event holds (at most every 100 ms), and a mouse button held down (each button on its own), a key held down or a scroll gesture with its momentum is in progress until its up, its key up or its ended phase, so a pressed scrollbar track keeps paging at full rate with no further events. Battery Saver turning on during such an input starts lifted. Spans end when the app resigns active, and after 30 s at most. `SOLARA_SCROLL_FULL_RATE=off` leaves the monitor out, so Battery Saver's cap is Chrome's again. Freezing, wake-up alignment and V8's battery saver mode are untouched |
+| `chromium-battery-saver-full-rate-on-input.patch` | Chrome's Battery Saver caps every frame sink at 30 Hz (`content::StartThrottlingAllFrameSinks`), scrolling and typing included, and Solara turns Battery Saver on at 20 % battery or less and in Low Power Mode by default, or whenever on battery if the user picks When unplugged (Settings › Advanced; `packages/store/ios/NativeTabSleep.swift`). The patch gives `BatterySaverModeManager` `HoldFullFrameRateForInput()` (frame throttling lifts at once and comes back 1 s after the last call) and `SetFullFrameRateInputInProgress()` (while true the throttling stays lifted; the second starts when it turns false). `//chrome/browser/solara` `ac_input_frame_rate.mm` calls them from an `NSEvent` local monitor installed the first time the app calls `ac_battery_saver`: every scroll, key, mouse and gesture event holds (at most every 100 ms), and a mouse button held down (each button on its own), a key held down or a scroll gesture with its momentum is in progress until its up, its key up or its ended phase, so a pressed scrollbar track keeps paging at full rate with no further events. Battery Saver turning on during such an input starts lifted. Spans end when the app resigns active, and after 30 s at most. `SOLARA_SCROLL_FULL_RATE=off` leaves the monitor out, so Battery Saver's cap is Chrome's again. Freezing, wake-up alignment and V8's battery saver mode are untouched |
 | `chromium-angle-metal-shader-cache.patch` | The framework ships ANGLE's prebuilt Metal shader cache (`gpu_shader_cache.bin`) again: Helium applies ungoogled's `fix-building-with-prunned-binaries`, which drops it from `chrome_framework_resources` |
 | `chromium-ungoogled-disable-default-extensions.patch` | ungoogled's `0005-disable-default-extensions` (BSD), which Helium leaves out, without its `webstore_installer.cc` part (that part stubs out Web Store installs): no Web Store hosted app or in-app payments app among the component extensions |
 | `chromium-ungoogled-disable-missing-key-warning.patch` | ungoogled's `0013-disable-missing-key-warning` (BSD), which Helium leaves out: no "Google API keys are missing" infobar |
@@ -357,8 +357,7 @@ bookmark URL, not whether a particular UI permits opening or dropping it.
 Bookmark add/update refuse raw NUL before any mutation and otherwise use `GURL(raw)` too. This seam
 preserves that rule for `solara://` and `chrome://`; it does not apply navigation's `solara://` → `chrome://`
 mapping or convert returned Chrome schemes to display schemes. In particular, custom-scheme and Chrome-scheme parsing can differ. The app
-must keep the desired bookmark spelling equal to the model spelling; `docs/store-api.md`'s blanket
-app-form statement does not describe this raw bookmark engine boundary. Navigation/display mapping
+must keep the desired bookmark spelling equal to the model spelling. Navigation and display mapping
 remains the caller's separate operation. This step does not activate canonicalization or change any
 existing bookmark, provenance, edit stamp or sync path. GURL's canonical URL output is distinct from
 lossless original bookmark-wire text; the original wire representation belongs to the coordinator.
@@ -380,12 +379,11 @@ series checks. No upstream test hook or base capture is needed.
 
 `packages/solaracore/scripts/acceptance.mjs` registers `bookmark-url-canonicalization`. Run it against
 a hidden Debug app paired with the built framework. It calls the public native wrapper through a
-Debug-only diagnostic adapter with JSON string transport to preserve embedded NUL across Expo, adds each
+Debug-only diagnostic adapter with JSON string transport to preserve embedded NUL in probe requests, adds each
 raw valid input through the existing bookmark engine API, and compares the canonical result to a separate
 tree readback. Invalid input must return the native Invalid error and add no bookmark; raw-NUL updates
 and existing-ID adds must leave the model unchanged. The adapter is available only with
-`SOLARA_BACKGROUND=1` and a nonempty `SOLARA_DATA_DIR`; it is absent from Release builds and the typed
-production JS API.
+`SOLARA_BACKGROUND=1` and a nonempty `SOLARA_DATA_DIR`; it is absent from Release builds.
 The package's standalone Foundation/AppKit tests do not load the Chromium framework and cannot prove
 GURL/model equivalence. No stub-based spelling test substitutes for this acceptance check. The v2
 handoff documents the red missing-adapter check before source and green paired-framework run after

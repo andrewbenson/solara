@@ -1,4 +1,5 @@
 # Engine update plan: Chromium 158.0.8127.88 on Helium 0.22.4 (original 0.4.8 migration)
+Finished. Chromium 158 landed in 27257df27.
 
 Historical record. The owner deferred 158 to 0.4.9 on 2026-11-26. Reuse the existing 158 tree and output in the re-land. The preserved 157 no-silent-reset patch needs an owner decision before strict replay on 158.
 

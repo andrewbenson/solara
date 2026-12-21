@@ -96,7 +96,7 @@ const seed = creating ? session({
 }) : undefined;
 const beforeLaunch = phase === "back" ? workspace(data) : null;
 const instance = await launch(app, {
-  data, port, js: "none", ready: false, session: seed, onboarded: creating, keepData: true,
+  data, port, js: "none", ready: false, session: seed, onboarded: creating, keepData: true, files: creating ? { ".new-tabs-top-0.4.1": "1" } : undefined,
   log: join(dirname(out), phase + ".app.log"), switches: "--disable-backgrounding-occluded-windows",
   env: { HOME: home, CFFIXED_USER_HOME: home, SOLARA_REACT_NATIVE: null, SOLARA_ACCEPT_EXTERNAL_URLS: "1" },
 });

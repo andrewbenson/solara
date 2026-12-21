@@ -1,0 +1,4 @@
+[install]
+linker = "hoisted"
+peer = false
+minimumReleaseAge = 86400

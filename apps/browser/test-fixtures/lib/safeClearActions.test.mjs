@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { test } from "node:test";
-import { declaration, runNative, source } from "../test-native/safe-host/run.mjs";
+import { nativeTest, declaration, runNative, source } from "../test-native/safe-host/run.mjs";
 
 test("the site panel has no JavaScript host for clear or reload", () => {
   assert.equal(existsSync(new URL("../components/site/SitePanelHost.tsx", import.meta.url)), false);
@@ -9,7 +9,7 @@ test("the site panel has no JavaScript host for clear or reload", () => {
   assert.match(panel, /case \.clear: Task \{ await clearData\(\) \}/);
 });
 
-test("native privacy settings reach the selected site in safe and normal mode", () => {
+nativeTest("native privacy settings reach the selected site in safe and normal mode", () => {
   const privacy = source("native/SolaraKit/Sources/SolaraUI/Settings/Panes/PrivacySheets.swift");
   const production = [
     declaration(source("native/SolaraKit/Sources/SolaraUI/Settings/Panes/PrivacyPane.swift"), "public struct ClearSiteDataResult:"),
@@ -34,7 +34,7 @@ test("history mutations use bounded engine requests", () => {
   assert.doesNotMatch(declaration(importer, "func importHistory("), /queryHistory\(/);
 });
 
-test("history clear keeps the backend outcome if the request expires after dispatch", () => {
+nativeTest("history clear keeps the backend outcome if the request expires after dispatch", () => {
   const catalog = source("packages/settings/ios/NativeHistoryCatalog.swift");
   const clear = declaration(catalog, "func clear(kinds:");
   const profiles = source("native/SolaraKit/Sources/SolaraUI/Settings/Panes/ProfilesPane.swift");
@@ -51,7 +51,7 @@ test("history clear keeps the backend outcome if the request expires after dispa
   assert.deepEqual(runNative("HistoryClear.swift", production, [], true), { before: true, during: true, dispatched: 1 });
 });
 
-test("profile deletion retires both history receipt families", () => {
+nativeTest("profile deletion retires both history receipt families", () => {
   const cleanup = source("packages/store/ios/NativeProfileDataCleanup.swift");
   const receipts = source("native/SolaraKit/Sources/SolaraEngine/LibraryCommands.swift");
   const production = [
@@ -72,7 +72,7 @@ test("library history clear purges hook logs and profile launch pictures", () =>
   assert.match(clear, /forgetHistoryPictures\(profile: engine/);
 });
 
-test("legacy launch layouts retain the engine that owned the recorded picture", () => {
+nativeTest("legacy launch layouts retain the engine that owned the recorded picture", () => {
   const early = source("packages/solaracore/ios/SolaraCoreEarlyWindow.mm");
   const production = [
     declaration(early, "NSString *EngineOf("),

@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc -p .",
-    "test": "swift test --scratch-path \"${TMPDIR:-/tmp}/solara-sync-swiftpm\" && node --test \"src/**/*.test.ts\""
+    "test": "if [ \"$(uname -s)\" = Darwin ]; then swift test --scratch-path \"${TMPDIR:-/tmp}/solara-sync-swiftpm\"; else echo \"Skipping macOS Swift tests\"; fi && node --test \"src/**/*.test.ts\""
   },
   "devDependencies": {
     "@types/node": "^24.13.6"

@@ -4,6 +4,6 @@
   "private": true,
   "description": "Native window chrome, menu bar and shortcuts for the macOS browser",
   "scripts": {
-    "test": "swift test --scratch-path \"${TMPDIR:-/tmp}/solara-shell-swiftpm\""
+    "test": "if [ \"$(uname -s)\" = Darwin ]; then swift test --scratch-path \"${TMPDIR:-/tmp}/solara-shell-swiftpm\"; else echo \"Skipping macOS Swift tests\"; fi"
   }
 }

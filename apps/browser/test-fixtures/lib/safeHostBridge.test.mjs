@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { declaration, desktopCaptureDeclarations, runNative, source } from "../test-native/safe-host/run.mjs";
+import { nativeTest as test, declaration, desktopCaptureDeclarations, runNative, source } from "../test-native/safe-host/run.mjs";
 
 function bridge(name) {
   const header = source("packages/solaracore/ios/SolaraCoreEngineBridge.h");

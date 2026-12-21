@@ -3,6 +3,9 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { test } from "node:test";
+
+export const nativeTest = process.platform === "darwin" ? test : test.skip;
 
 const root = new URL("../../../../../", import.meta.url);
 export const source = (path) => readFileSync(new URL(path, root), "utf8");

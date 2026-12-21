@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { declaration, runNative, source } from "../test-native/safe-host/run.mjs";
-import { test } from "node:test";
+import { nativeTest as test, declaration, runNative, source } from "../test-native/safe-host/run.mjs";
 
 test("a profile Chrome loads gets its content blocker before anything can open a window in it or hear of it", () => {
   const host = source("packages/solaracore/ios/SolaraCoreHost.mm");

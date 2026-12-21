@@ -24,7 +24,7 @@ function fixture() {
   return { root, versions, run, value };
 }
 
-test("a shell API upgrade packages and finalizes the unchanged notification engine contract", () => {
+test("a shell API upgrade packages and finalizes the unchanged notification engine contract", { skip: process.platform !== "darwin" }, () => {
   const f = fixture();
   try {
     f.versions();

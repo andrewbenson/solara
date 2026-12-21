@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
-import { declaration, runNative, source } from "../test-native/safe-host/run.mjs";
+import { nativeTest, declaration, runNative, source } from "../test-native/safe-host/run.mjs";
 
 const ts = createRequire(import.meta.url)("typescript");
 const bookmarkProjection = await import("../../test-fixtures/workspace/bookmarkProjection.ts");
@@ -36,7 +36,7 @@ function profiles(generated = accepted[1]) {
   return { ...api, state: () => state };
 }
 
-test("all historical generated shapes are accepted exactly in JS and native syntax", () => {
+nativeTest("all historical generated shapes are accepted exactly in JS and native syntax", () => {
   const api = profiles();
   for (const id of accepted) assert.equal(api.validProfileId(id), true, id);
   for (const id of refused) assert.equal(api.validProfileId(id), false, id);

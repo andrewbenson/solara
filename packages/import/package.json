@@ -5,7 +5,7 @@
   "description": "Import bookmarks, history, tabs, passwords and Arc spaces from other browsers",
   "type": "module",
   "scripts": {
-    "test": "swift test --scratch-path \"${TMPDIR:-/tmp}/solara-import-swiftpm\"",
+    "test": "if [ \"$(uname -s)\" = Darwin ]; then swift test --scratch-path \"${TMPDIR:-/tmp}/solara-import-swiftpm\"; else echo \"Skipping macOS Swift tests\"; fi",
     "fixtures": "python3 fixtures/generate.py"
   }
 }

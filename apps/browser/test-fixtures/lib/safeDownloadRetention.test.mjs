@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { declaration, runNative, source } from "../test-native/safe-host/run.mjs";
+import { nativeTest as test, declaration, runNative, source } from "../test-native/safe-host/run.mjs";
 
 const saved = Array.from({ length: 100 }, (_, i) => ({
   id: `saved-${i}`, url: `https://download.example/${i}`, filename: `${i}.txt`, path: `/fixture/${i}.txt`,

@@ -3,8 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
-import { declaration, desktopCaptureDeclarations, source } from "../test-native/safe-host/run.mjs";
+import { nativeTest as test, declaration, desktopCaptureDeclarations, source } from "../test-native/safe-host/run.mjs";
 
 function persistence(category) {
   const directory = mkdtempSync(join(tmpdir(), "solara-safe-engine-persistence-"));

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
-import { test } from "node:test";
-import { declaration, runNative, source } from "../test-native/safe-host/run.mjs";
+import { nativeTest as test, declaration, runNative, source } from "../test-native/safe-host/run.mjs";
 
 let results;
 function live() {

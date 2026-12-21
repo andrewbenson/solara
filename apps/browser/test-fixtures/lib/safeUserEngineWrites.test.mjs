@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { desktopCaptureDeclarations, runNative, source } from "../test-native/safe-host/run.mjs";
+import { nativeTest as test, desktopCaptureDeclarations, runNative, source } from "../test-native/safe-host/run.mjs";
 
 const writes = [
   ["bookmarks", "ac_bookmarks_apply", { ops: [{ op: "update", id: "bookmark-id", t: "Edited in safe mode", u: "https://edited.example/" }] }],

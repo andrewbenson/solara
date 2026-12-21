@@ -904,6 +904,33 @@ extension NativeCycleTests {
     }
   }
 
+  @Test(arguments: [false, true])
+  func incompletePullDefersRemovalAndDropsStaleConfirmation(stale: Bool) async throws {
+    let fixture = try #require(FrozenCycleCase.load().first { $0.description == "fact" })
+    var snapshot = try fixture.snapshot()
+    snapshot.listings["app"]?.pending.append("downloading")
+    snapshot.listings["app"]?.present.append("downloading")
+    if stale {
+      snapshot.profileRemovals = [.init(root: "orphan", ids: ["orphan"], stamps: ["orphan": "older"])]
+    }
+    let host = try RecordedCycleHost(fixture, snapshot)
+    let result = try await replaySyncCycle(snapshot, host: host)
+    let value = try #require(result.scopes["app"]?["records"]?["prof:orphan"]?["v"])
+    #expect(!value.isNull)
+    #expect(result.profileRemovals.count == (stale ? 0 : 1))
+  }
+
+  @Test func disabledBookmarksAndPasswordsAreNeverRead() async throws {
+    let fixture = try #require(FrozenCycleCase.load().first { $0.description == "fact" })
+    var snapshot = try fixture.snapshot()
+    snapshot.types.subtract([.bookmarks, .passwords])
+    let host = try RecordedCycleHost(fixture, snapshot)
+    let result = try await replaySyncCycle(snapshot, host: host)
+    #expect(result.completed)
+    #expect(host.bookmarkReads == 0)
+    #expect(!host.hostCalls.contains { $0["kind"] == "readMarked" || $0["kind"] == "readLogins" })
+  }
+
   @Test func replacementBookmarkWriterMustCheckpointTheSameLinks() async throws {
     let fixture = try #require(FrozenCycleCase.load().first { $0.description == "fact" })
     var snapshot = try fixture.snapshot()

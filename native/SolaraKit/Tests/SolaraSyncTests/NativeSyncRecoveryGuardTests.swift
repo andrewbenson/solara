@@ -14,7 +14,7 @@ private final class RecoverySettings: SyncAdapter {
   init(_ appearance: String) { self.appearance = appearance }
 
   func extract(_ context: ExtractContext) async throws -> Extraction? {
-    Extraction(values: [("set:appearance", ["v": .string(appearance)])])
+    Extraction(values: appearance.isEmpty ? [] : [("set:appearance", ["v": .string(appearance)])])
   }
 
   func apply(
@@ -89,6 +89,104 @@ struct NativeSyncRecoveryGuardTests {
       scope: "app", state: state, transport: folder, adapters: adapters, clock: Clock(device: "local", now: { at }),
       device: "local", now: { at }, options: options)
     recovery.settle(adapters, allTypes: true)
+  }
+
+  @Test func rollbackHoldsTheOutboxUntilTheOwnSequenceIsKnown() throws {
+    let state = ScopeState()
+    let edit = Op(k: "set:appearance", h: formatHLC(now, 0, "local"), v: ["v": "dark"])
+    state.outbox = [edit]
+    state.records[edit.k] = SyncRecord(h: edit.h, v: edit.v, o: Origin("local", 1))
+    let memory = try NativeSyncRecoveryMemory(recover(state.json), now: now)
+    let first = NativeSyncRecoveryGuard(memory, scope: "app", state: state, now: now)
+    first.classify(true)
+    try first.afterPull(device: "local")
+    #expect(state.outbox.isEmpty)
+    #expect(!first.verified)
+    let restored = ScopeState(json: state.json)
+    restored.vv["local"] = 2
+    restored.extra["local"] = [4]
+    let next = NativeSyncRecoveryGuard(memory, scope: "app", state: restored, now: now + 1)
+    next.classify(false)
+    try next.afterPull(device: "local")
+    #expect(restored.seq == 4)
+    #expect(restored.outbox == [edit])
+    #expect(restored.records[edit.k]?.o == Origin("local", 5))
+    #expect(restored.unknown["rebuild"] != nil)
+  }
+
+  @Test(arguments: [false, true])
+  func offlineRebuildKeepsDeletionOrRenameAcrossRelaunch(deleted: Bool) async throws {
+    let state = ScopeState()
+    state.unknown["rebuild"] = ["since": .number(now)]
+    let memory = try NativeSyncRecoveryMemory(recover(nil), now: now)
+    let first = NativeSyncRecoveryGuard(memory, scope: "app", state: state, now: now)
+    _ = try await first.prepare([RecoverySettings("auto")], retiring: false)
+    let restored = ScopeState(json: state.json)
+    let key = "set:appearance"
+    restored.records[key] = SyncRecord(h: formatHLC(now, 0, "peer"), v: ["v": "light"], o: Origin("peer", 1))
+    let next = NativeSyncRecoveryGuard(memory, scope: "app", state: restored, now: now + 1)
+    let adapters = try await next.prepare([RecoverySettings(deleted ? "" : "dark")], retiring: false)
+    try next.afterPull(device: "local")
+    let context = ExtractContext(base: { _ in nil }, queued: { _ in false }, now: now + 1,
+      known: { _ in true }, remote: { restored.records[$0]?.v }, stamp: { restored.records[$0]?.h }, downloading: { false })
+    let result = try await adapters[0].extract(context)
+    let extraction = try #require(result)
+    #expect(extraction.ignore?(key) == false)
+    if deleted {
+      #expect(extraction.values.isEmpty)
+      #expect(restored.base[key] != nil)
+    } else {
+      #expect(extraction.values.first?.value == ["v": "dark"])
+    }
+  }
+
+  @Test func rebuildWaitsForIncompleteFilesOnlyUntilGiveUp() throws {
+    let memory = try NativeSyncRecoveryMemory(recover(nil), now: now)
+    let state = ScopeState()
+    state.unknown["rebuild"] = ["since": .number(now)]
+    state.damaged["partial"] = now
+    let waiting = NativeSyncRecoveryGuard(memory, scope: "app", state: state, now: now + 600_001)
+    #expect(!waiting.permitsApply("bm:"))
+    state.damaged = [:]
+    state.pendingSince = ["partial": now]
+    #expect(!waiting.permitsApply("bm:"))
+    let later = NativeSyncRecoveryGuard(memory, scope: "app", state: state, now: now + ScopeOptions().damagedGiveUp + 1)
+    #expect(later.permitsApply("bm:"))
+  }
+
+  @Test func firstLookDoesNotResendAnOlderDeliveredChoice() async throws {
+    let state = ScopeState()
+    state.joined = true
+    let memory = try NativeSyncRecoveryMemory(recover(state.json), now: now)
+    let guardState = NativeSyncRecoveryGuard(memory, scope: "app", state: state, now: now)
+    let folder = RecoveryFolder(now: now)
+    await folder.finishDownload()
+    let adapter = RecoverySettings("dark")
+    guardState.observe(.log(LogFile(device: "other", seq: 1, at: now - 1, ops: [
+      Op(k: "set:appearance", h: formatHLC(now - 1, 0, "other"), v: ["v": "dark"])
+    ])))
+    try await run(guardState, state: state, adapter: adapter, folder: folder, at: now)
+    #expect(adapter.appearance == "light")
+    #expect(await folder.writes.isEmpty)
+  }
+
+  @Test func removalRequiresEveryMemberOfTheSharingCycleToRemainEligible() throws {
+    let app = ScopeState()
+    func record(_ value: JSONValue, _ seq: Double = 1) -> SyncRecord {
+      SyncRecord(h: formatHLC(now, seq, "peer"), v: value, o: Origin("peer", seq))
+    }
+    app.records["prof:a"] = record(["name": "A"])
+    app.records["prof:b"] = record(["name": "B"])
+    app.records["share:b"] = record(["o": "a"])
+    app.records["share:a"] = record(["o": "b"])
+    let offer = try #require(SyncProfileRemoval.offer(root: "a", app: app, links: [:]))
+    #expect(offer.ids == ["a", "b"])
+    #expect(SyncProfileRemoval.offer(root: "a", app: app, links: ["local": ["syncId": "b"]]) == nil)
+    app.records["prof:b"] = record(["name": "C"], 2)
+    let changed = try #require(SyncProfileRemoval.offer(root: "a", app: app, links: [:]))
+    #expect(changed.token != offer.token)
+    app.records["prof:b"] = record(["d": true])
+    #expect(SyncProfileRemoval.offer(root: "a", app: app, links: [:]) == nil)
   }
 
   @Test func firstLookReplaysTheRecordedCoordinatorWhileTheFolderIsPending() async throws {

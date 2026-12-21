@@ -168,6 +168,150 @@ func heldWorld(held: [String]) -> (LedgerTestHost, LedgerPasswordsAdapter, [Stri
 let sevenGone = ledgerUsers(7).map { LedgerTestHost.key(ledgerSite, $0) }
 
 @Suite struct LedgerPasswordsAdapterTests {
+  @Test(arguments: [false, true])
+  func pendingDeletionAcrossRestartYieldsToANewerLoginOrExpires(changed: Bool) async throws {
+    let (host, _, records) = heldWorld(held: [])
+    let key = sevenGone[0]
+    host.state.withLock { state in
+      for other in sevenGone.dropFirst() {
+        state.logins[other] = LocalLogin(value: records[other]!, modified: 500)
+      }
+    }
+    func read(_ time: Double, _ newer: Bool) async throws -> Extraction {
+      let adapter = LedgerPasswordsAdapter(host: host, profileId: "A", forced: { true }, ledgerScope: { "s" }, now: { time })
+      let context = ExtractContext(base: { _ in nil }, queued: { _ in false }, now: time, known: { records[$0] != nil },
+        remote: { newer && $0 == key ? ledgerValue("user0", "new").json : records[$0]?.json },
+        stamp: { newer && $0 == key ? "0000000rs.0000.peer" : ledgerH }, downloading: { true })
+      let result = try await adapter.extract(context)
+      return try #require(result)
+    }
+    let first = try await read(ledgerT, false)
+    #expect(first.remove.isEmpty)
+    #expect(host.ledger?["profiles"]?["A"]?["gated"]?[key]?.number == ledgerT)
+    let waiting = try await read(ledgerT + downloadHoldMs - 1, false)
+    #expect(waiting.remove.isEmpty)
+    let last = try await read(ledgerT + downloadHoldMs, changed)
+    #expect(last.remove == (changed ? [] : [key]))
+    #expect(last.reapply.contains(key) == changed)
+    if changed {
+      #expect(host.ledger?["profiles"]?["A"]?["gated"]?[key] == nil)
+    }
+  }
+
+  @Test func interruptedPasswordRebuildNeverTurnsMissingLoginsIntoDeletes() async throws {
+    let (host, _, records) = heldWorld(held: [])
+    host.state.withLock { $0.mark = nil }
+    for attempt in 0..<3 {
+      let adapter = LedgerPasswordsAdapter(host: host, profileId: "A", forced: { true }, ledgerScope: { "s" }, now: { ledgerT })
+      let result = try await adapter.extract(ledgerContext(records: records))
+      let extraction = try #require(result)
+      #expect(extraction.remove.isEmpty)
+      if attempt == 0 { #expect(Set(extraction.reapply) == Set(sevenGone)) }
+      #expect(adapter.held() == 0)
+    }
+  }
+
+  @Test func restoringLoginDataDoesNotReleaseHeldDeletions() async throws {
+    let (host, _, records) = heldWorld(held: sevenGone)
+    host.state.withLock { $0.mark = nil }
+    let adapter = LedgerPasswordsAdapter(host: host, profileId: "A", forced: { true }, ledgerScope: { "s" }, now: { ledgerT })
+    let result = try await adapter.extract(ledgerContext(records: records))
+    let extraction = try #require(result)
+    #expect(adapter.held() == sevenGone.count)
+    #expect(extraction.remove.isEmpty && extraction.reapply.isEmpty)
+  }
+
+  @Test(arguments: [false, true])
+  func rolledBackPasswordDoesNotDisplaceANewerFolderValue(olderBase: Bool) async throws {
+    let (host, adapter, records) = heldWorld(held: [])
+    let key = sevenGone[0]
+    let newer = ledgerValue("user0", "new")
+    host.state.withLock { state in
+      for other in sevenGone {
+        state.logins[other] = LocalLogin(value: records[other]!, modified: 500)
+      }
+      state.mark = formatMark(Mark(L: 2, t: 2_000))
+    }
+    let context = ExtractContext(base: { _ in olderBase ? ledgerValue("user0", "old").json : nil },
+      queued: { _ in false }, now: ledgerT, known: { records[$0] != nil },
+      remote: { $0 == key ? newer.json : records[$0]?.json }, stamp: { _ in ledgerH }, unapplied: { $0 == key })
+    let result = try await adapter.extract(context)
+    let extraction = try #require(result)
+    #expect(extraction.values.isEmpty && extraction.reapply.contains(key))
+    let written = try await adapter.applyKeys([(key, newer.json)], [key], context.base,
+      ApplyRecords(known: { _ in true }, now: ledgerT, horizon: 0, joined: true))
+    #expect(written == .written([key]))
+    let matches = host.state.withLock { $0.logins[key]?.value.s == newer.s }
+    #expect(matches)
+  }
+
+  @Test func changingFoldersRejudgesAnUnchangedLoginWithTheSameProfileID() async throws {
+    let (host, _, _) = heldWorld(held: [])
+    let adapter = LedgerPasswordsAdapter(host: host, profileId: "A", forced: { true }, ledgerScope: { "new" }, now: { ledgerT })
+    let result = try await adapter.extract(ledgerContext())
+    let extraction = try #require(result)
+    #expect(extraction.values.map(\.key) == [LedgerTestHost.key(ledgerSite, "user7")])
+    #expect(extraction.remove.isEmpty)
+  }
+
+  @Test(arguments: [false, true])
+  func upgradeDeletesOnlyAnAgreedLoginThatWasActuallyApplied(unapplied: Bool) async throws {
+    let host = LedgerTestHost()
+    let key = LedgerTestHost.key(ledgerSite, "gone")
+    let other = LedgerTestHost.key(ledgerSite, "other")
+    let value = ledgerValue("gone").json
+    host.state.withLock { $0.logins[other] = LocalLogin(value: ledgerValue("other"), modified: 500) }
+    let context = ExtractContext(base: { $0 == key ? value : nil }, queued: { _ in false }, now: ledgerT,
+      known: { $0 == key }, remote: { $0 == key ? value : nil }, stamp: { $0 == key ? ledgerH : nil },
+      downloading: { false }, agreedKeys: { [key] }, unapplied: { $0 == key && unapplied })
+    let adapter = LedgerPasswordsAdapter(host: host, profileId: "A", forced: { true }, ledgerScope: { "s" }, now: { ledgerT })
+    let first = try await adapter.extract(context)
+    #expect(first?.reapply.contains(key) == unapplied)
+    let second = try await adapter.extract(context)
+    #expect(second?.remove.contains(key) == !unapplied)
+  }
+
+  @Test func heldDeletionsStayHeldWhenTheLedgerGrows() async throws {
+    let (host, adapter, records) = heldWorld(held: sevenGone)
+    let additions = (8..<16).map { ledgerValue("user\($0)") }
+    let pairs = additions.map { (LedgerTestHost.key($0.o, $0.u), $0.json) }
+    let keys = pairs.map { $0.0 }
+    let written = try await adapter.applyKeys(pairs, keys, { _ in nil },
+      ApplyRecords(known: { _ in true }, now: ledgerT, horizon: 0, joined: true))
+    #expect(written == .written(keys))
+    let restart = LedgerPasswordsAdapter(host: host, profileId: "A", forced: { true }, ledgerScope: { "s" }, now: { ledgerT })
+    let result = try await restart.extract(ledgerContext(records: records))
+    let extraction = try #require(result)
+    #expect(extraction.remove.isEmpty)
+    #expect(restart.held() == sevenGone.count)
+  }
+
+  @Test func resavedLoginIsStampedAfterAFutureTombstone() async throws {
+    let (host, adapter, _) = heldWorld(held: [])
+    let key = LedgerTestHost.key(ledgerSite, "again")
+    host.state.withLock { $0.logins[key] = LocalLogin(value: ledgerValue("again"), modified: ledgerT) }
+    let future = "00000cvro.0000.peer"
+    let context = ExtractContext(base: { _ in nil }, queued: { _ in false }, now: ledgerT, known: { $0 == key },
+      remote: { _ in nil }, stamp: { $0 == key ? future : nil }, downloading: { false })
+    let result = try await adapter.extract(context)
+    let extraction = try #require(result)
+    #expect(extraction.values.contains { $0.key == key })
+    #expect(extraction.stamp?(key)?.after == future)
+  }
+
+  @Test func failedReplacementDoesNotWithholdAnotherLoginsReceipt() async throws {
+    let (host, adapter, _) = heldWorld(held: [])
+    let refused = LedgerTestHost.key(ledgerSite, "user7")
+    let accepted = LedgerTestHost.key(ledgerSite, "new")
+    host.state.withLock { $0.failReplacement = true }
+    let result = try await adapter.applyKeys(
+      [(refused, ledgerValue("user7", "replacement").json), (accepted, ledgerValue("new").json)],
+      [refused, accepted], { _ in nil }, ApplyRecords(known: { _ in true }, now: ledgerT, horizon: 0, joined: true))
+    #expect(result == .written([accepted]))
+    #expect(host.ledger?["profiles"]?["A"]?["keys"]?[accepted] != nil)
+    #expect(host.count("restoreLogin") == 1)
+  }
+
   @Test func refusedReplacementKeepsTheExistingLoginAndIsNotAcknowledged() async throws {
     let (host, adapter, _) = heldWorld(held: [])
     let key = LedgerTestHost.key(ledgerSite, "user7")

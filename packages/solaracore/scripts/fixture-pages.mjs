@@ -45,11 +45,11 @@ export const capturerPage = (url) =>
       };
     </script>`);
 
-export function adFirstPage(url) {
+export function adFirstPage(url, { relaunched = false } = {}) {
   const tag = [...url.searchParams].map(([key, value]) => {
     const query = new URLSearchParams([[key, value]]).toString();
     return value ? query : query.slice(0, -1);
-  }).join("&");
-  return acceptancePage("Ad first", "ads", `<script src="http://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?${escapeHTML(tag)}"></script>
+  }).join("&") + (relaunched ? "-relaunch" : "");
+  return acceptancePage(relaunched ? "Ad restored" : "Ad first", "ads", `<script src="http://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?${escapeHTML(tag)}"></script>
       <script src="http://securepubads.g.doubleclick.net/tag/js/gpt.js?${escapeHTML(tag)}"></script><img src="http://ib.adnxs.com/ut/v3?${escapeHTML(tag)}">`);
 }

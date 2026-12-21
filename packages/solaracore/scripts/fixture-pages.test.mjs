@@ -95,3 +95,15 @@ test("actual fixture inputs preserve the original HTML bytes", () => {
   assert.equal(activationPathPage(new URL("/made-1?t=Made", "https://fixture.test")), '<!doctype html><html><head><title>Made</title><link rel="icon" href="data:,"></head><body style="font: 20px sans-serif">/made-1<script></script></body></html>');
   assert.equal(acceptancePathPage("/unknown"), '<!doctype html><html><head><title>/unknown</title><link rel="icon" href="/icon.png"></head><body>/unknown</body></html>');
 });
+
+test("the saved ad URL identifies two distinct documents and all three ad requests by launch", () => {
+  const saved = new URL("http://adpage.test/adfirst?restored-123");
+  const first = adFirstPage(saved);
+  const next = adFirstPage(saved, { relaunched: true });
+  assert.equal(title(first), "Ad first");
+  assert.equal(title(next), "Ad restored");
+  const tags = html => [...html.matchAll(/src="[^"]+\?([^"]+)"/g)].map(match => match[1]);
+  assert.deepEqual(tags(first), Array(3).fill("restored-123"));
+  assert.deepEqual(tags(next), Array(3).fill("restored-123-relaunch"));
+  assert.equal(saved.search, "?restored-123");
+});

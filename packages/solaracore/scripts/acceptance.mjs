@@ -220,6 +220,8 @@ const stamp = () => new Date().toISOString().slice(11, 23);
 // MARK: Fixtures
 
 const adServed = [];
+let relaunchedAdQuery;
+const firstAdDocumentAt = new Map();
 const served = new Map();
 const referers = new Map();
 const notificationWorkerEvents = [];
@@ -237,6 +239,8 @@ const fixtureClip = () => {
   return (clipBytes ??= readFileSync(path));
 };
 const server = createServer((req, res) => {
+  if (/^\/(adfirst|pagead\/js\/adsbygoogle\.js|tag\/js\/gpt\.js|ut\/v3)\?/.test(req.url))
+    log(new Date().toISOString(), "blocker fixture", req.headers.host, req.url);
   if (!req.headers.host?.startsWith("127.0.0.1")) adServed.push(`${req.headers.host}${req.url}`);
   served.set(req.url, (served.get(req.url) ?? 0) + 1);
   referers.set(req.url, req.headers.referer ?? "");
@@ -322,6 +326,11 @@ const server = createServer((req, res) => {
     res.writeHead(200, { "content-type": "audio/wav", "content-length": String(wav.length) });
     return res.end(wav);
   }
+  if (url.pathname === "/adfirst") {
+    if (!firstAdDocumentAt.has(url.search)) firstAdDocumentAt.set(url.search, Date.now());
+    res.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
+    return res.end(adFirstPage(url, { relaunched: url.search === relaunchedAdQuery }));
+  }
   res.writeHead(200, { "content-type": "text/html" });
   if (url.pathname === "/cam")
     return res.end(page("Cam", "cam", `<script>
@@ -359,9 +368,6 @@ const server = createServer((req, res) => {
       });
     </script>`));
   if (url.pathname === "/blocking") return res.end(page("Blocking", `<img src="/nnblock-1.png"><img src="/nnblock-2.png"><img src="/icon.png">`));
-  if (url.pathname === "/adfirst") {
-    return res.end(adFirstPage(url));
-  }
   if (url.pathname === "/login") return res.end(page("Login", `<form action="/b" method="${url.searchParams.has("get") ? "get" : "post"}"><input name="u" id="u" autocomplete="username"><input type="password" name="p" id="p" autocomplete="current-password"><button id="go">Sign in</button></form>`));
   if (url.pathname === "/text") return res.end(page("Text", `<p id="t" style="font: 20px sans-serif; margin: 40px">Hello selection world, select me please</p>`));
   if (url.pathname === "/drag")
@@ -5540,9 +5546,13 @@ try {
       };
       const stopped = (r) => !r.adnxs.reached && !r.gpt.reached && r.adnxs.fetch === "failed" && !r.adsbygoogle.reached && r.adsbygoogle.script === "stand-in";
       const blocked = await round("blocked");
-      await driver.engine("setContentBlockerAllowed", "adpage.test", true);
-      const allowed = await round("allowed");
-      await driver.engine("setContentBlockerAllowed", "adpage.test", false);
+      let allowed;
+      try {
+        await driver.engine("setContentBlockerAllowed", "adpage.test", true);
+        allowed = await round("allowed");
+      } finally {
+        await driver.engine("setContentBlockerAllowed", "adpage.test", false);
+      }
       const again = await round("again");
       if (!stopped(blocked)) throw new Error(`not blocked: ${JSON.stringify(blocked)}`);
       if (!allowed.adnxs.reached || !allowed.gpt.reached || !allowed.adsbygoogle.reached) throw new Error(`allowing the site let nothing through: ${JSON.stringify(allowed)}`);
@@ -5565,10 +5575,14 @@ try {
   });
 
   await check("content-blocker-held", async () => {
-    const delay = 1500;
+    const delay = Number(process.env.SOLARA_ACCEPTANCE_BLOCKER_DELAY_MS ?? 1500);
+    assert.ok(Number.isFinite(delay) && delay >= 1500 && delay <= 15000);
     await driver.engine("devContentBlockerDelayNextLoad", delay);
+    const armed = Date.now();
     const id = await driver.command("createProfile", { name: "Held" });
+    if (!id) throw new Error("no held profile made");
     const tag = `held-${Date.now()}`;
+    log(new Date().toISOString(), "held profile", id, tag, delay);
     const started = Date.now();
     const w = await driver.openWindow({ profileId: id, url: `http://adpage.test:${server.address().port}/adfirst?${tag}` });
     try {
@@ -5578,8 +5592,9 @@ try {
       await sleep(500);
       const served = adsServedFor(tag);
       if (served.length) throw new Error(`the held page's ads went out: ${JSON.stringify(served)}`);
-      if (loadedAfterMs < delay) throw new Error(`the page loaded ${loadedAfterMs} ms in, before the blocker (not held)`);
-      return { profile: id, loadedAfterMs };
+      const documentAfterMs = firstAdDocumentAt.get(`?${tag}`) - armed;
+      if (!(documentAfterMs >= delay)) throw new Error(`missing or early held document at ${documentAfterMs} ms (delay ${delay} ms)`);
+      return { profile: id, documentAfterMs, loadedAfterMs };
     } finally {
       await driver.closeWindow(w);
     }
@@ -8358,7 +8373,12 @@ try {
   const fingerprintPrivate = async (tag) => {
     const w = await driver.openWindow({ incognito: true, url: `${base}/a?${tag}` });
     try {
-      const t = await until(`the private ${tag} page`, () => pageTarget(`/a?${tag}`), 15000);
+      const t = await until(`the private ${tag} page`, async () => {
+        const target = await pageTarget(`/a?${tag}`);
+        if (!target) return null;
+        const r = await cdp(target, "Runtime.evaluate", { expression: "location.pathname + location.search", returnByValue: true });
+        return r.result.value === `/a?${tag}` && target;
+      }, 15000);
       return (await cdp(t, "Runtime.evaluate", { expression: fingerprintRead, returnByValue: true })).result.value;
     } finally {
       await driver.closeWindow(w);
@@ -8716,29 +8736,36 @@ try {
     const windowId = await appUp("app-blocker-restored.out.log");
     const tag = `restored-${Date.now()}`;
     const url = `http://adpage.test:${server.address().port}/adfirst?${tag}`;
-    const loaded = (id) => driver.read(workspace => { const s = workspace; const t = s.tabs[id];
-      return t?.title === "Ad first" && !s.live[id]?.isLoading ? true : null });
+    const loaded = async (id, expectedTitle, expectedURL = url) => {
+      const target = await pageFor(id, expectedURL);
+      if (!target) return false;
+      const result = await cdp(target, "Runtime.evaluate", {
+        expression: `location.href === ${jsLiteral(expectedURL)} && document.title === ${jsLiteral(expectedTitle)} && document.readyState === "complete"`,
+        returnByValue: true,
+      }).catch(() => null);
+      return result?.result?.value === true;
+    };
     const id = await driver.command("newTab", windowId, { url }).then(async id => { await driver.activate(id); return id; });
-    await until("the ad page", () => loaded(id), 15000);
-    const beforeQuit = adsServedFor(tag);
+    await until("the ad page", () => loaded(id, "Ad first"), 15000);
     await until("the ad page saved", async () => savedSession().includes(tag), 10000);
     await pressQuit(windowId);
     await until("the app to exit", async () => exited, 20000);
+    relaunchedAdQuery = `?${tag}`;
     const relaunched = Date.now();
     const tab = await restored(tag);
-    await until("the restored page loaded", () => loaded(tab.id), 20000);
+    await until("the restored page loaded", () => loaded(tab.id, "Ad restored"), 20000);
     const loadedAfterMs = Date.now() - relaunched;
-    if (beforeQuit.length) throw new Error(`ads went out before the quit: ${JSON.stringify(beforeQuit)}`);
+    const beforeQuit = adsServedFor(tag);
+    const atLaunch = adsServedFor(`${tag}-relaunch`);
+    if (beforeQuit.length || atLaunch.length) throw new Error(`ads went out: ${JSON.stringify({ beforeQuit, atLaunch })}`);
+    const racedAtLaunch = atLaunch.length;
     await until("the blocker's state", async () => ((await driver.engine("getContentBlocker"))?.stats?.ready ? true : null), 30000);
-    const racedAtLaunch = adsServedFor(tag).length;
-    if (racedAtLaunch !== 0) throw new Error(`the restored page's ads raced at launch: ${JSON.stringify(adsServedFor(tag))}`);
     if (!(await driver.mounted(tab.id))) throw new Error("the restored tab has no page view");
     const again = `${tag}-ready`;
     const pagesBefore = adServed.filter((s) => s.startsWith("adpage.test") && s.endsWith(`?${again}`)).length;
-    await driver.command("navigate", tab.id, `http://adpage.test:${server.address().port}/adfirst?${again}`, { userInitiated: true });
-    await until("the restored tab's next page", () => driver.read(workspace => { const s = workspace; const t = s.tabs[tab.id];
-      return t?.url?.endsWith(`?${again}`) && t.title === "Ad first" && !s.live[tab.id]?.isLoading ? true : null }), 20000);
-    await sleep(500);
+    const nextURL = `http://adpage.test:${server.address().port}/adfirst?${again}`;
+    await driver.command("navigate", tab.id, nextURL, { userInitiated: true });
+    await until("the restored tab's next page", () => loaded(tab.id, "Ad first", nextURL), 20000);
     const documents = adServed.filter((s) => s.startsWith("adpage.test") && s.endsWith(`?${again}`)).length - pagesBefore;
     if (documents < 1) throw new Error("the next page's document never reached the server");
     const afterReady = adsServedFor(again);

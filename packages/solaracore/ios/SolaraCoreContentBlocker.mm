@@ -240,7 +240,7 @@ NSString *const kOffDirective = @"/^(?:solara-blocking-off|)/";
 bool gDefaultSettled = false;
 bool gLaunching = true;
 constexpr double kSettleAfterLaunchSeconds = 1.5;
-constexpr double kHoldDeadlineSeconds = 3;
+constexpr double kSlowHoldSeconds = 3;
 
 bool SettleWithoutPage() {
   const char *pagelessSettle = getenv("SOLARA_BLOCKER_PAGELESS_SETTLE");
@@ -265,7 +265,10 @@ NSString *const kPrelude =
      "const ready = () => new Promise((resolve, reject) => {"
      "  const look = () => {"
      "    const ublock = chrome.extension.getBackgroundPage()?.µBlock;"
-     "    if (ublock?.isReadyPromise) return ublock.isReadyPromise.then(resolve, reject);"
+     "    if (ublock?.isReadyPromise) return ublock.isReadyPromise.then(() => {"
+     "      if (chrome.extension.getBackgroundPage()?.µBlock !== ublock || !ublock.readyToFilter)"
+     "        throw new Error('uBlock Origin context invalidated during startup');"
+     "    }).then(resolve, reject);"
      "    if (left() === 0) return reject(new Error('uBlock Origin never started'));"
      "    setTimeout(look, 10);"
      "  };"
@@ -636,22 +639,21 @@ void LoadHeld(NSString *profile) {
   const bool isDefault = profile.length == 0;
   const bool firstLoad = p && ![LoadedProfiles() containsObject:profile];
   const bool hold = firstLoad && [p respondsToSelector:@selector(holdNavigationsUntilRulesetsOf:)];
-  if (hold) [p holdNavigationsUntilRulesetsOf:ExtensionId()];
+  if (hold && [p respondsToSelector:@selector(holdNavigationsForBlocker:)]) [p holdNavigationsForBlocker:ExtensionId()];
+  else if (hold) [p holdNavigationsUntilRulesetsOf:ExtensionId()];
   const CFTimeInterval heldSince = CACurrentMediaTime();
   __block bool released = false;
   void (^release)(NSString *) = ^(NSString *why) {
     if (!hold || released) return;
     released = true;
-    NSLog(@"[blocker] profile \"%@\" navigation hold released after %.0f ms: %@", profile,
+    NSLog(@"[blocker] profile \"%@\" navigation hold result after %.0f ms: %@", profile,
           (CACurrentMediaTime() - heldSince) * 1000, why ?: @"ready");
     if (!why && [p respondsToSelector:@selector(releaseNavigationHoldReady)]) [p releaseNavigationHoldReady];
     else [p releaseNavigationHold:why];
   };
   if (hold) {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kHoldDeadlineSeconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-      const double late = CACurrentMediaTime() - heldSince - kHoldDeadlineSeconds;
-      if (late > 2) NSLog(@"[blocker] profile \"%@\": the app deadline ran %.0f ms late, so the main queue was blocked that long", profile, late * 1000);
-      release(@"app deadline");
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kSlowHoldSeconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+      if (!released) NSLog(@"[blocker] profile \"%@\": still waiting after %.0f ms", profile, (CACurrentMediaTime() - heldSince) * 1000);
     });
   }
   void (^load)(void) = ^{

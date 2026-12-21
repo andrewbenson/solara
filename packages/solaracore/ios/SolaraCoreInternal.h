@@ -80,6 +80,7 @@ extern NSNotificationName const SolaraCoreWindowSeenDidChange;
 
 @interface SolaraCoreProfile (Pending)
 - (nullable NSString *)loadComponentExtension:(NSString *)path;
+- (void)holdNavigationsForBlocker:(NSString *)extensionId;
 - (void)releaseNavigationHoldReady;
 - (void)unloadComponentExtension:(NSString *)extensionId;
 @end

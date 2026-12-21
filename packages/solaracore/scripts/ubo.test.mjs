@@ -72,3 +72,19 @@ for (const missing of ['locale', 'extName', 'extShortDesc']) {
     assert.deepEqual(JSON.parse(await readFile(join(directory, 'manifest.json'), 'utf8')), manifest);
   }));
 }
+
+test('the blocker waits for filtering in the current background page across a first-install restart', async () => {
+  const source = await readFile(new URL('../ios/SolaraCoreContentBlocker.mm', import.meta.url), 'utf8');
+  const lines = source.slice(source.indexOf('"const ready ='), source.indexOf('"const loadScript ='));
+  const ready = lines.trim().split('\n').map(line => JSON.parse(line.trim())).join('');
+  let current;
+  const check = new Function('chrome', ready + 'return ready();');
+  const run = () => check({ extension: { getBackgroundPage: () => ({ µBlock: current }) } });
+  current = { isReadyPromise: Promise.resolve(), readyToFilter: false };
+  await assert.rejects(run(), /context invalidated/);
+  current = { isReadyPromise: Promise.resolve(), readyToFilter: true };
+  const stale = run();
+  current = { ...current };
+  await assert.rejects(stale, /context invalidated/);
+  await run();
+});

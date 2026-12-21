@@ -1,7 +1,7 @@
 const HELP = `Writes the icon picker's catalog, Sources/SolaraUI/Sidebar/IconCatalogData.swift, from Unicode's emoji list and CLDR's
 English emoji names and keywords.
 
-  node native/SolaraKit/Scripts/icon-catalog.mts <emoji-test.txt> <annotations.json> <annotationsDerived.json> <CLDR version>
+  node native/SolaraKit/Scripts/icon-catalog.mjs <emoji-test.txt> <annotations.json> <annotationsDerived.json> <CLDR version>
 
   emoji-test.txt           https://unicode.org/Public/emoji/latest/emoji-test.txt
   annotations.json         cldr-json: cldr-annotations-full/annotations/en/annotations.json
@@ -30,7 +30,7 @@ if (args.length !== 4) {
   process.exit(64);
 }
 
-const GROUP_SYMBOLS: Record<string, string> = {
+const GROUP_SYMBOLS = {
   "Smileys & Emotion": "face.smiling",
   "People & Body": "person",
   "Animals & Nature": "pawprint",
@@ -42,7 +42,7 @@ const GROUP_SYMBOLS: Record<string, string> = {
   "Flags": "flag",
 };
 
-const SYMBOLS: [string, [string, string][]][] = [
+const SYMBOLS = [
   ["Favorites", [
     ["star", "favorite star"], ["heart", "love like heart"], ["bookmark", "bookmark save"], ["flag", "flag mark"], ["pin", "pin"],
     ["bolt", "lightning fast bolt"], ["flame", "fire hot flame"], ["sparkles", "magic new sparkles"], ["crown", "crown king best"],
@@ -112,28 +112,28 @@ const SYMBOLS: [string, [string, string][]][] = [
 const SKIN_OR_HAIR = /[\u{1F3FB}-\u{1F3FF}\u{1F9B0}-\u{1F9B3}]/u;
 
 const [testPath, annPath, derivedPath, cldr] = args;
-const annotations = JSON.parse(readFileSync(annPath!, "utf8")).annotations.annotations as Record<string, { default?: string[]; tts?: string[] }>;
-const derived = JSON.parse(readFileSync(derivedPath!, "utf8")).annotationsDerived.annotations as Record<string, { default?: string[]; tts?: string[] }>;
-const lookup = (emoji: string) => annotations[emoji] ?? derived[emoji] ?? annotations[emoji.replace(/\u{FE0F}/gu, "")] ?? derived[emoji.replace(/\u{FE0F}/gu, "")];
+const annotations = JSON.parse(readFileSync(annPath, "utf8")).annotations.annotations;
+const derived = JSON.parse(readFileSync(derivedPath, "utf8")).annotationsDerived.annotations;
+const lookup = (emoji) => annotations[emoji] ?? derived[emoji] ?? annotations[emoji.replace(/\u{FE0F}/gu, "")] ?? derived[emoji.replace(/\u{FE0F}/gu, "")];
 
-const lines = readFileSync(testPath!, "utf8").split("\n");
+const lines = readFileSync(testPath, "utf8").split("\n");
 const version = lines.find((l) => l.startsWith("# Version:"))?.slice("# Version:".length).trim() ?? "";
-const groups: { name: string; symbol: string; items: [string, string][] }[] = [];
-let group: (typeof groups)[number] | null = null;
+const groups = [];
+let group = null;
 for (const line of lines) {
   const heading = line.match(/^# group: (.+)$/);
   if (heading) {
-    const name = heading[1]!.trim();
-    group = GROUP_SYMBOLS[name] ? { name, symbol: GROUP_SYMBOLS[name]!, items: [] } : null;
+    const name = heading[1].trim();
+    group = GROUP_SYMBOLS[name] ? { name, symbol: GROUP_SYMBOLS[name], items: [] } : null;
     if (group) groups.push(group);
     continue;
   }
   if (!group) continue;
   const row = line.match(/^[0-9A-F ]+;\s*fully-qualified\s*#\s*(\S+)\s+E[\d.]+\s+(.+)$/);
   if (!row) continue;
-  const [, emoji, name] = row as unknown as [string, string, string];
+  const [, emoji, name] = row;
   if (SKIN_OR_HAIR.test(emoji)) continue;
-  const words = new Set<string>([name.toLowerCase()]);
+  const words = new Set([name.toLowerCase()]);
   for (const word of lookup(emoji)?.default ?? []) words.add(word.toLowerCase());
   group.items.push([emoji, [...words].join(" | ")]);
 }

@@ -15,7 +15,7 @@
 //                               journeys    native navigation to first paint
 //                               session     idle CPU and wakeups at 1 and 20 tabs, memory at 1/10/20 tabs, new window
 //                               memslope    M8: memory per window, k = 1..4 New Tab windows on the seed, slope
-//                               suggest     M3 compute: omnibox-bench.mts (node V8) and
+//                               suggest     M3 compute:
 //                                           SolaraOmnibox's OmniboxBench (release); run after the lock is given back,
 //                                           under its own
 //                               drag        M5: real HID drags of a visible window (acperf postdrag). Only with --drag:
@@ -37,6 +37,7 @@
 // executable name (the owner's app, never touched); native-bench refuses to launch while one of its own copies runs.
 // Hidden instances only (SOLARA_BACKGROUND=1, scratch data folders), except --drag.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { gunzipSync } from "node:zlib";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { loadavg, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -226,7 +227,7 @@ const phases = {
     const dir = join(out, "suggest");
     mkdirSync(dir, { recursive: true });
     const seed = join(dir, "bench-seed.json");
-    const v8 = await run(join(repoRoot, "scripts/agent/locked"), ["perflab", "--wait", "500", "--", node, join(repoRoot, "native/SolaraKit/Scripts/omnibox-bench.mts"), "--seed-out", seed]);
+    writeFileSync(seed, gunzipSync(readFileSync(join(here, "bench-seed.json.gz"))));
     let swift = "";
     try {
       const kit = join(dir, "kit");
@@ -251,7 +252,7 @@ const phases = {
     } catch (e) {
       log(`OmniboxBench: ${e.message}`);
     }
-    return { v8, swift };
+    return { swift };
   },
   async drag() {
     if (!opt.drag) throw new Error("the drag phase needs --drag (it moves the real pointer over a visible window)");
@@ -415,7 +416,7 @@ function render() {
   const sg = P.suggest?.result;
   if (sg) {
     const lines = [];
-    for (const [who, text] of [["node V8 (omnibox-bench.mts)", sg.v8], ["SolaraOmnibox, release (OmniboxBench)", sg.swift]])
+    for (const [who, text] of [["SolaraOmnibox, release (OmniboxBench)", sg.swift]])
       for (const l of (text ?? "").split("\n").filter((l) => /per key|prepare/.test(l))) lines.push(`| ${who} | ${l.replace(/\|/g, "/").trim()} |`);
     section("M3 compute per keystroke", ["| Engine | Result |", "|---|---|", ...lines].join("\n"));
   }

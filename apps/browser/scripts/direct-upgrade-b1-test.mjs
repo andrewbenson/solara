@@ -343,12 +343,8 @@ async function verifyInterrupted() {
   const data = join(work, "interrupted", "candidate");
   mkdirSync(data, { recursive: true, mode: 0o700 });
   write(data, ".solara-probe-scratch", "");
-  const capture = join(data, "writer.json");
-  execFileSync(process.execPath, ["--no-warnings", "--import", "./test-fixtures/test-loader.mjs", "--test",
-    "--test-name-pattern=interrupted first checkpoint after Stop", "test-fixtures/sync/engineRecovery.test.mjs"], {
-    cwd: new URL("../", import.meta.url), env: { ...process.env, SOLARA_CHECKPOINT_CAPTURE: capture },
-  });
-  const { metadata, batches, remote } = json(data, "writer.json");
+  const { metadata, batches, remote } = JSON.parse(readFileSync(new URL("./fixtures/interrupted-checkpoint.json", import.meta.url), "utf8"));
+  assert.equal(batches.length, 2);
   const folder = join(data, "sync-folder");
   const entropy = Buffer.alloc(32, 42);
   write(data, "sync.json", { ...metadata, folder });

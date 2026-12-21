@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 
 const installer = await readFile(new URL('./ubo.sh', import.meta.url), 'utf8');
-const python = installer.match(/<<'PY'\n([\s\S]*?)\nPY/)[1].split('\ndef patch(')[0];
+const script = installer.match(/<<'PY'\n([\s\S]*?)\nPY/)[1];
+const python = script.split('\ndef patch(')[0];
 const patch = installer.match(/^UBO_PATCH="(\d+)"$/m)[1];
 
 async function fixture(run) {
@@ -15,7 +16,7 @@ async function fixture(run) {
     name: '__MSG_extName__',
     description: '__MSG_extShortDesc__',
     default_locale: 'fr',
-    version: '1.76.0',
+    version: '1.78.0',
     permissions: ['storage', '<all_urls>'],
     content_scripts: [
       { js: ['/js/scriptlets/subscriber.js'] },
@@ -53,8 +54,8 @@ test('installer resolves both manifest strings from default_locale and preserves
   assert.equal(manifest.default_locale, 'fr');
   assert.deepEqual(JSON.parse(await readFile(join(directory, '_locales/fr/messages.json'), 'utf8')), messages);
   assert.deepEqual(JSON.parse(await readFile(join(directory, '_locales/en/messages.json'), 'utf8')), { extName: { message: 'Wrong locale' } });
-  assert.equal(manifest.version_name, '1.76.0');
-  assert.equal(manifest.version, `1.76.0.${patch}`);
+  assert.equal(manifest.version_name, '1.78.0');
+  assert.equal(manifest.version, `1.78.0.${patch}`);
   assert.equal(manifest.key, 'fixture-key');
 }));
 
@@ -72,6 +73,39 @@ for (const missing of ['locale', 'extName', 'extShortDesc']) {
     assert.deepEqual(JSON.parse(await readFile(join(directory, 'manifest.json'), 'utf8')), manifest);
   }));
 }
+
+test('version changes invalidate redirect resources and only upgrades rebuild filters', () => fixture(async ({ directory }) => {
+  const helper = script.slice(script.indexOf('def patch('), script.indexOf('patch("js/'));
+  const startup = script.match(/^patch\("js\/start\.js",[\s\S]*?\)$/m)[0];
+  const input = ['import os, sys', 'ext = sys.argv[1]', helper, startup].join('\n');
+  const path = join(directory, 'js/start.js');
+  await mkdir(join(directory, 'js'));
+  const source = `function onVersionReady(lastVersionInt) {
+    if ( thisVersionInt === lastVersionInt ) { return; }
+    redirectEngine.invalidateResourcesSelfie(io);
+}
+`;
+  for (const count of [0, 2, 1]) {
+    await writeFile(path, source.repeat(count));
+    const result = spawnSync('python3', ['-I', '-', directory], { input, encoding: 'utf8' });
+    if (count !== 1) {
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /js\/start\.js no longer has exactly one/);
+      continue;
+    }
+    assert.equal(result.status, 0, result.stderr);
+  }
+  const run = new Function('thisVersionInt', 'redirectEngine', 'io', 'µb', await readFile(path, 'utf8') + 'return onVersionReady;');
+  for (const previous of [0, 1, 2]) {
+    let redirects = 0;
+    let destroyed = 0;
+    const ublock = { compiledFormatChanged: false, selfieManager: { destroy() { destroyed++; } } };
+    run(2, { invalidateResourcesSelfie() { redirects++; } }, {}, ublock)(previous);
+    assert.equal(redirects, previous === 2 ? 0 : 1);
+    assert.equal(ublock.compiledFormatChanged, previous === 1);
+    assert.equal(destroyed, previous === 1 ? 1 : 0);
+  }
+}));
 
 test('the blocker waits for filtering in the current background page across a first-install restart', async () => {
   const source = await readFile(new URL('../ios/SolaraCoreContentBlocker.mm', import.meta.url), 'utf8');

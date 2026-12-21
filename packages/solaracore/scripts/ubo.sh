@@ -3,10 +3,10 @@ set -euo pipefail
 
 vendor="$(cd "$(dirname "$0")/.." && pwd)/vendor"
 
-UBO_VERSION="1.77.4"
-UBO_SHA256="fe5c6ed9c6edfaf0dce1cff875b2629f647be40b8ac571c1a5f8fece8d22e5c4"
+UBO_VERSION="1.78.0"
+UBO_SHA256="7f2eed1dd9ad6e8d50b7dedfd483c476afa4ae7284cf1dac00472f6460eeb50e"
 UBO_KEY="MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAv1MPdIgJjIsN4Y0N/20GDNPfN4J//aknk5dsH8Y1LBxSnz3Jp/BT187Gub5cv6lee5CUVDmVBa3Yiqow8GMna5KwX+ZP+yc1pt/ewzyNxm2BzoQPgWz+1DgZaahz56/szi1EEtWVYxd3wNxFN4wPDqwV6aqlnV4R3RnxlF1ocw1kDgJ+8BxR1EY+MB+H8bymdef+xB3TNifBZIVmZt81cC3UMOG6KWRTU1wtIXsW+ZqSv5zaeFHLkjG4MPB7EfcMGrvO80ElJBZZLdrTmYOL4uUPsz2Wy6GiPWzpDmzzI9RfsZm11sLiJo63blcPF0Cz3sM0wQfxJPPcQuqkZDReswIDAQAB"
-UBO_PATCH="23"
+UBO_PATCH="24"
 ubo="$vendor/ubo"
 stamp="$UBO_VERSION-$UBO_PATCH"
 installed() { [ -f "$ubo/.version" ] && [ "$(cat "$ubo/.version")" = "$stamp" ]; }
@@ -71,11 +71,13 @@ patch("js/vapi-background.js",
       "        let version = manifest.version_name || manifest.version;\n",
       "        let version = manifest.version;\n")
 patch("js/start.js",
-      "    redirectEngine.invalidateResourcesSelfie(io);\n};\n",
+      "    redirectEngine.invalidateResourcesSelfie(io);\n}\n",
       "    redirectEngine.invalidateResourcesSelfie(io);\n"
-      "    µb.compiledFormatChanged = true;\n"
-      "    µb.selfieManager.destroy();\n"
-      "};\n")
+      "    if ( lastVersionInt !== 0 ) {\n"
+      "        µb.compiledFormatChanged = true;\n"
+      "        µb.selfieManager.destroy();\n"
+      "    }\n"
+      "}\n")
 patch("js/vapi-background.js",
       "    if ( webext.storage.managed instanceof Object === false ) {\n        return {",
       "    if ( true ) {\n        return {")

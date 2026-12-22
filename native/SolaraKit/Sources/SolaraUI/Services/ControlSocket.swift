@@ -19,6 +19,8 @@ public final class ControlSocket {
   public var picture: (String, @escaping @MainActor (Data?) -> Void) -> Void = { _, done in done(nil) }
   public var history: (String) -> [JSONObject] = { _ in [] }
   public var memory: ([String], @escaping @MainActor ([String: Double]) -> Void) -> Void = { _, done in done([:]) }
+  public var update: (String, String?) -> JSONObject = { _, _ in ["status": "unavailable"] }
+  public var interruptions: (@escaping @MainActor (JSONObject) -> Void) -> Void = { $0([:]) }
   public var reload: (String, Bool) -> Bool = { _, _ in false }
   private var keys = [String: String]()
   private var listener: DispatchSourceRead?
@@ -230,6 +232,28 @@ public final class ControlSocket {
     guard policy.enabled, policy.clients[client] != nil else { fail(.unauthorized); return }
     if let reason = request.refusal { fail(reason); return }
     guard let snapshot = state() else { fail(.denied); return }
+    if ControlWire.updates[request.command] != nil {
+      guard let grant = policy.clients[client], request.arguments["preview"] != true || grant.cap >= .act,
+        ControlWire.allowsUpdate(request.command, client: client, cap: grant.cap)
+      else { fail(.denied); return }
+      c.allowed = { [weak self, weak c] in
+        guard let self, let c, self.connections[c.fd] === c, self.keys[client] == request.key, self.state() != nil else { return false }
+        let live = self.grants.read()
+        return live.enabled && (live.clients[client]?.cap ?? .off) >= (request.arguments["preview"] == true ? .act : request.access)
+      }
+      let result = update(request.command, request.arguments["build"]?.string)
+      if result["status"] == "staged", request.arguments["preview"] == true {
+        interruptions { [weak self, weak c] counts in
+          guard let self, let c, c.allowed() else { return }
+          var report = result
+          report["interruptions"] = .object(counts)
+          self.reply(request.id, c, result: .object(report))
+        }
+      } else {
+        reply(request.id, c, result: .object(result))
+      }
+      return
+    }
     guard let handler = ControlHandler(rawValue: request.command),
       let grant = policy.clients[client], grant.cap >= request.access else { fail(.denied); return }
     let available = Set(snapshot.profiles.values.filter {

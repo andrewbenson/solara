@@ -1,4 +1,5 @@
 import AppKit
+import Security
 #if canImport(Sparkle)
 import Sparkle
 #endif
@@ -241,6 +242,88 @@ public final class AppUpdater: NSObject {
   #endif
   private var started = false
 
+  private var terminalStatus = "failed"
+  private var foundBuild: String?
+  private var stageAfterProbe = false
+  private var probing = false
+
+  private lazy var supportsTerminalUpdates: Bool = {
+    #if DEBUG
+    let env = ProcessInfo.processInfo.environment
+    guard env["SOLARA_TEST_AGENTS"] == "1", env["SOLARA_BACKGROUND"] == "1",
+      let feed = Self.feedOverride, URL(string: feed)?.host == "127.0.0.1" else { return false }
+    #endif
+    var code: SecStaticCode?
+    var info: CFDictionary?
+    guard self.isConfigured, SecStaticCodeCreateWithPath(Bundle.main.bundleURL as CFURL, [], &code) == errSecSuccess,
+      let code, SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+      let certificates = (info as? [String: Any])?[kSecCodeInfoCertificates as String] as? [SecCertificate]
+    else { return false }
+    return !certificates.isEmpty
+  }()
+
+  public func terminalUpdate(_ command: String, build: String?) -> [String: String] {
+    var report = ["version": Self.infoString("CFBundleShortVersionString") ?? Self.displayVersion, "channel": channel]
+    #if canImport(Sparkle)
+    guard supportsTerminalUpdates else { return report.merging(["status": "unavailable"]) { $1 } }
+    start()
+    guard started else { return report.merging(["status": "failed"]) { $1 } }
+    if let pendingUpdate, isOnChannel(pendingUpdate.channel) {
+      report["build"] = pendingUpdate.build
+      report["status"] = "staged"
+      if command == "update_restart" {
+        guard build == pendingUpdate.build else { report["status"] = "failed"; return report }
+        report["status"] = "restarting"
+        report["bundle"] = Bundle.main.bundlePath
+        report["frontmost"] = NSApp.isActive ? "yes" : "no"
+        DispatchQueue.main.async {
+          guard self.pendingUpdate == pendingUpdate, self.isOnChannel(pendingUpdate.channel) else { return }
+          WindowManager.shared.quitAfterConfirmation()
+        }
+      }
+      return report
+    }
+    if command == "update_restart" { report["status"] = "failed"; return report }
+    if command != "update_status" {
+      if probing && command == "update" {
+        stageAfterProbe = true
+      } else if !updater.sessionInProgress && !stageAfterProbe {
+        foundBuild = nil
+        terminalStatus = "checking"
+        probing = command == "update_check"
+        if probing {
+          updater.checkForUpdateInformation()
+        } else {
+          beginTerminalStage()
+        }
+      } else if updater.sessionInProgress && !probing {
+        terminalStatus = foundBuild == nil ? "checking" : "downloading"
+        if command == "update" {
+          userDriver.joinDownload()
+        } else if foundBuild != nil {
+          report["status"] = "available"
+          report["build"] = foundBuild
+          return report
+        }
+      }
+    }
+    report["status"] = terminalStatus
+    report["build"] = foundBuild
+    #else
+    report["status"] = "unavailable"
+    #endif
+    return report
+  }
+
+  #if canImport(Sparkle)
+  private func beginTerminalStage() {
+    stageAfterProbe = false
+    terminalStatus = "downloading"
+    userDriver.terminalStage = true
+    updater.checkForUpdatesInBackground()
+  }
+  #endif
+
   public var isAvailable: Bool {
     #if canImport(Sparkle)
     true
@@ -271,6 +354,7 @@ public final class AppUpdater: NSObject {
     rememberChannel()
     guard !started, isConfigured else { return }
     started = true
+    userDriver.onStaged = { [weak self] item in self?.publishPending(item) }
     userDriver.onSkip = { [weak self] in self?.forgetSkippedUpdate() }
     firstCheckPending = updater.lastUpdateCheckDate == nil
     do {
@@ -279,11 +363,13 @@ public final class AppUpdater: NSObject {
       didStart = true
       #endif
     } catch {
+      started = false
       NSLog("\(Bundle.main.productName): couldn't start the updater: \(error.localizedDescription)")
     }
     sessionObservation = updater.observe(\.sessionInProgress, options: [.new]) { [weak self] _, change in
       guard change.newValue == false else { return }
       DispatchQueue.main.async {
+        if let self, self.stageAfterProbe, !self.updater.sessionInProgress { self.beginTerminalStage() }
         self?.applyChannelChangeWhenIdle()
         self?.startQuietInstallWhenIdle()
       }
@@ -376,11 +462,26 @@ extension AppUpdater: SPUUpdaterDelegate {
   }
 
   public func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
+    foundBuild = item.versionString
+    terminalStatus = probing && !stageAfterProbe ? "available" : "downloading"
     NSLog("\(Bundle.main.productName): update found: \(item.displayVersionString) (build \(item.versionString)\(item.channel.map { ", \($0)" } ?? "")) on the \(channel) channel")
   }
 
   public func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: Error) {
+    terminalStatus = "current"
+    foundBuild = nil
+    stageAfterProbe = false
     NSLog("\(Bundle.main.productName): no update on the \(channel) channel")
+  }
+
+  public func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
+    probing = false
+    userDriver.terminalStage = false
+    if error != nil { stageAfterProbe = false }
+    if !stageAfterProbe && ["checking", "downloading"].contains(terminalStatus) {
+      terminalStatus = "failed"
+      foundBuild = nil
+    }
   }
 
   public func feedParameters(for updater: SPUUpdater, sendingSystemProfile sendingProfile: Bool) -> [[String: String]] {
@@ -644,6 +745,18 @@ final class ChannelUserDriver: NSObject, SPUUserDriver {
   private var quietInstall = false
   private var retryTermination: (() -> Void)?
   private var stagedAnswer: (choice: PendingChoice, answer: (SPUUserUpdateChoice) -> Void)?
+  var terminalStage = false
+  var onStaged: (SUAppcastItem) -> Void = { _ in }
+
+  func joinDownload() {
+    terminalStage = true
+    guard let item = shownItem, isOnChannel(item), let choice = pendingChoice else { return }
+    if stagedAnswer != nil { onStaged(item); return }
+    standard.dismissUpdateInstallation()
+    pendingChoice = nil
+    choice.answer(.install)
+  }
+
   var installsQuietly = false
   var onSkip: () -> Void = {}
 
@@ -665,6 +778,11 @@ final class ChannelUserDriver: NSObject, SPUUserDriver {
     shownItem = appcastItem
     let staged = state.stage == .installing
     if staged { UpdatePrewarm.warm(version: appcastItem.versionString) }
+    if terminalStage {
+      if staged { onStaged(appcastItem) }
+      reply(staged ? .dismiss : .install)
+      return
+    }
     let answer = awaiting(reply, staged: staged)
     let quiet = installsQuietly && staged
     installsQuietly = false
@@ -740,45 +858,59 @@ final class ChannelUserDriver: NSObject, SPUUserDriver {
   }
 
   func showUpdateReleaseNotes(with downloadData: SPUDownloadData) {
+    if terminalStage { return }
     standard.showUpdateReleaseNotes(with: downloadData)
   }
 
   func showUpdateReleaseNotesFailedToDownloadWithError(_ error: Error) {
+    if terminalStage { return }
     standard.showUpdateReleaseNotesFailedToDownloadWithError(error)
   }
 
   func showUpdateNotFoundWithError(_ error: Error, acknowledgement: @escaping () -> Void) {
+    if terminalStage { acknowledgement(); return }
     standard.showUpdateNotFoundWithError(error, acknowledgement: acknowledgement)
   }
 
   func showUpdaterError(_ error: Error, acknowledgement: @escaping () -> Void) {
+    if terminalStage { acknowledgement(); return }
     standard.showUpdaterError(error, acknowledgement: acknowledgement)
   }
 
   func showDownloadInitiated(cancellation: @escaping () -> Void) {
     pendingCancellation = cancellation
+    if terminalStage { return }
     standard.showDownloadInitiated(cancellation: cancellation)
   }
 
   func showDownloadDidReceiveExpectedContentLength(_ expectedContentLength: UInt64) {
+    if terminalStage { return }
     standard.showDownloadDidReceiveExpectedContentLength(expectedContentLength)
   }
 
   func showDownloadDidReceiveData(ofLength length: UInt64) {
+    if terminalStage { return }
     standard.showDownloadDidReceiveData(ofLength: length)
   }
 
   func showDownloadDidStartExtractingUpdate() {
     pendingCancellation = nil
+    if terminalStage { return }
     standard.showDownloadDidStartExtractingUpdate()
   }
 
   func showExtractionReceivedProgress(_ progress: Double) {
+    if terminalStage { return }
     standard.showExtractionReceivedProgress(progress)
   }
 
   func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
     if let item = shownItem, isOnChannel(item) { UpdatePrewarm.warm(version: item.versionString) }
+    if terminalStage, let item = shownItem, isOnChannel(item) {
+      onStaged(item)
+      reply(.dismiss)
+      return
+    }
     standard.showReady(toInstallAndRelaunch: awaiting(reply, staged: true))
     leaveOffChannelUpdate()
   }

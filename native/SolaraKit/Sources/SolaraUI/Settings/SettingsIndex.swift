@@ -576,7 +576,8 @@ public struct SettingsIndex: Sendable {
         ]),
         Section(section: "Terminal", rows: [
           Row(key: "terminal", title: "Allow access from Terminal", description: "Use the \(cli) command with the profiles allowed above.", keywords: ["cli", "command line"]),
-          Row(key: "exec", title: "Allow \(cli) exec", description: "Run Python to control \(app) from your terminal. Agent apps can’t use this command.", keywords: ["python", "scripts"]),
+          Row(key: "cliInstall", title: "The \(cli) command", keywords: ["cli", "terminal", "install"]),
+          Row(key: "exec", title: "Legacy access for \(cli) exec and scripts", keywords: ["python", "scripts", "devtools", "automation"]),
         ]),
       ],
       .advanced: [
@@ -600,8 +601,7 @@ public struct SettingsIndex: Sendable {
           Row(key: "downloads", title: "Downloads", description: "Files you downloaded, with where they're saved.", keywords: ["files"]),
         ]),
         Section(section: "Command line", rows: [
-          Row(key: "cliControl", title: "Let the \(cli) command control \(app)", keywords: ["cli", "terminal", "devtools", "automation", "remote debugging"]),
-          Row(key: "cliInstall", title: "The \(cli) command", keywords: ["cli", "terminal", "install"]),
+          Row(key: "cliControl", title: "Manage the \(cli) command in Agents → Terminal", keywords: ["command line"]),
         ]),
         Section(section: "Hooks", rows: [
           Row(

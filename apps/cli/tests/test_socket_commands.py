@@ -83,8 +83,8 @@ class SocketCommands(Peer):
         return status, out.getvalue(), err.getvalue()
 
     def test_gates(self):
-        self.assertEqual({n for n, row in commands.TABLE.items() if row["socket"]}, set(CASES) - {"list_bookmarks", "list_downloads", "add_bookmark", "remove_bookmark", "cancel_download", "config_get", "config_list", "config_set", "bug"})
-        self.assertEqual(set(CASES), commands.TABLE.keys() - {"exec"})
+        self.assertEqual({n for n, row in commands.TABLE.items() if row["socket"]}, (set(CASES) | {"update", "update_check", "update_restart", "update_status"}) - {"list_bookmarks", "list_downloads", "add_bookmark", "remove_bookmark", "cancel_download", "config_get", "config_list", "config_set", "bug"})
+        self.assertEqual(set(CASES), commands.TABLE.keys() - {"exec", "update", "update_check", "update_restart", "update_status"})
         self.assertNotIn("bookmarks", cli.build_parser().format_help())
         self.enable("list_bookmarks")
         self.assertIn("bookmarks", cli.build_parser().format_help())

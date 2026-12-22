@@ -155,21 +155,41 @@ private struct AgentsPane: View {
       }
 
       SettingsSection("Terminal") {
-        let connected = policy.clients["terminal"] != nil
-        SettingRow("agents.terminal") {
-          accessSwitch("agents.terminal", id: "agent-terminal", on: connected, set: model.terminal)
-        }
-        if connected {
-          SettingRow(title: "Access limit", description: .text(effective("terminal", policy, profiles))) {
-            picker(.client("terminal"), policy)
+        Group {
+          let connected = policy.clients["terminal"] != nil
+          SettingRow("agents.terminal") {
+            accessSwitch("agents.terminal", id: "agent-terminal", on: connected, set: model.terminal)
+          }
+          if connected {
+            SettingRow(title: "Access limit", description: .text(effective("terminal", policy, profiles))) {
+              picker(.client("terminal"), policy)
+            }
           }
         }
-        SettingRow("agents.exec") {
-          accessSwitch("agents.exec", id: "agent-exec", on: policy.ownerExecEnabled, set: model.exec)
-            .disabled(!connected)
+        .disabled(!policy.enabled)
+        if let advanced = context?.panes[.advanced] as? AdvancedPaneModel {
+          let services = advanced.services
+          let store = advanced.store
+          let install = services.cliInstall
+          SettingsAnchor("agents.cliInstall") {
+            LabeledContent {
+              Button(install.installing ? "Installing…" : install.installedVersion != nil ? "Reinstall" : "Install") { services.installCli() }
+                .disabled(install.installing)
+            } label: {
+              Text(context?.index.entry("agents.cliInstall")?.title ?? "")
+              Text(AdvancedPaneModel.describeInstall(install))
+                .foregroundStyle(install.error != nil && !install.installing ? Color.red : Color.secondary)
+                .textSelection(.enabled)
+            }
+          }
+          let on = store.bool("cliControl")
+          SettingRow("agents.exec", description: .text("Legacy DevTools access for Python and scripts bypasses agent limits. " + AdvancedPaneModel.serverNote(on: on, server: services.cliServer))) {
+            Toggle("", isOn: store.toggle("cliControl"))
+              .labelsHidden()
+              .toggleStyle(.settingsSwitch)
+          }
         }
       }
-      .disabled(!policy.enabled)
     }
     .alert("Allow Developer access for \(model.pending?.name ?? "")?", isPresented: Binding(
       get: { model.pending != nil }, set: { if !$0 { model.pending = nil } }

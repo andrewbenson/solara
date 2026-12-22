@@ -1278,7 +1278,7 @@ enum NativeWorkspaceCommands {
     var everywhere = false
   }
 
-  private static func scanCloseWork(
+  static func scanCloseWork(
     _ targets: [String], store: Store,
     then present: @escaping @MainActor ([String: PageIssuer.DocumentStamp]) -> Void
   ) {

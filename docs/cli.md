@@ -3,9 +3,9 @@
 The command is named after the identity: `solara` in Solara. This page uses the name the source still spells,
 `solara`, for the command, its tarball and its paths. It drives a running Solara
 from the terminal with Python and [pydoll](https://pydoll.tech) 3.0. It's a separate download, not part of
-the app bundle. The app ships `install.sh`, and runs it when the user opts in from Settings ("Let the solara command control Solara").
+the app bundle. The app ships `install.sh`, and runs it when the user opts in from Settings > Agents > Terminal. Installation grants no access.
 
-While it's connected, a pill floats over the bottom center of the page ("solara is controlling Solara · Stop"; Stop turns
+While a legacy DevTools client is connected, a pill floats over the bottom center of the page ("solara is controlling Solara · Stop"; Stop turns
 the setting off; both names follow the identity). It overlays the page and never resizes it. It shows at the first connection and stays 3 s after the
 last one closes, so a burst of commands shows one steady pill; turning the setting off hides it at once. One per
 window: the focused pane of a split, the full screen page, or the Peek while one is open
@@ -42,6 +42,27 @@ MCP in the long term. Both talk to the app through a local control socket built 
   - downloads (owner: yes to all; this one may land after the rest);
   - `solara config get|set|list`;
   - the current tab's URL or text to stdout, for piping.
+
+### Updating the running app
+
+Enable **Allow agent access** and **Allow access from Terminal** in Settings > Agents.
+Only the terminal grant can check the app’s current channel with `solara update --check` (Read).
+At Act or higher, `solara update` stages Sparkle’s verified update for the next quit.
+`solara update --restart` also reports potential interruptions and asks for confirmation.
+Use `--yes` for unattended restarts. A normal quit can still be cancelled in the app.
+Keep the command running while it waits for Sparkle to replace the app. It reopens the
+updated bundle in the background unless Solara was frontmost. All three forms accept
+`--json`. A current build exits 0. Open Solara first if the command exits 2.
+Development and unsigned builds cannot update through the command.
+
+### Legacy access
+
+The legacy DevTools switch in Agents > Terminal retains the existing `cliControl` preference.
+It grants broad browser access independently of agent permissions. The engine cannot limit
+a Python session by profile or distinguish it from other DevTools clients. The separate
+per-agent execution switch is unavailable. The legacy connection is used by `exec`
+(including its helpers), userscript testing and management, and the Python MCP backend.
+Explicit test endpoints are separate. Socket commands never retry through DevTools.
 
 ### Socket commands and rollout
 
@@ -398,7 +419,7 @@ The app writes `SolaraControl.json` when the setting is on:
 following links and trusts it only when it's a regular file the user owns, mode 0600, and `pid` is alive. It connects
 to `ws://127.0.0.1:P<browser>?token=<token>`; pydoll keeps the query on every `/devtools/page/<id>` URL, so page
 sockets carry the token too. A missing, stale or unsafe file, or a refused connection, prints one line and exits 2:
-`Solara isn't running, or "Let the solara command control Solara" is off in Settings.` There's no port scanning and no
+`Solara isn't running, or "Legacy access for solara exec and scripts" is off in Settings.` There's no port scanning and no
 `/json` fallback on this path. The token never reaches the output: stdout and stderr are redacted as a stream (a token
 split across writes is held back until it's complete), and so are log records and everything a logging handler
 formats, tracebacks included. pydoll's loggers stay at ERROR. The stream holds back only a tail that could start a

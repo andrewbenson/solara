@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import SolaraModel
 import SolaraStore
@@ -9,6 +10,66 @@ struct ControlSocketTests {
   private let profile = Profile(id: "default", name: "A", color: "blue", icon: nil, createdAt: 1)
   private var resources: URL {
     URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../../apps/cli/solara_cli").standardizedFileURL
+  }
+
+  @Test func updateRequiresOwnerEvenAtDeveloper() {
+    for name in ["update_check", "update", "update_status", "update_restart"] {
+      for client in ["agent", "raycast"] {
+        #expect(!ControlWire.allowsUpdate(name, client: client, cap: .developer))
+      }
+      #expect(ControlWire.allowsUpdate(name, client: "terminal", cap: .act))
+      #expect(ControlWire.allowsUpdate(name, client: "terminal", cap: .read) == ["update_check", "update_status"].contains(name))
+    }
+  }
+
+  @Test func nonOwnerKeysCannotReachUpdater() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: "u\(getpid())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let grants = AgentGrants(root: root)
+    try grants.reconcile([profile], blocked: [])
+    try grants.update {
+      $0.enabled = true
+      $0.clients["agent"] = AgentClient(cap: .developer)
+      $0.clients["raycast"] = AgentClient(cap: .developer)
+    }
+    let server = try ControlSocket(root: root, resources: resources, state: {
+      BrowserState(settings: Settings.hydrated(from: nil))
+    }, text: { _, done in done(nil) })
+    defer { server.stop() }
+    server.update = { _, _ in Issue.record("Unexpected updater call"); return [:] }
+    try server.refresh()
+    let path = root.appending(path: "Control/v1.sock").path
+    for client in ["agent", "raycast"] {
+      let key = try server.rotate(client)
+      for name in ControlWire.updates.keys {
+        let arguments: JSONValue = name == "update_restart" ? ["build": "2"] : [:]
+        let body: JSONValue = ["version": 1, "id": "a", "command": .string(name), "arguments": arguments, "key": .string(key)]
+        let data = Data(body.text().utf8)
+        let reply = try await Task.detached {
+          let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+          guard fd >= 0 else { throw ControlRefusal.denied }
+          defer { close(fd) }
+          var timeout = timeval(tv_sec: 5, tv_usec: 0)
+          var address = sockaddr_un()
+          address.sun_family = sa_family_t(AF_UNIX)
+          address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+          withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.utf8CString.map { UInt8(bitPattern: $0) }) }
+          let connected = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+          }
+          let frame = withUnsafeBytes(of: UInt32(data.count).bigEndian) { Data($0) } + data
+          var length: UInt32 = 0
+          guard connected == 0, setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0,
+            frame.withUnsafeBytes({ send(fd, $0.baseAddress, $0.count, 0) }) == frame.count,
+            recv(fd, &length, 4, MSG_WAITALL) == 4, length.bigEndian < 1024 else { throw ControlRefusal.denied }
+          let size = Int(length.bigEndian)
+          var result = Data(count: size)
+          guard result.withUnsafeMutableBytes({ recv(fd, $0.baseAddress, size, MSG_WAITALL) }) == size else { throw ControlRefusal.denied }
+          return result
+        }.value
+        #expect(try JSONValue.parse(reply)["error"]?["code"] == "denied")
+      }
+    }
   }
 
   @Test func handlerSchemas() throws {

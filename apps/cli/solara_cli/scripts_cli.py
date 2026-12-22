@@ -22,7 +22,7 @@ tsconfig.json is read). Imports must stay inside the script's own folder, and no
 Commands:
   new NAME           scaffold NAME.user.ts in the current directory
   test FILE          run it once in a background tab of its own and report what it did
-  install FILE       build it and have {identity.PRODUCT} run it (needs "Let the {identity.COMMAND} command control {identity.PRODUCT}" on)
+  install FILE       build it and have {identity.PRODUCT} run it (needs "Legacy access for {identity.COMMAND} exec and scripts" on)
   uninstall NAME     remove an installed script by @name or id
   list               the installed scripts
 """
@@ -53,7 +53,7 @@ Build FILE and install it: the CLI keeps a copy under <data dir>/Scripts/scripts
 with the same @name again updates it. Then it waits up to 10 s for {identity.PRODUCT} to report each profile.
 
 Exit status: 0 loaded (or {identity.PRODUCT} quit and loads it on its next launch), 1 a build or load error, 2 {identity.PRODUCT} isn't
-running or "Let the {identity.COMMAND} command control {identity.PRODUCT}" is off, 3 {identity.PRODUCT} didn't answer in 10 s (the outcome is unknown).
+running or "Legacy access for {identity.COMMAND} exec and scripts" is off, 3 {identity.PRODUCT} didn't answer in 10 s (the outcome is unknown).
 """
 NEW_TEMPLATE = """\
 // ==UserScript==

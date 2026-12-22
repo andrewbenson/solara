@@ -188,7 +188,8 @@ extension AgentsPaneTests {
       }
     }
     walk(window)
-    for id in ["agent-master", "agent-terminal", "agent-exec", "agent-profile-default"] {
+    #expect(controls["agent-exec"] == nil)
+    for id in ["agent-master", "agent-terminal", "agent-profile-default"] {
       let control = try #require(controls[id])
       #expect(control.accessibilityLabel?()?.isEmpty == false)
       #expect(control.isAccessibilityEnabled?() == (id == "agent-master"))

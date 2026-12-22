@@ -56,7 +56,7 @@ def bind(parser, row):
 
 def register(actions, existing, groups):
     for row in commands.TABLE.values():
-        if not row["socket"] or row.get("requiresExec"):
+        if not row["socket"] or row.get("requiresExec") or row["result"] == "update":
             continue
         spelling = row["cli"]
         parser = existing.get(spelling) or generated_parser(actions, groups, existing, row)

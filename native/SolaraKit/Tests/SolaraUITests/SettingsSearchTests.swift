@@ -18,6 +18,7 @@ struct SettingsSearchTests {
     #expect(first("agents")?.hasPrefix("agents.") == true)
     #expect(ids("developer").contains("agents.profiles"))
     #expect(ids("terminal").contains("agents.terminal"))
+    #expect(ids("install").contains("agents.cliInstall"))
     #expect(first("solara exec") == "agents.exec")
     #expect(SettingsPane.sidebarOrder.map(\.rawValue).filter { $0 == "agents" }.count == 1)
   }
@@ -112,7 +113,7 @@ struct SettingsSearchTests {
 
   @Test func theAppNameFillsTheWording() {
     #expect(index["general.openAtLogin"].title == "Open Solara at login")
-    #expect(index["advanced.cliControl"].title == "Let the solara command control Solara")
+    #expect(index["advanced.cliControl"].title == "Manage the solara command in Agents → Terminal")
   }
 
   @Test func everyDisplayCaptionFitsUnderItsTitle() {

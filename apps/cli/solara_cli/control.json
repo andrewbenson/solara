@@ -13,7 +13,7 @@
   "errors": {
     "denied": "Control access denied. Check Settings > Agents.",
     "disabled": "Control is disabled in Settings > Agents.",
-    "unauthorized": "Turn on access from Terminal in Settings > Agents.",
+    "unauthorized": "Enable Allow agent access and Allow access from Terminal in Settings > Agents.",
     "unsupported": "Update Solara and the command to matching versions.",
     "invalid_arguments": "Invalid command arguments.",
     "not_found": "The requested item is unavailable.",
@@ -22,7 +22,7 @@
     "too_large": "The control message exceeds its size limit.",
     "timeout": "Control timed out. Check the outcome before retrying.",
     "internal": "Solara could not complete the command.",
-    "unavailable": "Cannot reach Solara. Open it, then turn on agent access and Terminal in Settings > Agents.",
+    "unavailable": "Cannot reach Solara. Open Solara first, then enable Allow agent access and Allow access from Terminal in Settings > Agents.",
     "protocol": "Invalid control response."
   },
   "examples": {

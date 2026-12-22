@@ -616,5 +616,104 @@
     "description": "Authorize owner Python execution.",
     "inputSchema": {"type": "object", "properties": {}, "required": [], "additionalProperties": false},
     "annotations": {"title": "Authorize owner Python execution", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}
+  },
+  {
+    "name": "update_check",
+    "cli": "update --check",
+    "socket": true,
+    "access": "read",
+    "ownerOnly": true,
+    "result": "update",
+    "title": "Check for updates",
+    "description": "Check for updates.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "Check for updates",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "update",
+    "cli": "update",
+    "socket": true,
+    "access": "act",
+    "ownerOnly": true,
+    "result": "update",
+    "title": "Stage an update",
+    "description": "Stage an update.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {"preview": {"type": "boolean"}},
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "Stage an update",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "update_status",
+    "cli": "update status",
+    "socket": true,
+    "access": "read",
+    "ownerOnly": true,
+    "result": "update",
+    "title": "Read update progress",
+    "description": "Read update progress.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {"preview": {"type": "boolean"}},
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "Read update progress",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "update_restart",
+    "cli": "update --restart",
+    "socket": true,
+    "access": "act",
+    "ownerOnly": true,
+    "result": "update",
+    "title": "Restart to install a staged update",
+    "description": "Restart to install a staged update.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "build": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "build"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "Restart to install a staged update",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
   }
 ]

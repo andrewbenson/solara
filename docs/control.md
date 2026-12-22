@@ -1,6 +1,8 @@
 # Local control v1
 
-The Swift listener handles only `current_url` and `current_text`. Existing commands still require their documented legacy services. The Agents master switch and terminal grant are independent of the legacy `cliControl` setting. Both start off. No Settings pane ships in this slice.
+The Swift listener handles the enabled socket rows in commands.json. The Agents master switch and terminal grant start off independently of legacy DevTools access. Install the command in Settings > Agents > Terminal.
+
+Only the owner terminal can use `update_check` and `update_status` (Read), `update` and `update_restart` (Act). These are app-wide operations. Poll status to join work without replaying a mutation. Restart requires the exact staged build, and the app follows its normal quit path. The command waits for Sparkle to install that build before reopening the bundle.
 
 The listener admits eight connections at a time. It reads the focused Chromium HTTP(S) page without waking a sleeping tab. Text is capped at 524288 UTF-8 bytes on a Unicode scalar boundary. The terminal grant uses the reserved client name `terminal`. Credentials last for the listener lifetime and can be rotated individually. The terminal credential is published in `cli.key`. Other credentials are returned to the native caller only.
 

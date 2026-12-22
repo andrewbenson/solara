@@ -153,24 +153,7 @@ struct AdvancedPane: View {
       }
 
       SettingsSection("Command line") {
-        let on = store.bool("cliControl")
-        SettingRow("advanced.cliControl", description: AdvancedPaneModel.serverNote(on: on, server: services.cliServer)) {
-          Toggle("", isOn: store.toggle("cliControl"))
-            .labelsHidden()
-            .toggleStyle(.settingsSwitch)
-        }
-        let install = services.cliInstall
-        SettingsAnchor("advanced.cliInstall") {
-          LabeledContent {
-            Button(install.installing ? "Installing…" : install.installedVersion != nil ? "Reinstall" : "Install") { services.installCli() }
-              .disabled(install.installing)
-          } label: {
-            Text(context?.index.entry("advanced.cliInstall")?.title ?? "")
-            Text(AdvancedPaneModel.describeInstall(install))
-              .foregroundStyle(install.error != nil && !install.installing ? Color.red : Color.secondary)
-              .textSelection(.enabled)
-          }
-        }
+        SettingRow("advanced.cliControl") { EmptyView() }
       }
 
       if let hooks = model.hooks {

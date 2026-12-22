@@ -30,7 +30,7 @@ class Catalog(unittest.TestCase):
     def test_owner_requirements_are_separate_from_levels(self):
         rows = commands.TABLE
         self.assertEqual({name: row["access"] for name, row in rows.items() if row.get("ownerOnly")},
-                         {"config_set": "act", "bug": "read", "exec": "act"})
+                         {"config_set": "act", "bug": "read", "exec": "act", "update_check": "read", "update": "act", "update_restart": "act", "update_status": "read"})
         self.assertEqual({name for name, row in rows.items() if row.get("requiresExec")}, {"exec"})
 
     def test_visibility(self):

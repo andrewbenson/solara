@@ -58,6 +58,9 @@ def build_parser():
     parser.add_argument("--version", action="version", version=f"{identity.COMMAND} {__version__}")
     commands = parser.add_subparsers(dest="command", metavar="<command>")
 
+    from solara_cli import update
+
+    update.register(commands)
     run = commands.add_parser(
         "exec",
         help=f"run Python against the running {identity.PRODUCT}",
@@ -76,7 +79,7 @@ def build_parser():
     tabs = commands.add_parser(
         "tabs",
         help=f"list {identity.PRODUCT} tabs and sidebar IDs",
-        description=f"List {identity.PRODUCT} tabs using sidebar IDs. Use --memory for the DevTools memory inventory. Requires control on and SolaraControl.json.",
+        description=f"List {identity.PRODUCT} tabs using sidebar IDs. Use --memory for the memory inventory. Requires Allow agent access and Allow access from Terminal in Settings > Agents.",
     )
     tabs.add_argument("--data-dir", metavar="DIR", help=f"the {identity.PRODUCT} data dir (default: $SOLARA_DATA_DIR, else the installed app's)")
     tabs.add_argument("--json", action="store_true", help="print the listing as JSON")
@@ -135,6 +138,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "update":
+        from solara_cli import update
+
+        return update.run(args)
     if args.raycast or getattr(args, "control_command", None):
         from solara_cli import adapters
 

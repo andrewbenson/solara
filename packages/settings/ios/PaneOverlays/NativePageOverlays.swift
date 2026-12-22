@@ -40,6 +40,10 @@ final class NativePageOverlays {
   private var sites: [String: NativeSiteMenu] = [:]
   private var facts: [String: PageFacts] = [:]
 
+  var activeCaptureCount: Int {
+    facts.values.filter { $0.camera || $0.microphone }.count
+  }
+
   #if DEBUG && SOLARA_PROBES
   func probeDetails(_ id: String) -> [String: Any] {
     let state = PageIssuer.shared?.runtimeState(tabId: id)

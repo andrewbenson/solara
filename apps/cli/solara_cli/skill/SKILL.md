@@ -134,7 +134,7 @@ In scope:
 
 Exit status: 0 done, 1 your code raised or timed out (`--timeout`, default 300 s), 2 Solara can't be reached or
 stopped the connection.
-On exit 2, tell the user to open Solara and turn on Settings › "Let the solara command control Solara".
+On exit 2, tell the user to open Solara and turn on Settings › Agents › Terminal › "Legacy access for solara exec and scripts" for DevTools commands. For socket commands, enable "Allow agent access" and "Allow access from Terminal".
 
 ## Etiquette
 

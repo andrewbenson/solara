@@ -133,6 +133,21 @@ final class NativeCliControl: AgentSettings {
         guard isCurrent(), let store, WorkspaceWrites.store === store else { return nil }
         return store.state
       }, text: Self.readControlText)
+      agents?.update = { command, build in
+        AppUpdater.shared.terminalUpdate(command, build: build).reduce(into: JSONObject()) { $0[$1.key] = .string($1.value) }
+      }
+      agents?.interruptions = { [weak store] done in
+        guard let store else { return done([:]) }
+        NativeWorkspaceCommands.scanCloseWork(Array(store.state.tabs.keys), store: store) { dirty in
+          let counts = [
+            "downloads": NativeMenuCommands.quitFacts?().downloadsInProgress ?? 0,
+            "calls or camera/microphone use": NativePageOverlays.shared.activeCaptureCount,
+            "private windows": store.state.windows.values.filter(\.incognito).count,
+            "pages with possible unsaved input": dirty.count,
+          ]
+          done(counts.reduce(into: JSONObject()) { $0[$1.key] = .number(Double($1.value)) })
+        }
+      }
       agents?.workspace = { [weak store] in
         guard isCurrent(), let store, WorkspaceWrites.store === store else { return nil }
         return store

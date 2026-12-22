@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+import functools
+import http.server
+import json
+import plistlib
+import subprocess
+import sys
+import uuid
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+repo = Path(__file__).resolve().parents[2]
+source = Path(sys.argv[1]).resolve()
+assert source.is_relative_to(repo / "apps/browser") and source.suffix == ".app"
+scripts = repo / ".claude/skills/release/scripts"
+scratch = tempfile.TemporaryDirectory(prefix="up")
+work = Path(scratch.name)
+data = work / "d"
+data.mkdir()
+(data / ".solara-probe-scratch").touch()
+feed = work / "feed"
+feed.mkdir()
+app = work / source.name
+signer = work / "sign"
+key = work / "key"
+identity = "Workhorse Test Signing"
+keychain = Path.home() / "Library/Keychains/workhorse-test-signing.keychain-db"
+
+
+def run(*args):
+    return subprocess.check_output(args, timeout=390).decode().strip()
+
+
+def wait(predicate, limit=60):
+    end = time.monotonic() + limit
+    while time.monotonic() < end:
+        if predicate():
+            return
+        time.sleep(.25)
+    raise AssertionError("timed out")
+
+
+def update(*args, status=0):
+    p = subprocess.run([sys.executable, "-m", "solara_cli", "update", *args, "--data-dir", data, "--json"],
+                       cwd=repo / "apps/cli", text=True, capture_output=True, timeout=120)
+    assert p.returncode == status, (p.returncode, p.stdout, p.stderr)
+    result = json.loads(p.stdout)
+    print(args, result["status"], flush=True)
+    return result["status"]
+
+
+run("swiftc", "-j", "4", scripts / "ed25519.swift", "-o", signer)
+public = run(signer, "generate", key)
+run("ditto", source, app)
+plist = app / "Contents/Info.plist"
+info = plistlib.loads(plist.read_bytes())
+info.update(CFBundleIdentifier="network.benson.solara.test" + uuid.uuid4().hex, SUPublicEDKey=public,
+            CFBundleVersion="100", CFBundleShortVersionString="1.0", SUEnableAutomaticChecks=False,
+            SUAutomaticallyUpdate=True)
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(http.server.SimpleHTTPRequestHandler, directory=feed))
+base = f"http://127.0.0.1:{server.server_port}"
+info["SUFeedURL"] = base + "/appcast.xml"
+plist.write_bytes(plistlib.dumps(info))
+run("codesign", "--force", "--deep", "--timestamp=none", "--keychain", keychain, "--sign", identity, app)
+new = work / "new" / app.name
+(new / "Contents/MacOS").mkdir(parents=True)
+info.update(CFBundleVersion="101", CFBundleShortVersionString="1.1", LSUIElement=True)
+(new / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
+probe = work / "probe.swift"
+probe.write_text('import Foundation\nFileManager.default.createFile(atPath: "' + str(work / "relaunched") + '", contents: nil)\n')
+run("swiftc", "-j", "4", probe, "-o", new / "Contents/MacOS" / info["CFBundleExecutable"])
+run("codesign", "--force", "--timestamp=none", "--keychain", keychain, "--sign", identity, new)
+archive = feed / "next.zip"
+run("ditto", "-c", "-k", "--keepParent", new, archive)
+signature = run(signer, "sign", archive, key)
+bad = run(signer, "sign", probe, key)
+
+
+def publish(build, sig):
+    (feed / "appcast.xml").write_text(f"""<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><title>Scratch</title><item>
+    <sparkle:version>{build}</sparkle:version><sparkle:shortVersionString>1.1</sparkle:shortVersionString>
+    <enclosure url="{base}/next.zip" length="{archive.stat().st_size}" type="application/octet-stream" sparkle:edSignature="{sig}"/>
+    </item></channel></rss>""")
+
+
+server.server_close()
+online = False
+ac = repo / "scripts/agent/ac"
+try:
+    run(ac, "launch", app, "--data", data, "--onboarded", "--env", "SOLARA_TEST_AGENTS=1", "--env",
+        "SOLARA_UPDATE_FEED_URL=" + info["SUFeedURL"], "--env", "SOLARA_LIVE_MOCK=http://127.0.0.1:1")
+    wait((data / "Control/cli.key").exists)
+    policy = data / "AgentGrants.json"
+    state = json.loads(policy.read_text())
+    state["clients"]["terminal"]["cap"] = "act"
+    temp = data / "next"
+    temp.touch(mode=0o600)
+    temp.write_text(json.dumps(state))
+    temp.replace(policy)
+    assert update("--check", status=2) == "failed"
+    server = http.server.ThreadingHTTPServer(server.server_address, functools.partial(http.server.SimpleHTTPRequestHandler, directory=feed))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    online = True
+    publish(100, signature)
+    assert update("--check") == "current"
+    publish(101, bad)
+    assert update(status=2) == "failed"
+    assert plistlib.loads(plist.read_bytes())["CFBundleVersion"] == "100"
+    publish(101, signature)
+    assert update("--check") == "available"
+    assert update() == "staged"
+    assert plistlib.loads(plist.read_bytes())["CFBundleVersion"] == "100"
+    assert update("--restart", "--yes") == "restarting"
+    wait((work / "relaunched").exists)
+    assert plistlib.loads(plist.read_bytes())["CFBundleVersion"] == "101"
+    print("PASS local Sparkle feed")
+finally:
+    log = data / "app.out.log"
+    if log.exists():
+        for line in log.read_text(errors="replace").splitlines():
+            if any(text in line for text in ["update found:", "no update on", "couldn't start the updater"]):
+                print(line)
+    if (data / "Control/v1.sock").exists():
+        subprocess.run([ac, "quit", data], timeout=30)
+    if online:
+        server.shutdown()
+        server.server_close()

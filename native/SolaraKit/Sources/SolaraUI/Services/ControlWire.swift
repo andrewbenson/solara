@@ -45,6 +45,13 @@ struct ControlWire {
     let refusal: ControlRefusal?
   }
 
+  static let updates: [String: AgentAccess] = ["update_check": .read, "update_status": .read, "update": .act, "update_restart": .act]
+
+  static func allowsUpdate(_ name: String, client: String, cap: AgentAccess) -> Bool {
+    guard let minimum = updates[name] else { return false }
+    return client == "terminal" && cap >= minimum
+  }
+
   let requestLimit: Int
   let responseLimit: Int
   let timeout: Int
@@ -77,7 +84,11 @@ struct ControlWire {
       else { throw ControlRefusal.unsupported }
       catalog[name] = row
     }
-    handlers = catalog.filter { ControlHandler(rawValue: $0.key) != nil }
+    for (name, access) in Self.updates {
+      guard let row = catalog[name], row["ownerOnly"] == true, row["access"]?.string == access.rawValue,
+        row["result"] == "update", row["requiresExec"] == nil else { throw ControlRefusal.unsupported }
+    }
+    handlers = catalog.filter { ControlHandler(rawValue: $0.key) != nil || Self.updates[$0.key] != nil }
     for handler in ControlHandler.allCases {
       guard let row = handlers[handler.rawValue], row["ownerOnly"] == nil, row["requiresExec"] == nil,
         row["access"]?.string == handler.minimum.rawValue else { throw ControlRefusal.unsupported }

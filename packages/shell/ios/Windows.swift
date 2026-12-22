@@ -1141,6 +1141,10 @@ final class WindowManager: NSObject, NSWindowDelegate {
       if alert.suppressionButton?.state == .on { NativeMenuCommands.suppressQuitWarning?() }
       guard response == .alertFirstButtonReturn else { return }
     }
+    quitAfterConfirmation()
+  }
+
+  func quitAfterConfirmation() {
     userRequestedQuit = true
     defer { userRequestedQuit = false }
     NSApp.terminate(nil)

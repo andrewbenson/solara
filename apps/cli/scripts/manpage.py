@@ -1,0 +1,148 @@
+import argparse
+import sys
+from datetime import date
+
+from solara_cli import __version__, cli, commands, identity
+
+
+LEGACY = ("exec", "mcp", "scripts test", "scripts install", "scripts uninstall")
+OPEN = (
+    "", "bug", "mcp install", "scripts new", "scripts list", "skills install",
+)
+
+
+def escape(text):
+    text = " ".join(text.split())
+    prefix = r"\&" if text.startswith((".", "'")) else ""
+    return prefix + text.translate(str.maketrans({"\\": r"\e", '"': r"\(dq", "'": r"\(aq", "-": r"\-"}))
+
+
+def value(action):
+    name = action.metavar or ("{" + ",".join(map(str, action.choices)) + "}" if action.choices else None)
+    name = name or (action.dest.upper() if action.option_strings else action.dest)
+    return {0: "", "?": f"[{name}]", "*": f"[{name} ...]", "+": f"{name} [{name} ...]"}.get(action.nargs, name)
+
+
+def usage(parser, actions):
+    def spell(action):
+        return " ".join(filter(None, (" | ".join(action.option_strings), value(action))))
+
+    words = [value(action) for action in actions if not action.option_strings]
+    grouped = set()
+    for group in parser._mutually_exclusive_groups:
+        members = [action for action in group._group_actions if action in actions and action.option_strings]
+        if len(members) > 1:
+            grouped.update(members)
+            words.append(("({})" if group.required else "[{}]").format(" | ".join(map(spell, members))))
+    for action in actions:
+        if action.option_strings and action not in grouped:
+            words.append(spell(action) if action.required else f"[{spell(action)}]")
+    return " ".join(words)
+
+
+def access(parser, path):
+    name = parser.get_default("control_command")
+    if name:
+        return commands.TABLE[name]["access"].title()
+    if path == "update":
+        check = commands.TABLE["update_check"]["access"].title()
+        return f'{commands.TABLE["update"]["access"].title()} (--check requires {check})'
+    if path in LEGACY:
+        return "none (legacy access)"
+    return "none"
+
+
+def entries(parser, path="", summary="Show help or print the version"):
+    actions = []
+    children = []
+    for action in parser._actions:
+        if action.help == argparse.SUPPRESS:
+            continue
+        if isinstance(action, argparse._SubParsersAction):
+            titles = {item.dest: item.help for item in action._choices_actions}
+            for word, child in action.choices.items():
+                title = titles.get(word, child.description or word)
+                if title != argparse.SUPPRESS:
+                    children.append((child, f"{path} {word}".strip(), title))
+        else:
+            actions.append(action)
+    command = f"{identity.COMMAND} {path}".strip()
+    if children and len(actions) == 1 and isinstance(actions[0], argparse._HelpAction):
+        summary = "Use help to list subcommands"
+    yield ".TP 4"
+    yield ".B " + escape(command)
+    yield escape(access(parser, path) + ".")
+    yield escape((summary[:1].upper() + summary[1:]).rstrip(".") + ".")
+    if path == "update":
+        yield escape("Use --yes only with --restart to skip confirmation.")
+    yield ".br"
+    yield escape(usage(parser, actions))
+    for child in children:
+        yield from entries(*child)
+
+
+def render(release_date):
+    parser = cli.build_parser()
+    command = escape(identity.COMMAND)
+    product = escape(identity.PRODUCT)
+    body = "\n".join(entries(parser))
+    return rf""".TH {command.upper()} 1 "{date.fromisoformat(release_date).isoformat()}" "{product} {escape(__version__)}"
+.SH NAME
+{command} \- control a running {product} from the terminal
+.SH SYNOPSIS
+.B {command}
+.RI [ command " [" options "]]"
+.SH DESCRIPTION
+{escape(parser.description)}
+Use \-\-json where listed for JSON output.
+Use \-h or \-\-help at any level for help without access.
+.SH COMMANDS
+.na
+.nh
+Each entry gives the minimum agent access and the arguments after the command.
+Read and Act commands reject \-\-port and \-\-ws even if listed.
+The tab pin and tab unpin commands reject \-\-dry\-run.
+.PP
+Use \-\-apply to commit close\-duplicates or sleep\-idle.
+Moves and sidebar edits apply by default for the owner terminal.
+Use \-\-dry\-run to preview where supported.
+{body}
+.SH ACCESS
+In Settings > Agents, enable Allow agent access and Allow access from Terminal.
+The lower of the Terminal and profile levels decides access to each profile.
+Read permits queries. Act adds changes. Installation grants no access.
+.PP
+Legacy access for {command} exec and scripts uses DevTools independently of these
+levels and cannot be limited by profile. MCP browser tools also use legacy access.
+.SH EXIT STATUS
+0 on success, 1 for local errors or failed code, 2 for usage, control or
+connection errors, and 3 for an unconfirmed userscript change.
+An interrupted command returns 130, and a cancelled one 143.
+.SH FILES
+.TP
+.B ~/Library/Application Support/{escape(identity.BUNDLE_ID)}
+Default data directory. Control/v1.sock and Control/cli.key provide Terminal
+access. Chromium/SolaraControl.json locates the legacy endpoint.
+.TP
+.B ~/Library/Application Support/{product}/CLI/current
+Active CLI installation.
+.SH ENVIRONMENT
+.TP
+.B SOLARA_DATA_DIR
+Override the default data directory. An explicit \-\-data\-dir takes precedence.
+.TP
+.B SOLARA_CDP_URL
+WebSocket endpoint for exec and scripts test unless \-\-ws or \-\-port is given.
+.SH EXAMPLES
+.nf
+{command} current url
+{command} tabs \-\-json
+{command} update \-\-check
+.fi
+.SH SEE ALSO
+.BR man (1)
+"""
+
+
+if __name__ == "__main__":
+    sys.stdout.buffer.write(render(sys.argv[1]).encode("utf-8"))

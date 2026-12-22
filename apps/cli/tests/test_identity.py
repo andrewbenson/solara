@@ -58,20 +58,23 @@ class Product(unittest.TestCase):
             self.assertEqual(installed.read_bytes(), source.read_bytes())
 
 
-@unittest.skipUnless(sys.platform == "darwin" and os.uname().machine == "arm64", "install.sh runs on Apple silicon only")
-class Installer(unittest.TestCase):
+class InstallFixture:
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="solara-install-")).resolve()
         self.addCleanup(shutil.rmtree, self.root, True)
         self.home = self.root / "home"
         self.home.mkdir()
 
-    def tarball(self, says: str, version: str = "1.2.3") -> str:
+    def tarball(self, says: str, version: str = "1.2.3", page=False) -> str:
         top = self.root / "src" / f"solara-cli-{version}"
         (top / "bin").mkdir(parents=True, exist_ok=True)
         launcher = top / "bin" / "solara"
         launcher.write_text(f"#!/bin/sh\necho '{says} {version}'\n")
         launcher.chmod(0o755)
+        if page:
+            manual = top / "share/man/man1/solara.1"
+            manual.parent.mkdir(parents=True, exist_ok=True)
+            manual.write_text(version)
         path = self.root / f"solara-cli-{version}-macos-arm64.tar.gz"
         with tarfile.open(path, "w:gz") as archive:
             archive.add(top, arcname=top.name)
@@ -84,6 +87,9 @@ class Installer(unittest.TestCase):
         env.update(HOME=str(self.home), SOLARA_CLI_URL=url, SHELL="/bin/zsh")
         return subprocess.run(["/bin/sh", str(INSTALL_SCRIPT), *flags], env=env, capture_output=True, text=True, timeout=120)
 
+
+@unittest.skipUnless(sys.platform == "darwin" and os.uname().machine == "arm64", "install.sh runs on Apple silicon only")
+class Installer(InstallFixture, unittest.TestCase):
     def test_solara_installs_its_command_and_home(self):
         result = self.install(self.tarball("solara"), "--product", "Solara", "--repo", "andrewbenson/solara")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -126,6 +132,77 @@ class Installer(unittest.TestCase):
             result = self.install(self.tarball("solara"), *flags)
             self.assertEqual(result.returncode, 1, flags)
             self.assertTrue(result.stdout.startswith("error bad --"), result.stdout)
+
+
+class ManualInstaller(InstallFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.page = self.home / ".local/share/man/man1/solara.1"
+        self.link = self.home / ".local/bin/solara"
+        if sys.platform == "linux":
+            script = self.root / "install.sh"
+            source = INSTALL_SCRIPT.read_text().replace("/usr/bin/lockf -s -t 120 9", "flock -w 120 9")
+            script.write_text("""
+uname() { if [ "$1" = -s ]; then echo Darwin; else echo arm64; fi; }
+ln() { if [ "$1" = -sfh ]; then shift; command ln -sfn "$@"; else command ln "$@"; fi; }
+mv() { if [ "$1" = -fh ]; then shift; command mv -fT "$@"; else command mv "$@"; fi; }
+""" + source)
+            override = mock.patch(__name__ + ".INSTALL_SCRIPT", script)
+            override.start()
+            self.addCleanup(override.stop)
+
+    def run_install(self, version="1.2.3", *flags):
+        result = self.install(self.tarball("solara", version, page=True), *flags)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        if "--uninstall" not in flags:
+            self.assertTrue(self.link.is_file())
+
+    def test_page_follows_current_and_reinstall_repairs_link(self):
+        self.run_install()
+        self.assertEqual(self.page.read_text(), "1.2.3")
+        self.page.unlink()
+        self.run_install()
+        self.assertEqual(self.page.read_text(), "1.2.3")
+        self.run_install("1.2.4")
+        self.assertEqual(self.page.read_text(), "1.2.4")
+        self.run_install("1.2.4", "--uninstall")
+        self.assertFalse(os.path.lexists(self.page))
+
+    def test_foreign_file_and_symlink_survive(self):
+        self.page.parent.mkdir(parents=True)
+        self.page.write_text("mine")
+        self.run_install()
+        self.run_install("1.2.3", "--uninstall")
+        self.assertEqual(self.page.read_text(), "mine")
+        self.page.unlink()
+        self.page.symlink_to("missing")
+        self.run_install()
+        self.run_install("1.2.3", "--uninstall")
+        self.assertEqual(os.readlink(self.page), "missing")
+
+    def test_older_release_removes_only_the_owned_link(self):
+        self.run_install()
+        result = self.install(self.tarball("solara", "1.2.2"))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(self.link.is_file())
+        self.assertFalse(os.path.lexists(self.page))
+
+    def test_blocked_man_path(self):
+        share = self.home / ".local/share"
+        share.parent.mkdir()
+        share.write_text("mine")
+        self.run_install()
+        self.assertEqual(share.read_text(), "mine")
+
+    def test_unwritable_directory(self):
+        self.page.parent.mkdir(parents=True)
+        self.page.parent.chmod(0o555)
+        try:
+            self.run_install()
+            if not os.access(self.page.parent, os.W_OK):
+                self.assertFalse(os.path.lexists(self.page))
+        finally:
+            self.page.parent.chmod(0o755)
 
 
 if __name__ == "__main__":

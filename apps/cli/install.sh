@@ -88,6 +88,9 @@ printf '%s\n' "$repo" | grep -Eq '^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$'
 command=$(printf '%s' "$product" | tr '[:upper:]' '[:lower:]')
 cli_home=${SOLARA_CLI_HOME:-$HOME/Library/Application Support/$product/CLI}
 link=$bin_dir/$command
+man_dir=$HOME/.local/share/man/man1
+man_link=$man_dir/$command.1
+man_target=$cli_home/current/share/man/man1/solara.1
 
 if [ -n "$version" ] && ! is_version "$version"; then
   fail "bad version: $version"
@@ -136,6 +139,17 @@ link_bin() {
   check_bin_free
   ln -sfh "$target" "$bin_dir/.$command.$$" || fail "couldn't create the $command link"
   mv -fh "$bin_dir/.$command.$$" "$link" || { rm -f "$bin_dir/.$command.$$"; fail "couldn't link $link"; }
+}
+
+sync_manpage() {
+  [ "$bin_dir" = "$default_bin_dir" ] || return 0
+  if [ "$uninstall" -eq 1 ] || [ ! -f "$man_target" ]; then
+    if [ -L "$man_link" ] && [ "$(readlink "$man_link")" = "$man_target" ]; then
+      rm -f "$man_link"
+    fi
+  elif [ ! -e "$man_link" ] && [ ! -L "$man_link" ]; then
+    mkdir -p "$man_dir" && ln -s "$man_target" "$man_link"
+  fi
 }
 
 lease_live() {
@@ -206,6 +220,7 @@ check_tree() {
 
 if [ "$uninstall" -eq 1 ]; then
   printf 'step uninstall\n'
+  sync_manpage 2>/dev/null || true
   if points_into_cli_home "$link"; then
     rm -f "$link" || fail "couldn't remove $link"
   fi
@@ -266,6 +281,7 @@ chmod 700 "$work"
 previous=$(readlink "$cli_home/current" 2>/dev/null || true)
 if [ "$previous" = "$version" ] && [ -x "$cli_home/$version/bin/solara" ]; then
   link_bin
+  sync_manpage 2>/dev/null || true
   reported=1
   printf 'installed %s\n' "$link"
   exit 0
@@ -320,6 +336,7 @@ for entry in "$cli_home"/*; do
 done
 
 link_bin
+sync_manpage 2>/dev/null || true
 
 if [ "$bin_dir" = "$default_bin_dir" ]; then
   login_shell=$(dscl . -read "/Users/$(id -un)" UserShell 2>/dev/null | awk '{ print $2 }')

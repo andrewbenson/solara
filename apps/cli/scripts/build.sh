@@ -132,6 +132,16 @@ EOF
 chmod 755 "$root/bin/solara"
 mkdir "$root/.leases"
 "$root/bin/solara" --version >/dev/null
+notes=$cli_dir/../../docs/release-notes/$version.md
+if [ -f "$notes" ]; then
+  release_date=$(awk 'NR > 1 && /^---$/ { exit } /^date:/ { print $2; exit }' "$notes")
+else
+  release_date=$(git -C "$cli_dir" log -1 --format=%cs HEAD)
+fi
+mkdir -p "$root/share/man/man1"
+"$python" -I "$cli_dir/scripts/manpage.py" "$release_date" >"$root/share/man/man1/solara.1"
+grep -Fq "$(printf '%s' "$version" | sed 's/-/\\-/g')\"" "$root/share/man/man1/solara.1" \
+  || { echo "build.sh: solara.1 isn't for $version" >&2; exit 1; }
 find "$root" -name __pycache__ -type d -prune -exec rm -rf {} +
 
 tarball=solara-cli-$version-macos-arm64.tar.gz

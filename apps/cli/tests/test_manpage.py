@@ -1,0 +1,116 @@
+import argparse
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from solara_cli import cli, commands
+from scripts import manpage
+
+
+class Manual(unittest.TestCase):
+    def setUp(self):
+        self.page = manpage.render("2026-12-21")
+        self.entries = {}
+        for entry in self.page.replace(r"\-", "-").split(".TP 4\n")[1:]:
+            title, body = entry.split("\n", 1)
+            self.entries[title.removeprefix(".B ")] = body.split(".SH ")[0]
+
+    def test_every_public_command_and_option(self):
+        def check(parser, name):
+            entry = self.entries[name]
+            row = commands.TABLE.get(parser.get_default("control_command"))
+            if row:
+                self.assertIn(row["access"].title(), entry)
+            for action in parser._actions:
+                if isinstance(action, argparse._SubParsersAction):
+                    for word, child in action.choices.items():
+                        check(child, name + " " + word)
+                elif action.help != argparse.SUPPRESS:
+                    for flag in action.option_strings:
+                        self.assertRegex(entry, rf"(?<![\w-]){re.escape(flag)}(?![\w-])", name)
+
+        check(cli.build_parser(), "solara")
+        self.assertNotIn("raycast", self.page)
+        self.assertNotIn("update status", self.page)
+        self.assertIn("legacy access", self.entries["solara exec"])
+        self.assertIn("--check requires Read", self.entries["solara update"])
+        self.assertIn("Act", self.entries["solara update"])
+        self.assertIn("none", self.entries["solara skills install"])
+
+    def test_nothing_the_command_lacks(self):
+        parsers = {}
+
+        def walk(parser, name):
+            parsers[name] = parser
+            for action in parser._actions:
+                if isinstance(action, argparse._SubParsersAction):
+                    for word, child in action.choices.items():
+                        walk(child, name + " " + word)
+
+        walk(cli.build_parser(), "solara")
+        self.assertLessEqual(self.entries.keys(), parsers.keys())
+        for name, entry in self.entries.items():
+            known = {flag for action in parsers[name]._actions for flag in action.option_strings}
+            shown = entry.split(".br\n")[1]
+            self.assertLessEqual(set(re.findall(r"(?<![\w-])--?[a-z][\w-]*", shown)), known, name)
+
+    def test_new_commands_must_state_their_access(self):
+        def walk(parser, path=""):
+            children = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+            if not children or path in manpage.LEGACY:
+                if not parser.get_default("control_command") and path != "update":
+                    self.assertIn(path, manpage.LEGACY + manpage.OPEN)
+            for action in children:
+                for word, child in action.choices.items():
+                    if "raycast" not in word:
+                        walk(child, f"{path} {word}".strip())
+
+        walk(cli.build_parser())
+
+    def test_examples_parse(self):
+        examples = self.page.replace(r"\-", "-").split(".SH EXAMPLES\n.nf\n")[1].split("\n.fi")[0].splitlines()
+        self.assertGreater(len(examples), 2)
+        for line in examples:
+            command, *words = shlex.split(line)
+            self.assertEqual(command, "solara")
+            cli.build_parser().parse_args(words)
+
+    def test_environment_and_exit_codes_match_the_code(self):
+        source = "\n".join(path.read_text() for path in Path(cli.__file__).parent.glob("*.py"))
+        documented = set(re.findall(r"^\.B (SOLARA_\w+)$", self.page, re.M))
+        self.assertEqual(documented, set(re.findall(r"environ(?:\.get\(|\[)\"(SOLARA_\w+)\"", source)))
+        status = self.page.split(".SH EXIT STATUS")[1].split(".SH ")[0]
+        self.assertLessEqual({"130", "143"} & set(re.findall(r"return (\d{3})\b", source)), set(re.findall(r"\d+", status)))
+
+    def test_catalog_extension(self):
+        row = dict(commands.TABLE["current_url"], name="sample", cli="sample show", access="act",
+                   title='.sample "title" \\path')
+        with patch.dict(commands.TABLE, sample=row):
+            page = manpage.render("2026-12-21")
+        self.assertIn(".B solara sample show\nAct", page)
+        self.assertIn(r'\&.sample \(dqtitle\(dq \epath', page)
+        self.assertEqual(manpage.escape("'test\n.SH"), r"\&\(aqtest .SH")
+        self.assertIn(r"\-\-data\-dir", page)
+
+    def test_reproducible_release(self):
+        for width in ("40", "160"):
+            result = subprocess.check_output([sys.executable, "-m", "scripts.manpage", "2026-12-21"],
+                                             cwd=Path(manpage.__file__).parents[1], env=dict(os.environ, COLUMNS=width))
+            self.assertEqual(result, self.page.encode())
+        self.assertIn("2026-12-21", self.page)
+        self.assertNotEqual(self.page, manpage.render("2026-12-22"))
+
+    def test_render(self):
+        for command in (["mandoc", "-Tlint", "-Wwarning"], ["groff", "-man", "-Tutf8", "-ww"]):
+            if shutil.which(command[0]):
+                result = subprocess.run(command, input=self.page, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(result.stderr, "")
+                if command[0] == "groff":
+                    self.assertIn("solara", result.stdout)

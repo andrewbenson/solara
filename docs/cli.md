@@ -45,9 +45,9 @@ MCP in the long term. Both talk to the app through a local control socket built 
 
 ### Socket commands and rollout
 
-Only `solara current url` and `solara current text` use the [local control service](control.md) today.
+Tab, window, profile, sidebar and history commands use the [local control service](control.md).
 They need agent access on and a grant for the terminal.
-They print the current URL or untrusted page text for piping. Truncated text warns on stderr.
+Use `solara current url` or `solara current text` for piping. Truncated text warns on stderr.
 Each [catalog row](../apps/cli/solara_cli/commands.json) has a `socket` flag. Enable it when the app
 handler is ready. Until then existing commands keep the routes described below, and new commands stay
 out of help. The owner-only `exec` session stays local pending separate authorization work. Its grant
@@ -64,7 +64,7 @@ your installed version supports.
 | Area | Socket spellings after cutover |
 |---|---|
 | Inventory | `tabs`, `profiles`, `windows`, `sidebar`, `history [QUERY]`, `find QUERY` retain the filters below. `pins`, `bookmarks` and `downloads` accept `--profile ID_OR_NAME`. |
-| Page | `tab read TARGET_ID` prints page text. `tab screenshot TARGET_ID` prints base64 PNG data. `tab navigate TARGET_ID URL` and `tab close TARGET_ID` need a live target ID from the listing. |
+| Page | `tab read ID` prints page text. `tab screenshot ID` prints base64 PNG data. `tab navigate ID URL` and `tab close ID` use the same Solara ID as every other tab command. Reading a sleeping tab reports that it is asleep. |
 | Tabs | `open URL [--window ID] [--profile ID_OR_NAME] [--background]`, `tab activate ID`, `tab reload ID [--bypass-cache]`, `tab duplicate ID`, `tab mute ID [--unmute]`, `tab sleep ID`, `tab pin ID`, `tab unpin ID`. These ID operands use sidebar IDs. |
 | Bulk | `tab close-duplicates` and `tab sleep-idle [--minutes N]` accept `--window ID` and `--profile ID_OR_NAME`. The idle threshold defaults to 30 minutes. |
 | Sidebar | `sidebar edit OPERATION` accepts named fields, for example `sidebar edit tab.move --id A --to-window W`. The friendly group, folder and tab edits below remain available. Destructive `group delete ID [--window ID]` has its own handler. |
@@ -73,7 +73,7 @@ your installed version supports.
 | Settings | `config list`, `config get KEY`, owner-only `config set KEY JSON_VALUE`. Quote strings as JSON, for example `solara config set theme '"dark"'`. The app validates settings and file overrides still win. |
 | Reports | Owner-only `bug` prints the app-built link without opening it. `--no-open` remains accepted. |
 
-Socket bulk actions, sidebar edits and group deletion **preview by default**. Use `--apply` to commit
+Bulk actions preview for everyone. Moves, sidebar edits and group deletion apply immediately for the owner terminal and preview for other clients. Use `--apply` to commit
 or `--dry-run` to request a preview explicitly. Only `open`, `tab activate`, `window new` and
 `profile switch` accept `--focus` (alias `--activate`). Open defaults to the background.
 Web URLs must use HTTP or HTTPS without credentials.
@@ -101,38 +101,25 @@ the exact text.
 - `solara profiles [--json]` lists normal profile IDs and names; `solara windows [--profile ID|NAME] [--json]`
   lists their windows. Both accept `--data-dir DIR` and exclude private profiles and windows.
 - `solara tabs [--profile ID|NAME] [--window ID] [--group ID] [--asleep|--awake] [--full] [--json]`
-  lists canonical sidebar tab IDs, including sleeping tabs, without waking them. Filters combine. Memory and
-  DevTools targets are included only when the app supplies a reliable join to that exact sidebar ID; matching a
-  URL or title is insufficient because several tabs may share both. Missing attribution stays unknown;
-  `--asleep` and `--awake` refuse when the app cannot supply verified sleep state for the selected tabs.
-- `solara tabs --memory [--full] [--json]` preserves the original engine memory inventory and its DevTools
-  `targetId` values. It does not accept sidebar filters. The text table sorts measured memory largest first,
-  uses decimal MB/GB, shows sleeping tabs as `—` and unknown awake readings as `?`, and labels its sum
-  “Known total” when an awake reading is unavailable. `--full` preserves complete URLs in the table;
-  JSON preserves exact bytes in endpoint order. The sum is tab attribution, not total browser memory.
+  lists Solara tab IDs, including sleeping tabs, without waking them. Filters combine. With agent access
+  or CLI control enabled, use Copy Tab ID in the tab menu or command bar. The shortcut starts unassigned.
+  Private tabs have no copy action. A selection copies one ID per line.
+- `solara tabs --memory [--full] [--json]` adds available memory readings. The table shows sleeping tabs as
+  `—` and unavailable readings as `?`. JSON keeps the Solara ID and exact byte counts.
 - `solara find QUERY [--tabs] [--pins] [--history] [--profile ID|NAME] [--days N] [--limit N] [--json]`
   searches tab titles/URLs, pinned tabs and browsing history. No source flags selects all three; explicit flags
   select their union. Matching is literal and case-insensitive. JSON rows carry `source` (`tab`, `pin` or
   `history`). History defaults to seven days in `find` and one day in `history`; both default to 200 rows.
   `--days` must be finite, greater than zero and at most 365; `--limit` accepts integers from 1 through 500.
 - `solara history [QUERY] [--days N] [--limit N] [--profile ID|NAME] [--domains] [--json]`
-  reads recent history through the existing control-gated history helper. `--domains` rolls it up by domain.
-  All convenience reads require the token control path and accept `--data-dir DIR`.
+  reads recent history from permitted profiles. Use `--domains` to group by domain.
 - `solara open URL [--background | --focus | --activate] [--profile ID|NAME] [--window ID] [--json]`
-  opens a background tab by default; `--focus` (alias `--activate`) explicitly permits bringing Solara forward. The current app endpoint
-  cannot select its destination atomically, so explicit destinations fail clearly. The result reports its DevTools
-  `targetId`; its canonical `id` stays null when the app cannot supply a reliable join.
-- `solara tab activate|close|reload|duplicate|mute|sleep ID` takes a canonical sidebar ID. The current app does
-  not expose a reliable sidebar-to-DevTools target join, so target-based actions refuse before changing anything.
-  Activation also requires `--focus` (or `--activate`) as explicit permission to bring Solara forward.
-  Mute and sleep additionally need app operations that are not currently exposed. These commands do not guess
-  from a URL, title, tab order or the active page.
-- `solara tab close-duplicates [--dry-run]` validates duplicate candidates without mutation. Preview and
-  apply both require the same reliable target join whenever a duplicate exists. It compares exact URLs
-  within each window and profile and preserves pinned tabs.
-  `solara tab sleep-idle --minutes N` needs authoritative idle timestamps and a
-  supported sleep operation; the current app refuses it. Unsupported commands report their missing capability
-  instead of simulating success. Action commands accept `--data-dir DIR` and `--json`.
+  opens a background tab by default and returns its Solara ID. A window and profile supplied together must match.
+- `solara tab activate|close|reload|duplicate|mute|sleep ID` takes the ID from `solara tabs`.
+  Activation selects the tab in its window. Add `--focus` to bring Solara forward.
+- `solara tab close-duplicates` compares URLs within each window and profile and preserves pinned and active tabs.
+  `solara tab sleep-idle --minutes N` uses the last activation time and checks sleep eligibility before discard.
+  Both preview by default. Pass `--apply` to change the tabs.
 - `solara sidebar`, `solara group create|rename|delete`, `solara folder create|rename|delete`, and
   `solara tab move|pin|unpin|rename|reorder` arrange the sidebar (see below).
 - `solara skills install --target general|codex|claude-code|cursor|opencode [--target …] [--project]` installs the

@@ -227,7 +227,7 @@ extension Session {
         notePrimaryTitle(id, url: url, title: title)
       }
     case "faviconChanged": updateTab(try a.requireString(0), TabUpdate(set: ["favicon": a.raw(1) ?? .null]))
-    case "duplicateTab": result = JSONValue(duplicateTab(try a.requireString(0)))
+    case "duplicateTab": result = JSONValue(duplicateTab(try a.requireString(0), background: a[1]?["background"]?.bool == true))
     case "togglePin": togglePin(try a.requireString(0))
     case "moveTab": moveTab(try a.requireString(0), a.int(1))
     case "moveTabBy": moveTabBy(try a.requireString(0), a.int(1))

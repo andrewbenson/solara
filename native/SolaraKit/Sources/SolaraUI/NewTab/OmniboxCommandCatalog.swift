@@ -28,6 +28,7 @@ enum OmniboxCommandCatalog {
     OmniboxCommandDefinition(id: "forceReload", title: "Force Reload Page", icon: "arrow.clockwise", keywords: ["hard reload", "hard refresh"], needs: "page"),
     OmniboxCommandDefinition(id: "toggleMute", title: "Mute Site", icon: "speaker.slash", keywords: ["mute", "unmute", "silence"], needs: "page"),
     OmniboxCommandDefinition(id: "copyUrl", title: "Copy URL", icon: "link", keywords: ["copy link"], needs: "page"),
+    OmniboxCommandDefinition(id: "copyTabId", title: "Copy Tab ID", icon: "number", keywords: ["identifier"], needs: "tabID"),
     OmniboxCommandDefinition(id: "copyUrlAsMarkdown", title: "Copy URL as Markdown", icon: "link", keywords: ["markdown link"], needs: "page"),
     OmniboxCommandDefinition(id: "findInPage", title: "Find in Page", icon: "text.magnifyingglass", keywords: nil, needs: "page"),
     OmniboxCommandDefinition(id: "bookmarkPage", title: "Bookmark This Page", icon: "bookmark", keywords: ["add bookmark", "bookmark"], needs: "page"),

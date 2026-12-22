@@ -46,7 +46,7 @@ import Testing
       let s = try state(c["input"]!)
       let windowId = c["windowId"]!.string!
       let shortcuts = capturedCommandShortcuts(c)
-      let actions = OmniboxCommandSources.actions(state: s, windowId: windowId, bookmarked: c["bookmarked"]!.bool!, shortcuts: shortcuts)
+      let actions = OmniboxCommandSources.actions(state: s, windowId: windowId, bookmarked: c["bookmarked"]!.bool!, shortcuts: shortcuts, agents: false)
       let actionsMatch = json(actions) == c["output"]!["actions"]!
       #expect(actionsMatch, "actions: \(c["name"]!)")
       let profile = OmniboxCommandSources.extensionProfile(state: s, windowId: windowId)

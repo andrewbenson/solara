@@ -409,7 +409,7 @@
     "engine/chromium/src/chrome/browser/solara/public/ac_engine.h": "8b38c8f516723b08bcb98cb98c4725c8e109373e3524d0158fe2ba0adcbfab50",
     "engine/solaracore/src/solara/core/public/SolaraCore.h": "7e1bb2182a6144f18c1e5352e1831305fc032da3f84ca03134d51b549b3edda1",
     "native/SolaraKit/Package.swift": "57787e548a585cbca42eb0120678ce45819a1617f953c875ea75ddd8dc5423ba",
-    "native/SolaraKit/Sources/": "783a86852ae95d6fb8e2905c40ffec9b1dfad6ab45fa8549c7975a66f07500ff",
+    "native/SolaraKit/Sources/": "f28d2ee7aa6a34cdc39487634acaebd635ed9268c7b9cdb4b38fca7b4d5cb748",
     "native/SolaraKit/Sources/SolaraDurability/include/SolaraDurability.h": "ea0035d76c55857b501a7171e45f72fed3722d702189c35a6e256cb1f51a9c69",
     "native/SolaraKit/Sources/SolaraDurability/include/module.modulemap": "a337df04b92f71c2977f5b15502b1d69ba78c715b4867f2eb34c39f880f5a9b9",
     "packages/shell/docktile/": "3c662a494bdb10b69d16b141bcb420e568b8fd0a6bbfc4854a507e86c436d44f",

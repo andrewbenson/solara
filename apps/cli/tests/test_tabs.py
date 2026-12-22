@@ -1,3 +1,4 @@
+from legacy_routes import legacy_routes
 import asyncio
 import contextlib
 import copy
@@ -32,6 +33,7 @@ TOKEN = "solara-tabs-test-token"
 
 class Tabs(unittest.TestCase):
     def setUp(self):
+        legacy_routes(self, "list_tabs")
         self.root = Path(tempfile.mkdtemp(prefix="solara-tabs-")).resolve()
         self.addCleanup(shutil.rmtree, self.root, True)
         self.rows = copy.deepcopy(ROWS)

@@ -3,7 +3,7 @@ import SolaraModel
 import SolaraStore
 
 enum ControlRefusal: String, Error, CaseIterable {
-  case denied, unauthorized, unsupported, invalid_arguments, no_page, too_large
+  case denied, unauthorized, unsupported, invalid_arguments, no_page, too_large, not_found, asleep
 }
 
 struct ControlPage {
@@ -13,12 +13,13 @@ struct ControlPage {
   let window: String
   let navigation: Navigation?
 
-  init(_ state: BrowserState) throws {
-    guard let window = state.ui.focusedWindowId, let current = state.windows[window] else { throw ControlRefusal.no_page }
+  init(_ state: BrowserState, tabID: String? = nil) throws {
+    guard let window = tabID.flatMap({ state.tabs[$0]?.windowId }) ?? state.ui.focusedWindowId, let current = state.windows[window] else { throw ControlRefusal.no_page }
     guard !current.incognito, !Ids.isIncognitoProfile(current.profileId) else { throw ControlRefusal.denied }
-    guard let id = state.peeks[window]?.tabId ?? state.activeTabId(window), let tab = state.tabs[id] else { throw ControlRefusal.no_page }
-    guard tab.windowId == window, tab.profileId == current.profileId, let profile = state.profiles[tab.profileId],
+    guard let id = tabID ?? state.peeks[window]?.tabId ?? state.activeTabId(window), let tab = state.tabs[id] else { throw ControlRefusal.no_page }
+    guard tab.windowId == window, (tabID != nil || tab.profileId == current.profileId), let profile = state.profiles[tab.profileId],
       !Ids.isIncognitoProfile(profile.id) else { throw ControlRefusal.denied }
+    if tabID != nil && (tab.unloaded == true || state.live[id]?.discarded == true) { throw ControlRefusal.asleep }
     guard hasLoadedPage(tab), tab.unloaded != true, state.live[id]?.discarded != true, tab.engine != "webkit",
       let scheme = URL(string: tab.url)?.scheme?.lowercased(), ["http", "https"].contains(scheme) else { throw ControlRefusal.no_page }
     self.id = id
@@ -39,6 +40,8 @@ struct ControlWire {
     let id: String
     let key: String
     let command: String
+    let arguments: JSONObject
+    let access: AgentAccess
     let refusal: ControlRefusal?
   }
 
@@ -46,7 +49,7 @@ struct ControlWire {
   let responseLimit: Int
   let timeout: Int
   private let fields: Set<String>
-  private let handlers: Set<String>
+  private let handlers: [String: JSONValue]
 
   init(_ resources: URL) throws {
     func load(_ name: String) throws -> JSONValue {
@@ -74,8 +77,12 @@ struct ControlWire {
       else { throw ControlRefusal.unsupported }
       catalog[name] = row
     }
-    handlers = ["current_url", "current_text"]
-    for name in handlers {
+    handlers = catalog.filter { ControlHandler(rawValue: $0.key) != nil }
+    for handler in ControlHandler.allCases {
+      guard let row = handlers[handler.rawValue], row["ownerOnly"] == nil, row["requiresExec"] == nil,
+        row["access"]?.string == handler.minimum.rawValue else { throw ControlRefusal.unsupported }
+    }
+    for name in ["current_url", "current_text"] {
       guard let row = catalog[name], row["access"] == "read", row["ownerOnly"] == nil, row["requiresExec"] == nil,
         row["result"]?.string == String(name.dropFirst(8)),
         row["inputSchema"]?["properties"]?.object?.isEmpty == true, row["inputSchema"]?["required"] == []
@@ -89,18 +96,49 @@ struct ControlWire {
     return !CFNumberIsFloatType(version)
   }
 
+  private func valid(_ value: JSONValue, _ schema: JSONValue) -> Bool {
+    switch schema["type"]?.string {
+    case "object":
+      guard let object = value.object, let properties = schema["properties"]?.object,
+        let required = schema["required"]?.array else { return false }
+      return required.allSatisfy { object[$0.string ?? ""] != nil } && object.allSatisfy { key, item in
+        properties[key].map { valid(item, $0) } ?? false
+      }
+    case "array":
+      guard let array = value.array, let items = schema["items"],
+        array.count >= schema["minItems"]?.int ?? 0, array.count <= schema["maxItems"]?.int ?? 500 else { return false }
+      return array.allSatisfy { valid($0, items) }
+    case "string":
+      guard let string = value.string else { return false }
+      let count = string.unicodeScalars.count
+      return count >= (schema["minLength"]?.int ?? 0) && count <= (schema["maxLength"]?.int ?? 8192)
+        && schema["enum"]?.array?.contains(value) != false
+    case "boolean": return value.bool != nil
+    case "number", "integer":
+      guard let number = value.number, number.isFinite, schema["type"] != "integer" || value.int != nil else { return false }
+      return number >= (schema["minimum"]?.number ?? -.infinity) && number <= (schema["maximum"]?.number ?? .infinity)
+        && number > (schema["exclusiveMinimum"]?.number ?? -.infinity)
+    default: return false
+    }
+  }
+
   func request(_ data: Data) -> Request? {
     guard let body = try? JSONValue.parseUnique(data).object, let id = body["id"]?.string, !id.isEmpty else { return nil }
     let key = body["key"]?.string ?? ""
     let command = body["command"]?.string ?? ""
     let refusal: ControlRefusal?
-    if Set(body.keys) != fields || body["arguments"]?.object?.isEmpty != true || body["command"]?.string == nil || body["key"]?.string == nil {
+    let arguments = body["arguments"] ?? .null
+    let row = handlers[command]
+    if Set(body.keys) != fields || arguments.object == nil || body["command"]?.string == nil || body["key"]?.string == nil {
       refusal = .invalid_arguments
-    } else if body["version"] != 1 || !integerVersion(data) || !handlers.contains(command) {
+    } else if body["version"] != 1 || !integerVersion(data) || row == nil {
       refusal = .unsupported
+    } else if !valid(arguments, row?["inputSchema"] ?? .null) {
+      refusal = .invalid_arguments
     } else {
       refusal = nil
     }
-    return Request(id: id, key: key, command: command, refusal: refusal)
+    return Request(id: id, key: key, command: command, arguments: arguments.object ?? [:],
+      access: AgentAccess(rawValue: row?["access"]?.string ?? "") ?? .off, refusal: refusal)
   }
 }

@@ -569,6 +569,16 @@ public struct SettingsIndex: Sendable {
           ),
         ]),
       ],
+      .agents: [
+        Section(section: "Agents", rows: [
+          Row(key: "enabled", title: "Allow agent access", description: "Only on this Mac. Private windows are always off.", keywords: ["automation", "apps", "access"]),
+          Row(key: "profiles", title: "Profile access", keywords: ["off", "read", "act", "developer", "permissions", "limits"]),
+        ]),
+        Section(section: "Terminal", rows: [
+          Row(key: "terminal", title: "Allow access from Terminal", description: "Use the \(cli) command with the profiles allowed above.", keywords: ["cli", "command line"]),
+          Row(key: "exec", title: "Allow \(cli) exec", description: "Run Python to control \(app) from your terminal. Agent apps can’t use this command.", keywords: ["python", "scripts"]),
+        ]),
+      ],
       .advanced: [
         Section(section: "Browsing", rows: [
           Row(key: "showFullUrl", title: "Show full URL in the address bar", description: "Instead of the site alone.", keywords: ["address", "url", "https"]),

@@ -1,3 +1,4 @@
+from legacy_routes import legacy_routes
 import io
 import json
 import shlex
@@ -12,14 +13,14 @@ URL = "https://example.invalid/"
 CASES = {
     "list_tabs": ("tabs --window W --profile P --group G --asleep", dict(window="W", profile="P", group="G", asleep=True, awake=False, memory=False)),
     "list_sidebar": ("sidebar", {}),
-    "read_tab": ("tab read T", dict(target_id="T")),
-    "screenshot_tab": ("tab screenshot T", dict(target_id="T")),
+    "read_tab": ("tab read T", dict(id="T")),
+    "screenshot_tab": ("tab screenshot T", dict(id="T")),
     "search_history": ("history cats --domains", dict(query="cats", domains=True, days=1, limit=200)),
     "open_tab": (f"open {URL} --profile P --window W --background", dict(url=URL, profile="P", window="W", background=True, focus=False)),
-    "navigate_tab": (f"tab navigate T {URL}", dict(target_id="T", url=URL)),
-    "close_tab": ("tab close T", dict(target_id="T")),
-    "delete_group": ("group delete G", dict(id="G", dry_run=True)),
-    "sidebar_edit": ("sidebar edit tab.move --id A --to-window W", dict(operation="tab.move", id="A", toWindow="W", dry_run=True)),
+    "navigate_tab": (f"tab navigate T {URL}", dict(id="T", url=URL)),
+    "close_tab": ("tab close T", dict(id="T")),
+    "delete_group": ("group delete G", dict(id="G")),
+    "sidebar_edit": ("sidebar edit tab.move --id A --to-window W", dict(operation="tab.move", id="A", toWindow="W")),
     "list_windows": ("windows --profile P", dict(profile="P")),
     "list_profiles": ("profiles", {}),
     "list_pins": ("pins", {}),
@@ -82,7 +83,7 @@ class SocketCommands(Peer):
         return status, out.getvalue(), err.getvalue()
 
     def test_gates(self):
-        self.assertEqual({n for n, row in commands.TABLE.items() if row["socket"]}, {"current_url", "current_text"})
+        self.assertEqual({n for n, row in commands.TABLE.items() if row["socket"]}, set(CASES) - {"list_bookmarks", "list_downloads", "add_bookmark", "remove_bookmark", "cancel_download", "config_get", "config_list", "config_set", "bug"})
         self.assertEqual(set(CASES), commands.TABLE.keys() - {"exec"})
         self.assertNotIn("bookmarks", cli.build_parser().format_help())
         self.enable("list_bookmarks")
@@ -125,7 +126,7 @@ class SocketCommands(Peer):
         self.enable("sidebar_edit", "open_tab")
         self.assertIn("edit", self.invoke("sidebar --help")[1])
         for command, arguments in [
-            ("group create Cats --tabs A B", dict(operation="group.create", name="Cats", tabs=["A", "B"], dry_run=True)),
+            ("group create Cats --tabs A B", dict(operation="group.create", name="Cats", tabs=["A", "B"])),
             ("tab move A --to-profile P --apply", dict(operation="tab.move", id="A", toProfile="P", dry_run=False)),
             (f"open {URL} --activate", dict(url=URL, focus=True, background=False)),
         ]:
@@ -160,6 +161,7 @@ class SocketCommands(Peer):
         self.assertIn("Cannot reach Solara", self.invoke("--raycast tabs --json")[2])
 
     def test_independent_pin_gate(self):
+        legacy_routes(self, "pin_tab")
         self.enable("sidebar_edit")
         args = cli.build_parser().parse_args(["tab", "pin", "A"])
         self.assertIsNone(getattr(args, "control_command", None))
@@ -188,7 +190,7 @@ class SocketCommands(Peer):
     def test_socket_help_explains_destination_and_close_identifier(self):
         self.enable("open_tab", "close_tab", "bug")
         self.assertNotIn("requires an app change", self.invoke("open --help")[1])
-        self.assertIn("TARGET_ID", self.invoke("tab close --help")[1])
+        self.assertNotIn("TARGET_ID", self.invoke("tab close --help")[1])
         self.assertNotIn("Open a new GitHub issue", self.invoke("bug --help")[1])
 
     def test_raycast_cannot_request_owner_session(self):

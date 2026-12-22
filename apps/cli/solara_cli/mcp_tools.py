@@ -205,16 +205,47 @@ class Backend:
         allowed = {row.get("name") for row in profiles if counts.get(row.get("name")) == 1 and not row.get("truncated")}
         return [row for row in rows if row["profile"] in allowed]
 
-    async def _target(self, endpoint, target_id):
-        matches = [row for row in await self._target_rows(endpoint) if row["targetId"] == target_id]
+    async def _mapped_tabs(self, endpoint):
+        state = await self._sidebar(endpoint)
+        if any(state.get("more", {}).values()):
+            return [], state["tabs"]
+        allowed = {p["id"]: p for p in selected_profiles(state, self.profiles)}
+        targets = await self._target_rows(endpoint, state)
+        tabs = state["tabs"]
+        result = []
+        for tab in tabs:
+            target = tab.get("targetId")
+            if tab["profileId"] not in allowed:
+                continue
+            if not target:
+                if tab.get("asleep") is True or tab.get("discarded") is True:
+                    result.append(dict(tab, discarded=True, bytes=None))
+                continue
+            if sum(item.get("targetId") == target for item in tabs) != 1:
+                continue
+            matches = [item for item in targets if item["targetId"] == target]
+            profile = allowed[tab["profileId"]]
+            if len(matches) == 1 and not profile.get("truncated") and matches[0]["profile"] == profile.get("name"):
+                result.append(dict(matches[0], id=tab["id"]))
+        return result, tabs
+
+    async def _target(self, endpoint, tab_id, closing=False):
+        rows, tabs = await self._mapped_tabs(endpoint)
+        matches = [row for row in rows if row["id"] == tab_id]
+        if closing and not matches:
+            tab = next((t for t in tabs if t["id"] == tab_id), None)
+            if tab is None or (tab.get("targetId") and not any(t["targetId"] == tab["targetId"] for t in await tab_memory.read(endpoint))):
+                return None
         if len(matches) != 1:
             raise ToolError("Tab is unavailable or outside the permitted profiles")
+        if matches[0]["discarded"] and (not closing or not matches[0].get("targetId")):
+            raise ToolError("This tab is asleep")
         return matches[0]
 
     async def _call(self, name, args):
         endpoint = require_control(self.root)
         if name == "list_tabs":
-            return await self._target_rows(endpoint)
+            return (await self._mapped_tabs(endpoint))[0]
         if name == "list_sidebar":
             state = await self._sidebar(endpoint)
             return filtered_sidebar(state, selected_profiles(state, self.profiles), self.profiles is not None)
@@ -241,14 +272,12 @@ class Backend:
             if self.profiles is not None:
                 raise ToolError("open_tab is unavailable with --profiles because creation cannot select a profile atomically")
             return await self._command(endpoint, "Target.createTarget", {"url": web_url(args["url"]), "background": True})
-        target_id = args["target_id"]
+        row = await self._target(endpoint, args["id"], closing=name == "close_tab")
+        if row is None:
+            return {"success": True, "alreadyClosed": True}
+        target_id = row["targetId"]
         if name == "close_tab":
-            if not any(row["targetId"] == target_id for row in await self._target_rows(endpoint)):
-                if self.profiles is not None and any(row["targetId"] == target_id for row in await tab_memory.read(endpoint)):
-                    raise ToolError("Tab is unavailable or outside the permitted profiles")
-                return {"success": True, "alreadyClosed": True}
             return await self._command(endpoint, "Target.closeTarget", {"targetId": target_id})
-        row = await self._target(endpoint, target_id)
         connection = BoundedCdp(endpoint.ws)
         try:
             await connection.open(10)
@@ -258,7 +287,7 @@ class Backend:
                 raise ToolError("Could not attach to tab")
             if name == "navigate_tab":
                 return await connection.send("Page.navigate", {"url": web_url(args["url"])}, session=session, timeout=10)
-            metadata = {"target_id": target_id, "title": row["title"], "url": row["url"]}
+            metadata = {"id": args["id"], "title": row["title"], "url": row["url"]}
             if name == "read_tab":
                 tree = await connection.send("Accessibility.getFullAXTree", {}, session=session, timeout=10)
                 text = []
@@ -290,8 +319,8 @@ class Backend:
                 if len(raw) > MAX_IMAGE_BYTES or not raw.startswith(b"\x89PNG\r\n\x1a\n"):
                     raise ToolError("Screenshot exceeds its limit or is not PNG data")
                 result = Screenshot(metadata, data)
-            current = await self._target(require_control(self.root), target_id)
-            if current["profile"] != row["profile"]:
+            current = await self._target(require_control(self.root), args["id"])
+            if current["targetId"] != target_id or current["profile"] != row["profile"]:
                 raise ToolError("Tab profile changed while reading")
             return result
         finally:

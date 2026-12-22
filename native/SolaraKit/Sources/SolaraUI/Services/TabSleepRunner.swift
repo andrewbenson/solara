@@ -218,11 +218,11 @@ public final class TabSleepRunner {
     return slept
   }
 
-  public func sleepOnRequest(_ id: String) async -> Bool {
-    await discard(id, run: runID, automatic: false, downloads: DownloadCheck())
+  public func sleepOnRequest(_ id: String, allowed: @escaping @MainActor () -> Bool = { true }) async -> Bool {
+    await discard(id, run: runID, automatic: false, downloads: DownloadCheck(), allowed: allowed)
   }
 
-  private func discard(_ id: String, run: UUID, automatic: Bool, downloads: DownloadCheck) async -> Bool {
+  private func discard(_ id: String, run: UUID, automatic: Bool, downloads: DownloadCheck, allowed: @escaping @MainActor () -> Bool = { true }) async -> Bool {
     guard isCurrent(run), let receipt = store.sequence({ receipt(id) }) else { return false }
     let profile = receipt.engineProfile
     if downloads.clear[profile] == nil { downloads.clear[profile] = await downloadsClear(profile) }
@@ -236,7 +236,7 @@ public final class TabSleepRunner {
       let work = try await request(receipt, .evaluate(EngineCommand.tabSleepWork), run: run, automatic: automatic, timeout: .seconds(2))
       guard work == .bool(false), isCurrent(run), await downloadsClear(profile) else { return false }
       let command: PageRequest<PageDiscardOutcome> = .sleepIfEligible(waivingPinned: reasons.contains("pinnedTab"))
-      let outcome = try await request(receipt, command, run: run, automatic: automatic)
+      let outcome = try await request(receipt, command, run: run, automatic: automatic, allowed: allowed)
       return outcome == .discarded && store.sequence {
         guard current(receipt, run: run), let page = pages.descriptor(receipt.page.registration) else { return false }
         if page.documentRevision == receipt.page.documentRevision { return true }
@@ -270,11 +270,11 @@ public final class TabSleepRunner {
   }
 
   private func request<Output>(_ receipt: Receipt, _ request: PageRequest<Output>, run: UUID, automatic: Bool,
-    timeout: Duration? = nil) async throws -> Output {
+    timeout: Duration? = nil, allowed: @escaping @MainActor () -> Bool = { true }) async throws -> Output {
     let descriptor = receipt.page
     let value: PageValue = try await withCheckedThrowingContinuation { continuation in
       store.sequence {
-        guard store.downloadRevision(receipt.engineProfile) == receipt.downloadRevision, current(receipt, run: run),
+        guard allowed(), store.downloadRevision(receipt.engineProfile) == receipt.downloadRevision, current(receipt, run: run),
           requestable(descriptor.tabID), !automatic || automaticCandidate(descriptor.tabID),
           eligibleDescriptor(descriptor.tabID) == descriptor else {
           continuation.resume(throwing: PageRegistryError.cancelled(descriptor.registration))

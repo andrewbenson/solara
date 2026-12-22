@@ -30,7 +30,20 @@ private struct CliSidebarMutation {
   var createsId = false
 }
 
-private struct CliSidebarPlan {
+extension BrowserState {
+  public func cliSidebarProfiles(_ request: JSONValue) throws -> Set<String> {
+    let planner = try CliSidebarPlan(state: self, request: request)
+    _ = try planner.mutation()
+    return planner.touched
+  }
+
+  public func controlInventory(_ allowed: Set<String>) throws -> JSONValue {
+    try CliSidebarPlan(state: self, request: ["operation": "sidebar.list"]).inventory(allowed)
+  }
+}
+
+private final class CliSidebarPlan {
+  var touched = Set<String>()
   let state: BrowserState
   let values: JSONObject
   let operation: String
@@ -95,6 +108,7 @@ private struct CliSidebarPlan {
   }
 
   func profile(_ id: String) throws {
+    touched.insert(id)
     try Self.identifier(id, key: "profile id")
     guard !Ids.isIncognitoProfile(id) else { throw CommandError("Private profiles cannot be controlled by the CLI") }
     guard state.profiles[id] != nil else { throw CommandError("Unknown profile id: \(id)") }
@@ -305,18 +319,19 @@ private struct CliSidebarPlan {
     return CliSidebarMutation(commands: [Command("placeTabs", [JSONValue([id]), placement])], description: "Move tab \(id) \(anchors[0]) tab \(anchorId)")
   }
 
-  func inventory() throws -> JSONValue {
-    let profiles = state.profiles.values.filter { !Ids.isIncognitoProfile($0.id) }
-    let windows = state.windowOrder.compactMap { state.windows[$0] }.filter { !$0.incognito && !$0.isSmall && !Ids.isIncognitoProfile($0.profileId) && state.profiles[$0.profileId] != nil }
+  func inventory(_ allowed: Set<String>? = nil) throws -> JSONValue {
+    func included(_ id: String) -> Bool { allowed?.contains(id) ?? true }
+    let profiles = state.profiles.values.filter { included($0.id) && !Ids.isIncognitoProfile($0.id) }
+    let windows = state.windowOrder.compactMap { state.windows[$0] }.filter { !$0.incognito && !$0.isSmall && !Ids.isIncognitoProfile($0.profileId) && included($0.profileId) && state.profiles[$0.profileId] != nil }
     let windowIds = Set(windows.map(\.id))
-    let tabs = windows.flatMap { $0.tabIds }.compactMap { state.tabs[$0] }.filter { !Ids.isIncognitoProfile($0.profileId) && state.profiles[$0.profileId] != nil }
+    let tabs = windows.flatMap { $0.tabIds }.compactMap { state.tabs[$0] }.filter { !Ids.isIncognitoProfile($0.profileId) && included($0.profileId) && state.profiles[$0.profileId] != nil }
     let tabIds = Set(tabs.map(\.id))
-    let groups = state.groups.values.filter { windowIds.contains($0.windowId) && !Ids.isIncognitoProfile($0.profileId) && state.profiles[$0.profileId] != nil }
+    let groups = state.groups.values.filter { windowIds.contains($0.windowId) && !Ids.isIncognitoProfile($0.profileId) && included($0.profileId) && state.profiles[$0.profileId] != nil }
     var folders: [JSONValue] = []
     var seen = Set<String>()
     for tab in tabs {
       guard let folder = tileFolderOf(tab), seen.insert(tab.windowId + "\u{1}" + folder.id).inserted else { continue }
-      folders.append(["id": .string(folder.id), "windowId": .string(tab.windowId), "profileId": .string(tab.profileId), "name": .string(folder.name), "tabIds": JSONValue(folderMembers(state, tab.windowId, folder.id))])
+      folders.append(["id": .string(folder.id), "windowId": .string(tab.windowId), "profileId": .string(tab.profileId), "name": .string(folder.name), "tabIds": JSONValue(folderMembers(state, tab.windowId, folder.id).filter { tabIds.contains($0) })])
     }
     var inventory = CliSidebarInventory(counts: ["profiles": JSONValue(profiles.count), "windows": JSONValue(windows.count), "tabs": JSONValue(tabs.count), "groups": JSONValue(groups.count), "folders": JSONValue(folders.count)])
     for profile in profiles { inventory.append(["id": .string(profile.id), "name": .string(profile.name)], to: "profiles") }
@@ -324,11 +339,11 @@ private struct CliSidebarPlan {
       inventory.append(["id": .string(window.id), "profileId": .string(window.profileId), "tabIds": JSONValue(window.tabIds.filter { tabIds.contains($0) })], to: "windows")
     }
     for group in groups {
-      inventory.append(["id": .string(group.id), "windowId": .string(group.windowId), "profileId": .string(group.profileId), "name": .string(group.name), "color": JSONValue(group.color), "tabIds": JSONValue(group.tabIds)], to: "groups")
+      inventory.append(["id": .string(group.id), "windowId": .string(group.windowId), "profileId": .string(group.profileId), "name": .string(group.name), "color": JSONValue(group.color), "tabIds": JSONValue(group.tabIds.filter { tabIds.contains($0) })], to: "groups")
     }
     for folder in folders { inventory.append(folder.object!, to: "folders") }
     for tab in tabs {
-      inventory.append(["id": .string(tab.id), "windowId": .string(tab.windowId), "profileId": .string(tab.profileId), "title": .string(tab.customTitle ?? tab.title), "url": .string(tab.url), "pinned": .bool(tab.pinned), "groupId": JSONValue(Groups.innermostGroupOf(state.groups, tab.id)?.id), "folderId": JSONValue(tileFolderOf(tab)?.id)], to: "tabs")
+      inventory.append(["asleep": .bool(tab.unloaded == true || state.live[tab.id]?.discarded == true), "id": .string(tab.id), "windowId": .string(tab.windowId), "profileId": .string(tab.profileId), "title": .string(tab.customTitle ?? tab.title), "url": .string(tab.url), "pinned": .bool(tab.pinned), "groupId": JSONValue(Groups.innermostGroupOf(state.groups, tab.id)?.id), "folderId": JSONValue(tileFolderOf(tab)?.id)], to: "tabs")
     }
     return inventory.value
   }

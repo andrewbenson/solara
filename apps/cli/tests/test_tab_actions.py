@@ -1,3 +1,4 @@
+from solara_cli.commands import TABLE
 import argparse
 import unittest
 from pathlib import Path
@@ -10,7 +11,8 @@ from solara_cli.mcp_tools import Backend, ToolError
 def arguments(*words):
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command")
-    sidebar.add_parser(commands)
+    with patch.dict("solara_cli.commands.TABLE", {name: dict(row, socket=False) for name, row in TABLE.items()}):
+        sidebar.add_parser(commands)
     tab_actions.add_parser(commands)
     return parser.parse_args(words)
 

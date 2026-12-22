@@ -44,6 +44,11 @@ public struct AgentPolicy: Codable, Sendable {
     return min(entry.level, grant.cap)
   }
 
+  public func level(for profile: Profile) -> AgentAccess {
+    guard let entry = profiles[profile.id], entry.createdAt == profile.createdAt else { return .off }
+    return entry.level
+  }
+
   public mutating func setLevel(_ level: AgentAccess, for profile: Profile) {
     guard profiles[profile.id]?.createdAt == profile.createdAt else { return }
     profiles[profile.id]?.level = level

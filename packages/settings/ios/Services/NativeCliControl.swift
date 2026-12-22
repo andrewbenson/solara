@@ -9,7 +9,7 @@ import SolaraUI
 
 @MainActor
 @Observable
-final class NativeCliControl {
+final class NativeCliControl: AgentSettings {
   static let shared = NativeCliControl()
   static let document = "solara-cli.json"
   static let upgradeDelay: TimeInterval = 8
@@ -45,6 +45,20 @@ final class NativeCliControl {
   @ObservationIgnored private var agents: ControlSocket?
   @ObservationIgnored private var agentGrants: AgentGrants?
   private(set) var agentPolicyUnavailable = false
+  private var grantRevision = 0
+
+  var agentPolicy: AgentPolicy? {
+    _ = grantRevision
+    guard !agentPolicyUnavailable, agents != nil else { return nil }
+    return try? agentGrants?.load()
+  }
+
+  var agentProfiles: [Profile] {
+    _ = grantRevision
+    guard let state = store?.state else { return [] }
+    return state.profileOrder.compactMap { state.profiles[$0] }.filter { ProfileDataCleanup.validProfileId($0.id) }
+  }
+
   @ObservationIgnored private var sync = CliControlSync()
   @ObservationIgnored private var activeTabSync = CliActiveTabSync()
   @ObservationIgnored private var activeBrowsers = CliActiveTabBrowsers()
@@ -74,7 +88,7 @@ final class NativeCliControl {
       let changed = commit.changes.settingsChanged.contains("cliControl") || commit.changes.settingsRemoved.contains("cliControl")
       DispatchQueue.main.async {
         guard let self, isCurrent(), self.ownership == owner else { return }
-        if !commit.changes.profiles.isEmpty { self.reconcileAgents(commit.state.profiles.values) }
+        if !commit.changes.profiles.isEmpty || commit.changes.lists.contains("profileOrder") { self.reconcileAgents(commit.state.profiles.values) }
         if changed { self.settingChanged() }
         self.pushActiveTab()
       }
@@ -87,6 +101,7 @@ final class NativeCliControl {
   }
 
   func unbind() {
+    defer { grantRevision += 1 }
     guard ownership != nil else { return }
     agents?.stop()
     agents = nil
@@ -105,6 +120,7 @@ final class NativeCliControl {
   }
 
   private func bindAgents(_ store: Store, isCurrent: @escaping OwnedStoreStartup.IsCurrent) {
+    defer { grantRevision += 1 }
     agents?.stop()
     agents = nil
     agentGrants = nil
@@ -117,6 +133,33 @@ final class NativeCliControl {
         guard isCurrent(), let store, WorkspaceWrites.store === store else { return nil }
         return store.state
       }, text: Self.readControlText)
+      agents?.workspace = { [weak store] in
+        guard isCurrent(), let store, WorkspaceWrites.store === store else { return nil }
+        return store
+      }
+      agents?.changed = { before, after, focus in
+        NativeWorkspaceWindows.materializeChanges(before: before, after: after)
+        if let focus, let window = WindowHost.window(id: focus) {
+          window.makeKeyAndOrderFront(nil)
+          NSApp.activate(ignoringOtherApps: true)
+        }
+      }
+      agents?.history = { profile in
+        NativeHistoryCatalog.catalog.history(engineProfile: profile).entries.map { entry in
+          ["title": .string(String(entry.title.prefix(4096))), "url": .string(entry.url),
+            "visits": JSONValue(entry.visits), "lastVisit": .number(entry.lastVisit)]
+        }
+      }
+      agents?.memory = { ids, done in NativeHeavyTabs.sample(ids, true) { done($0?.memoryBytes ?? [:]) } }
+      agents?.picture = Self.readControlPicture
+      agents?.reload = { id, bypass in
+        guard let issuer = PageIssuer.shared, issuer.store === WorkspaceWrites.store else { return false }
+        return issuer.store.sequence {
+          guard let binding = issuer.binding(tabId: id), issuer.isCurrent(binding) else { return false }
+          issuer.issueInScope(tabId: id, identity: binding.identity, command: bypass ? .forceReload : .reload) { _ in }
+          return true
+        }
+      }
       try grants.reconcile(store.state.profiles.values, blocked: [])
       #if DEBUG
       let env = ProcessInfo.processInfo.environment
@@ -136,6 +179,7 @@ final class NativeCliControl {
   }
 
   private func reconcileAgents(_ profiles: [Profile]) {
+    defer { grantRevision += 1 }
     guard let agentGrants, !agentPolicyUnavailable else { return }
     do {
       try agentGrants.reconcile(profiles, blocked: [])
@@ -147,6 +191,7 @@ final class NativeCliControl {
   }
 
   func resetAgentGrants() throws {
+    defer { grantRevision += 1 }
     guard let agentGrants, let store, WorkspaceWrites.store === store else { throw CocoaError(.fileWriteNoPermission) }
     agents?.stop()
     try agentGrants.reset(store.state.profiles.values)
@@ -154,6 +199,7 @@ final class NativeCliControl {
   }
 
   func updateAgentGrants(_ change: (inout AgentPolicy) -> Void) throws {
+    defer { grantRevision += 1 }
     guard let agentGrants, let store, WorkspaceWrites.store === store, !agentPolicyUnavailable, let agents else {
       throw CocoaError(.fileWriteNoPermission)
     }
@@ -170,6 +216,21 @@ final class NativeCliControl {
   func rotateAgentCredential(_ client: String) throws -> String {
     guard let agents else { throw CocoaError(.fileWriteNoPermission) }
     return try agents.rotate(client)
+  }
+
+  private static func readControlPicture(_ id: String, done: @escaping @MainActor (Data?) -> Void) {
+    guard let issuer = PageIssuer.shared, issuer.store === WorkspaceWrites.store else { done(nil); return }
+    issuer.store.sequence {
+      guard let binding = issuer.binding(tabId: id), binding.engine == .chromium, issuer.isCurrent(binding) else { done(nil); return }
+      let identity = binding.identity
+      let revision = binding.documentRevision
+      issuer.issueInScope(tabId: id, identity: identity, command: .capturePicture(1)) { [weak issuer, weak binding] result in
+        guard let issuer, let binding, issuer.isCurrent(binding), binding.identity == identity, binding.documentRevision == revision,
+          case .success(let value) = result, let encoded = value.json["data"]?.string,
+          let data = Data(base64Encoded: encoded), let bitmap = NSBitmapImageRep(data: data) else { done(nil); return }
+        done(bitmap.representation(using: .png, properties: [:]))
+      }
+    }
   }
 
   private static func readControlText(_ id: String, done: @escaping @MainActor (String?) -> Void) {

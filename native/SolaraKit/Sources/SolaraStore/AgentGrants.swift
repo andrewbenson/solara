@@ -38,7 +38,7 @@ public struct AgentGrants {
     try save(policy)
   }
 
-  private func load() throws -> AgentPolicy {
+  public func load() throws -> AgentPolicy {
     let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
     guard attributes[.type] as? FileAttributeType == .typeRegular,
       attributes[.ownerAccountID] as? UInt32 == getuid(),

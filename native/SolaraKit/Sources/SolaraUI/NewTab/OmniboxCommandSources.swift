@@ -4,7 +4,7 @@ import SolaraOmnibox
 import SolaraStore
 
 public enum OmniboxCommandSources {
-  public static func actions(state s: BrowserState, windowId: String, bookmarked: Bool, shortcuts: CommandShortcutSnapshot) -> [CommandAction] {
+  public static func actions(state s: BrowserState, windowId: String, bookmarked: Bool, shortcuts: CommandShortcutSnapshot, agents: Bool = TabMenuPlan.agentsEnabled) -> [CommandAction] {
     let window = s.windows[windowId]
     let context = CommandContext(state: s, windowId: windowId, env: CommandAddressing())
     let tab = context.activeTab
@@ -14,6 +14,8 @@ public enum OmniboxCommandSources {
     for d in OmniboxCommandCatalog.base {
       switch d.needs {
       case "page": if tab?.url.isEmpty != false { continue }
+      case "tabID":
+        guard let tab, window?.incognito == false, !Ids.isIncognitoProfile(tab.profileId), TabMenuPlan.allowsCopyID(s, agents: agents) else { continue }
       case "tab": if tab == nil { continue }
       case "profiles": if window?.incognito == true { continue }
       case "pins": if !context.canTidyPins { continue }

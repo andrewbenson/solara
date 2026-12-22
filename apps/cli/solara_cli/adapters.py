@@ -90,7 +90,10 @@ def arguments_for(row, args):
     if "dry_run" in fields:
         if args.apply and args.dry_run:
             raise ValueError()
-        values["dry_run"] = not args.apply
+        if args.apply or args.dry_run or row["name"] in ("close_duplicates", "sleep_idle"):
+            values["dry_run"] = not args.apply
+        else:
+            values.pop("dry_run", None)
     elif values.get("dry_run"):
         raise ValueError()
     result = {key: values[key] for key in fields if values.get(key) is not None}
@@ -135,7 +138,7 @@ def format_result(kind, result, args):
         count = check_listing(result, sections)
         if kind == "sidebar":
             text = sidebar.format_text(dict(result, operation="sidebar.list"))
-        elif kind == "tabs" and args.memory and all(map(tab_memory.valid_row, result[kind])):
+        elif kind == "tabs" and args.memory and all(tab_memory.valid_row(row, "id") for row in result[kind]):
             text = tab_memory.table(result[kind], args.full)
         elif kind == "downloads":
             text = "\n".join("  ".join(tab_memory.clean(str(cell)) for cell in (
@@ -175,7 +178,9 @@ def format_result(kind, result, args):
     if kind == "receipt" and type(result.get("success")) is not bool:
         raise control.ControlError("protocol")
     lines = [f"{tab_memory.clean(key)}  {tab_memory.clean(str(value))}" for key, value in result.items()]
-    if kind == "receipt" and getattr(args, "apply", None) is False:
+    bulk = getattr(args, "control_command", None) in ("close_duplicates", "sleep_idle")
+    preview = getattr(args, "dry_run", False) or (bulk and not args.apply)
+    if kind == "receipt" and result.get("dryRun", preview):
         lines.insert(0, "Dry run:")
     return "\n".join(lines) or "(none)"
 

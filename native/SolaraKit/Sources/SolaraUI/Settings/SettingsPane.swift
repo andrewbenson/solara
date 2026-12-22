@@ -15,6 +15,7 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Sendable, Codable 
   case shortcuts
   case liveFolders
   case calendar
+  case agents
   case advanced
   case about
 
@@ -36,6 +37,7 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Sendable, Codable 
     case .shortcuts: "Keyboard Shortcuts"
     case .liveFolders: "Live Folders"
     case .calendar: "Calendar"
+    case .agents: "Agents"
     case .advanced: "Advanced"
     case .about: "About"
     }
@@ -46,7 +48,7 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Sendable, Codable 
     [.tabs, .appearance, .search, .engines, .shortcuts],
     [.privacy, .passwords, .autofill, .extensions],
     [.liveFolders, .calendar],
-    [.advanced, .about],
+    [.agents, .advanced, .about],
   ]
 
   public static let sidebarOrder: [SettingsPane] = sidebarGroups.flatMap { $0 }
@@ -67,6 +69,7 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Sendable, Codable 
     case .shortcuts: "keyboard.fill"
     case .liveFolders: "dot.radiowaves.left.and.right"
     case .calendar: "calendar"
+    case .agents: "terminal.fill"
     case .advanced: "gearshape.2.fill"
     case .about: "info"
     }
@@ -78,7 +81,7 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Sendable, Codable 
     case .profiles, .privacy, .engines: .blue
     case .sync: .cyan
     case .tabs: .indigo
-    case .appearance: .black
+    case .appearance, .agents: .black
     case .autofill: .green
     case .liveFolders: .orange
     case .calendar: .red
@@ -101,6 +104,7 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Sendable, Codable 
     case .shortcuts: "keyboard"
     case .liveFolders: "dot.radiowaves.left.and.right"
     case .calendar: "calendar"
+    case .agents: "terminal"
     case .advanced: "slider.horizontal.3"
     case .about: "info.circle"
     }

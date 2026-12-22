@@ -80,7 +80,7 @@ def build_parser():
     )
     tabs.add_argument("--data-dir", metavar="DIR", help=f"the {identity.PRODUCT} data dir (default: $SOLARA_DATA_DIR, else the installed app's)")
     tabs.add_argument("--json", action="store_true", help="print the listing as JSON")
-    tabs.add_argument("--memory", action="store_true", help="show the legacy memory inventory with DevTools target IDs")
+    tabs.add_argument("--memory", action="store_true", help="show memory readings for Solara tabs")
     from solara_cli import adapters, inventory, tab_actions
     from solara_cli.commands import TABLE
 

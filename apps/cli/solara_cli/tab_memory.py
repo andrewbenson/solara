@@ -67,10 +67,10 @@ def fetch(endpoint, deadline):
     return rows
 
 
-def valid_row(row):
+def valid_row(row, identifier="targetId"):
     if not isinstance(row, dict):
         return False
-    if any(not isinstance(row.get(key), str) for key in ("targetId", "title", "url", "profile")):
+    if any(not isinstance(row.get(key), str) for key in (identifier, "title", "url", "profile")):
         return False
     if not isinstance(row.get("discarded"), bool) or "bytes" not in row:
         return False

@@ -245,6 +245,9 @@ enum NativeOmniboxActions {
     let rows = OmniboxCommandSources.actions(state: state, windowId: windowId,
       bookmarked: NativeBookmarkCommands.isBookmarked(url, windowId: windowId), shortcuts: CommandShortcutSnapshot(resolvedHints: [:]))
     guard rows.contains(where: { $0.id == id }) else { return true }
+    if id == "copyTabId" {
+      return NativeLinkCommands.perform(id, arg: JSONValue.object(["tabId": .string(tabId)]).text(), windowId: windowId)
+    }
     if let plan = OmniboxCommandSources.organizationCommand(id, state: state, windowId: windowId), plan.name != "moveTabToProfile" {
       _ = try? store.dispatch(plan, origin: .native)
       return true

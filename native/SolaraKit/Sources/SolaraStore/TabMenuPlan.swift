@@ -1,5 +1,6 @@
 import Foundation
 import SolaraModel
+import Synchronization
 import SolaraOmnibox
 
 public struct TabMenuItem: Equatable, Sendable {
@@ -58,6 +59,22 @@ public struct TabMenuItem: Equatable, Sendable {
 }
 
 public enum TabMenuPlan {
+  private static let agents = Mutex(false)
+
+  public static var agentsEnabled: Bool {
+    get { agents.withLock { $0 } }
+    set { agents.withLock { $0 = newValue } }
+  }
+
+  public static func allowsCopyID(_ state: BrowserState, agents: Bool = agentsEnabled) -> Bool {
+    state.settings.bool("cliControl") || agents
+  }
+
+  private static func addCopyID(_ rows: inout [TabMenuItem], state: BrowserState, incognito: Bool) {
+    guard !incognito, allowsCopyID(state), let index = rows.firstIndex(where: { $0.id == "copy" }) else { return }
+    rows.insert(.init(id: "copyTabId", title: "Copy Tab ID", symbol: "number"), at: index + 1)
+  }
+
   public static func items(_ state: BrowserState, windowId: String, tabId: String, calendarItem: TabMenuItem? = nil) -> [TabMenuItem]? {
     guard let tab = state.tabs[tabId], let window = state.windows[windowId], tab.windowId == windowId else { return nil }
     let selected = state.viewTabIds(windowId).filter { state.selection[windowId]?.ids.contains($0) == true }
@@ -147,6 +164,7 @@ public enum TabMenuPlan {
         ]),
       ]
     }
+    addCopyID(&rows, state: state, incognito: incognito)
     return rows
   }
 
@@ -188,6 +206,7 @@ public enum TabMenuPlan {
       .divider,
       .init(id: "close", title: "Close \(n) Tabs", symbol: "xmark"),
     ]
+    addCopyID(&rows, state: state, incognito: incognito)
     return rows
   }
 

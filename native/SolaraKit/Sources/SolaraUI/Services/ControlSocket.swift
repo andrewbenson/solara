@@ -14,6 +14,12 @@ public final class ControlSocket {
   private var terminal: String { directory.appending(path: "cli.key").path }
   private let state: @MainActor () -> BrowserState?
   private let text: TextReader
+  public var workspace: () -> Store? = { nil }
+  public var changed: (BrowserState, BrowserState, String?) -> Void = { _, _, _ in }
+  public var picture: (String, @escaping @MainActor (Data?) -> Void) -> Void = { _, done in done(nil) }
+  public var history: (String) -> [JSONObject] = { _ in [] }
+  public var memory: ([String], @escaping @MainActor ([String: Double]) -> Void) -> Void = { _, done in done([:]) }
+  public var reload: (String, Bool) -> Bool = { _, _ in false }
   private var keys = [String: String]()
   private var listener: DispatchSourceRead?
   private var monitor: DispatchSourceFileSystemObject?
@@ -36,6 +42,7 @@ public final class ControlSocket {
       try watch()
       let live = grants.read()
       guard live.enabled else { stop(); return }
+      setAgentsEnabled(true)
       for client in keys.keys where live.clients[client] == nil {
         keys[client] = nil
         if client == "terminal" { unlink(terminal) }
@@ -62,7 +69,14 @@ public final class ControlSocket {
     source.resume()
   }
 
+  private func setAgentsEnabled(_ enabled: Bool) {
+    guard enabled != TabMenuPlan.agentsEnabled else { return }
+    TabMenuPlan.agentsEnabled = enabled
+    NotificationCenter.default.post(name: .init("SolaraMenuShortcutsChanged"), object: nil)
+  }
+
   public func stop() {
+    setAgentsEnabled(false)
     monitor?.cancel()
     monitor = nil
     listener?.cancel()
@@ -216,22 +230,103 @@ public final class ControlSocket {
     guard policy.enabled, policy.clients[client] != nil else { fail(.unauthorized); return }
     if let reason = request.refusal { fail(reason); return }
     guard let snapshot = state() else { fail(.denied); return }
-    let page: ControlPage
-    do { page = try ControlPage(snapshot) }
-    catch { fail(error as? ControlRefusal ?? .denied); return }
-    let level = policy.level(client: client, profile: page.profile, incognito: false)
-    guard level >= .read else { fail(.denied); return }
-    c.allowed = { [weak self] in
-      guard let self, self.keys[client] == request.key, let state = self.state(),
-        let current = try? ControlPage(state), page.matches(current) else { return false }
-      return self.grants.read().level(client: client, profile: current.profile, incognito: false) >= level
-    }
-    guard DispatchTime.now() < c.deadline, c.allowed() else { closeConnection(c); return }
+    guard let handler = ControlHandler(rawValue: request.command),
+      let grant = policy.clients[client], grant.cap >= request.access else { fail(.denied); return }
+    let available = Set(snapshot.profiles.values.filter {
+      policy.level(client: client, profile: $0, incognito: false) >= request.access
+    }.map(\.id))
+    var plan = ControlPlan(handler: handler, args: request.arguments, state: snapshot, available: available, owner: client == "terminal")
+    do {
+      let work = try plan.resolve()
+      guard plan.profiles.isSubset(of: available) else {
+        let readable = plan.profiles.allSatisfy { id in
+          guard let profile = snapshot.profiles[id] else { return false }
+          return policy.level(client: client, profile: profile, incognito: false) >= .read
+        }
+        fail(handler == .current_url || handler == .current_text || readable ? .denied : .not_found)
+        return
+      }
+      let profiles = plan.profiles
+      c.allowed = { [weak self, weak c] in
+        guard let self, let c, self.connections[c.fd] === c, self.keys[client] == request.key,
+          DispatchTime.now() < c.deadline, let state = self.state() else { return false }
+        let live = self.grants.read()
+        guard live.enabled, let grant = live.clients[client], grant.cap >= request.access else { return false }
+        if case .page(let page) = work {
+          guard let current = try? ControlPage(state, tabID: request.arguments["id"]?.string), page.matches(current) else { return false }
+        }
+        return profiles.allSatisfy { id in
+          guard let profile = state.profiles[id], profile.createdAt == snapshot.profiles[id]?.createdAt else { return false }
+          return live.level(client: client, profile: profile, incognito: false) >= request.access
+        }
+      }
+      guard c.allowed() else { closeConnection(c); return }
+      switch work {
+      case .page(let page): serve(page, request, c)
+      case .listing(let ids, let blocked):
+        let result = try plan.listing(ids, blocked: blocked, history: history)
+        guard request.arguments["memory"] == true, let tabs = result["tabs"]?.array else {
+          reply(request.id, c, result: result)
+          return
+        }
+        memory(tabs.compactMap { $0["asleep"] == false ? $0["id"]?.string : nil }) { [weak self, weak c] readings in
+          guard let self, let c else { return }
+          let rows: [JSONValue] = tabs.map { tab in
+            guard var row = tab.object, let id = row["id"]?.string, let bytes = readings[id] else { return tab }
+            row["bytes"] = .number(bytes)
+            return .object(row)
+          }
+          self.reply(request.id, c, result: ["tabs": .array(rows), "blockedProfiles": JSONValue(blocked)])
+        }
+      case .preview: reply(request.id, c, result: .object(plan.receipt))
+      case .sleep(let ids):
+        guard let sleep = HeavyTabs.controlSleep else { fail(.denied); return }
+        Task { @MainActor [weak self, weak c] in
+          guard let self, let c else { return }
+          var slept = [String]()
+          for id in ids {
+            guard c.allowed(), let tab = self.state()?.tabs[id], tab.profileId == snapshot.tabs[id]?.profileId,
+              tab.windowId == snapshot.tabs[id]?.windowId, tab.lastActiveAt == snapshot.tabs[id]?.lastActiveAt else { continue }
+            if await sleep(id, c.allowed) { slept.append(id) }
+          }
+          if handler == .sleep_tab && slept.isEmpty { self.reply(request.id, c, error: .denied); return }
+          var result = plan.receipt
+          result["ids"] = JSONValue(slept)
+          self.reply(request.id, c, result: .object(result))
+        }
+      case .reload(let id):
+        guard reload(id, request.arguments["bypass_cache"] == true) else { fail(.no_page); return }
+        reply(request.id, c, result: ["success": true, "id": .string(id)])
+      case .sidebar(let args):
+        guard let store = workspace(), store.state == snapshot else { fail(.denied); return }
+        var result = try store.cliSidebar(args).object ?? [:]
+        result["success"] = true
+        changed(snapshot, store.state, nil)
+        reply(request.id, c, result: .object(result))
+      case .commands(let commands, let knownID):
+        guard let store = workspace(), store.state == snapshot else { fail(.denied); return }
+        let commit = try store.dispatch(commands)
+        var result = plan.receipt
+        let id = knownID ?? commit.result?.string
+        if let id { result["id"] = .string(id) }
+        changed(snapshot, store.state, handler == .new_window && request.arguments["focus"] == true ? id : plan.focus)
+        reply(request.id, c, result: .object(result))
+      }
+    } catch { fail(error as? ControlRefusal ?? .not_found) }
+  }
+
+  private func serve(_ page: ControlPage, _ request: ControlWire.Request, _ c: Connection) {
+    guard page.url.unicodeScalars.count <= 8192 else { reply(request.id, c, error: .too_large); return }
     switch request.command {
-    case "current_url":
-      guard page.url.unicodeScalars.count <= 8192 else { fail(.too_large); return }
-      reply(request.id, c, result: ["url": .string(page.url)])
-    case "current_text":
+    case "current_url": reply(request.id, c, result: ["url": .string(page.url)])
+    case "screenshot_tab":
+      picture(page.id) { [weak self, weak c] data in
+        guard let self, let c else { return }
+        guard let data else { self.reply(request.id, c, error: .no_page); return }
+        guard data.count <= 2097152 else { self.reply(request.id, c, error: .too_large); return }
+        self.reply(request.id, c, result: ["mimeType": "image/png", "data": .string(data.base64EncodedString())])
+      }
+    default:
       text(page.id) { [weak self, weak c] value in
         guard let self, let c else { return }
         guard let value else { self.reply(request.id, c, error: .no_page); return }
@@ -239,9 +334,13 @@ public final class ControlSocket {
         var end = prefix.endIndex
         while end != value.endIndex && value.utf8[end] & 0xc0 == 0x80 { end = value.utf8.index(before: end) }
         let text = String(decoding: value.utf8[..<end], as: UTF8.self)
-        self.reply(request.id, c, result: ["text": .string(text), "truncated": .bool(end != value.endIndex)])
+        var result: JSONObject = ["text": .string(text), "truncated": .bool(end != value.endIndex)]
+        if request.command == "read_tab" {
+          result["url"] = .string(page.url)
+          result["title"] = .string(String((self.state()?.tabs[page.id]?.title ?? "").unicodeScalars.prefix(4096)))
+        }
+        self.reply(request.id, c, result: .object(result))
       }
-    default: fail(.unsupported)
     }
   }
 
@@ -250,7 +349,10 @@ public final class ControlSocket {
     if let error { body["error"] = ["code": .string(error.rawValue)] }
     else { body["result"] = result }
     let data = Data(JSONValue.object(body).text().utf8)
-    guard data.count <= wire.responseLimit else { closeConnection(c); return }
+    guard data.count <= wire.responseLimit else {
+      if error == nil { reply(id, c, error: .too_large) } else { closeConnection(c) }
+      return
+    }
     c.buffer = withUnsafeBytes(of: UInt32(data.count).bigEndian) { Data($0) }
     c.buffer.append(data)
     flush(c)

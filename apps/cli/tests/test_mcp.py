@@ -21,7 +21,7 @@ def inventory():
         "operation": "sidebar.list",
         "profiles": [{"id": "default", "name": "Personal"}, {"id": "work", "name": "Work"}],
         "windows": [{"id": "w1", "profileId": "default", "tabIds": ["a", "b"]}, {"id": "w2", "profileId": "work", "tabIds": ["c"]}],
-        "tabs": [{"id": "a", "profileId": "default", "windowId": "w1"}, {"id": "b", "profileId": "default", "windowId": "w1"}, {"id": "c", "profileId": "work", "windowId": "w2"}],
+        "tabs": [{"id": "a", "targetId": "page1", "profileId": "default", "windowId": "w1"}, {"id": "b", "profileId": "default", "windowId": "w1"}, {"id": "c", "targetId": "page2", "profileId": "work", "windowId": "w2"}],
         "groups": [{"id": "g1", "profileId": "default", "windowId": "w1", "tabIds": ["a", "b"]}],
         "folders": [{"id": "f1", "profileId": "default", "windowId": "w1", "tabIds": ["a", "b"]}],
         "more": {},
@@ -90,14 +90,14 @@ class Tools(unittest.IsolatedAsyncioTestCase):
 
     async def test_tabs_memory_and_no_exec(self):
         value = await self.call("list_tabs")
-        self.assertEqual(value, self.rows)
+        self.assertEqual(value, [dict(self.rows[0], id="a"), dict(self.rows[1], id="c")])
         self.assertNotIn("exec", [tool["name"] for tool in mcp_tools.tools(True)])
         with self.assertRaises(mcp_tools.ToolError):
             await self.call("exec", {"code": "print(1)"}, actions=True)
 
     async def test_actions_are_absent_and_refused_without_flag(self):
         self.assertEqual({tool["name"] for tool in mcp_tools.tools(False)}, {"list_tabs", "list_sidebar", "read_tab", "screenshot_tab", "search_history"})
-        for name, args in (("open_tab", {"url": "https://example.com"}), ("navigate_tab", {"target_id": "page1", "url": "https://example.com"}), ("close_tab", {"target_id": "page1"}), ("sidebar_edit", {"operation": "tab.pin", "id": "a", "dry_run": True})):
+        for name, args in (("open_tab", {"url": "https://example.com"}), ("navigate_tab", {"id": "a", "url": "https://example.com"}), ("close_tab", {"id": "a"}), ("sidebar_edit", {"operation": "tab.pin", "id": "a", "dry_run": True})):
             with self.subTest(name=name), self.assertRaises(mcp_tools.ToolError):
                 await self.call(name, args)
         self.assertEqual(Connection.instances, [])
@@ -134,22 +134,39 @@ class Tools(unittest.IsolatedAsyncioTestCase):
         value = await self.call("delete_group", {"id": "g1", "dry_run": False}, actions=True)
         self.assertFalse(value["dryRun"])
 
+    async def test_sleeping_read_never_attaches(self):
+        with self.assertRaisesRegex(mcp_tools.ToolError, "asleep"):
+            await self.call("read_tab", {"id": "c"})
+        self.assertFalse(any(method == "Target.attachToTarget" for connection in Connection.instances for method, _, _ in connection.sent))
+
+    async def test_canonical_id_is_required_and_unmapped_sleep_does_not_attach(self):
+        state = inventory()
+        state["tabs"][1]["asleep"] = True
+        Connection.responses["Solara.sidebar"] = state
+        with self.assertRaises(mcp_tools.ToolError):
+            await self.call("read_tab", {"target_id": "page1"})
+        with self.assertRaises(mcp_tools.ToolError):
+            await self.call("read_tab", {"id": "page1"})
+        with self.assertRaisesRegex(mcp_tools.ToolError, "asleep"):
+            await self.call("read_tab", {"id": "b"})
+        self.assertFalse(any(method == "Target.attachToTarget" for connection in Connection.instances for method, _, _ in connection.sent))
+
     async def test_repeated_close_is_a_noop(self):
-        await self.call("close_tab", {"target_id": "page1"}, actions=True)
+        await self.call("close_tab", {"id": "a"}, actions=True)
         self.rows.clear()
-        value = await self.call("close_tab", {"target_id": "page1"}, actions=True)
+        value = await self.call("close_tab", {"id": "a"}, actions=True)
         self.assertEqual(value, {"success": True, "alreadyClosed": True})
         closes = [method for connection in Connection.instances for method, _, _ in connection.sent if method == "Target.closeTarget"]
         self.assertEqual(len(closes), 1)
 
     async def test_close_outside_scope_cannot_act(self):
         with self.assertRaises(mcp_tools.ToolError):
-            await self.call("close_tab", {"target_id": "page2"}, actions=True, profiles=["Personal"])
+            await self.call("close_tab", {"id": "c"}, actions=True, profiles=["Personal"])
         self.assertFalse(any(method == "Target.closeTarget" for connection in Connection.instances for method, _, _ in connection.sent))
 
     async def test_scoped_tabs_accept_name_or_id_and_unknown_is_empty(self):
         for profiles in (["Personal"], ["default"]):
-            self.assertEqual(await self.call("list_tabs", profiles=profiles), self.rows[:1])
+            self.assertEqual(await self.call("list_tabs", profiles=profiles), [dict(self.rows[0], id="a")])
         self.assertEqual(await self.call("list_tabs", profiles=["missing"]), [])
 
     async def test_duplicate_name_scope_fails_closed_for_targets(self):
@@ -172,7 +189,7 @@ class Tools(unittest.IsolatedAsyncioTestCase):
         Connection.responses["Solara.sidebar"] = state
         self.assertEqual(await self.call("list_tabs", profiles=["default"]), [])
         with self.assertRaises(mcp_tools.ToolError):
-            await self.call("read_tab", {"target_id": "page1"}, profiles=["default"])
+            await self.call("read_tab", {"id": "a"}, profiles=["default"])
 
     async def test_incomplete_profile_inventory_cannot_authorize_sidebar_or_history(self):
         state = inventory()
@@ -208,7 +225,7 @@ class Tools(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("incognito:", json.dumps(value))
 
     async def test_read_uses_accessibility_without_script_and_closes_connection(self):
-        value = await self.call("read_tab", {"target_id": "page1"})
+        value = await self.call("read_tab", {"id": "a"})
         self.assertEqual(value["text"], "Hello hostile world")
         self.assertEqual(value["title"], "One")
         methods = [method for connection in Connection.instances for method, _, _ in connection.sent]
@@ -217,9 +234,9 @@ class Tools(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(connection.closed for connection in Connection.instances))
 
     async def test_page_read_refuses_unlisted_or_excluded_target(self):
-        for target in ("private-target", "page2"):
+        for target in ("private-target", "c"):
             with self.subTest(target=target), self.assertRaises(mcp_tools.ToolError):
-                await self.call("read_tab", {"target_id": target}, profiles=["Personal"])
+                await self.call("read_tab", {"id": target}, profiles=["Personal"])
 
     async def test_read_rechecks_profile_before_releasing_content(self):
         calls = 0
@@ -231,26 +248,26 @@ class Tools(unittest.IsolatedAsyncioTestCase):
 
         with mock.patch.object(mcp_tools.tab_memory, "read", new=changing):
             with self.assertRaises(mcp_tools.ToolError):
-                await self.call("read_tab", {"target_id": "page1"})
+                await self.call("read_tab", {"id": "a"})
 
     async def test_exact_text_cap_marks_omitted_nodes(self):
         Connection.responses["Accessibility.getFullAXTree"] = {"nodes": [{"role": {"value": "StaticText"}, "name": {"value": text}} for text in ("x" * 32768, "hidden tail")]}
-        value = await self.call("read_tab", {"target_id": "page1"})
+        value = await self.call("read_tab", {"id": "a"})
         envelope = json.loads(mcp.tool_result(value)["content"][0]["text"])
         self.assertTrue(envelope["truncated"])
 
     async def test_screenshot_png_and_cap(self):
-        image = await self.call("screenshot_tab", {"target_id": "page1"})
+        image = await self.call("screenshot_tab", {"id": "a"})
         self.assertIsInstance(image, mcp_tools.Screenshot)
-        self.assertEqual(image.metadata["target_id"], "page1")
+        self.assertEqual(image.metadata["id"], "a")
         Connection.responses["Page.captureScreenshot"] = {"data": base64.b64encode(b"x" * (mcp_tools.MAX_IMAGE_BYTES + 1)).decode()}
         with self.assertRaises(mcp_tools.ToolError):
-            await self.call("screenshot_tab", {"target_id": "page1"})
+            await self.call("screenshot_tab", {"id": "a"})
 
     async def test_open_navigate_close(self):
         self.assertEqual(await self.call("open_tab", {"url": "https://example.com"}, actions=True), {"targetId": "created"})
-        await self.call("navigate_tab", {"target_id": "page1", "url": "https://example.com/next"}, actions=True)
-        self.assertEqual(await self.call("close_tab", {"target_id": "page1"}, actions=True), {"success": True})
+        await self.call("navigate_tab", {"id": "a", "url": "https://example.com/next"}, actions=True)
+        self.assertEqual(await self.call("close_tab", {"id": "a"}, actions=True), {"success": True})
         commands = [item for connection in Connection.instances for item in connection.sent]
         self.assertIn(("Target.createTarget", {"url": "https://example.com", "background": True}, None), commands)
         self.assertIn(("Page.navigate", {"url": "https://example.com/next"}, "session1"), commands)

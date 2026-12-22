@@ -1251,7 +1251,7 @@ enum ProbeHostB {
       return ["ok": true]
     case "menuCommand", "workspaceCommand":
       guard let command = args["command"] as? String,
-        ["autofill", "copyQuoteLink", "copyUrl", "copyUrlAsMarkdown", "emailPageLocation", "forceReload", "historyOffset",
+        ["autofill", "copyQuoteLink", "copyUrl", "copyTabId", "copyUrlAsMarkdown", "emailPageLocation", "forceReload", "historyOffset",
          "openBookmark", "openFile", "returnToPinnedUrl", "toggleMute", "togglePageEngine", "viewSource", "zoomIn", "zoomOut", "zoomReset",
          "toggleSidebarIconsOnly", "cast", "devTools", "toggleDevTools", "switchProfile", "openLibraryPage", "bookmarkPage", "bookmarkAllTabs", "showHistory", "manageBookmarks", "findInPage", "findNext", "findPrevious", "findAndReplace", "jumpToSelection", "noSuchCommand",
          "focusCommandBar", "searchTabs", "tabSwitcher", "newTab", "newWindow", "newLittleSolara",

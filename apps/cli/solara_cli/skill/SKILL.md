@@ -25,7 +25,7 @@ to find native sidebar IDs, then `solara tab`,
 
 Use `--profiles Work,Personal` to scope profile names or IDs. Scoped tab creation is refused because the control
 path cannot select its profile atomically. Private profiles stay excluded. Incomplete or ambiguous profile
-inventories fail closed. Sidebar IDs differ from DevTools `target_id` values.
+inventories fail closed. Pass the Solara `id` from the listing to every tab command.
 
 Preview registration with `solara mcp install --target claude-code|codex|cursor --dry-run`, then repeat without
 `--dry-run` to write the read-only registration. `--project` selects project configuration; existing changed
@@ -100,16 +100,11 @@ solara tabs --json
 solara exec --json 'await tab_memory()'
 ```
 
-`solara tabs` lists actual Chromium tabs in normal profiles across windows, including sleeping tabs without waking
-them. Restored sidebar tabs not yet instantiated in Chromium may be absent. Use `solara sidebar` for saved sidebar
-IDs and titles, subject to its listing caps. The memory table sorts largest first, in decimal MB/GB. `—` means asleep; `?` means awake with no reading. The footer
-sums available tab readings, not whole-browser memory; it says `Known total` when an awake reading is missing.
-`--full` keeps whole URLs; the normal table shortens columns to terminal width. Private, guest and system profiles
-are excluded.
-
-`--json` and `await tab_memory()` return the original-order list with `targetId`, `title`, `url`, `profile`,
-`discarded` and unrounded `bytes` (`null` when asleep or unavailable). `title` is Chromium's page title, not a custom
-sidebar name; titles and URLs are unshortened. This is attributed private footprint, not JavaScript heap size or a renderer total repeated per tab. Measurements can change between
+`solara tabs` lists Solara IDs in permitted normal profiles without waking sleeping tabs. Use
+`solara tabs --memory --json` for exact byte counts. Sleeping and unavailable readings are null.
+In the table, `—` means asleep and `?` means awake with no reading. The footer sums known readings.
+The separate `await tab_memory()` helper returns Chromium target IDs for use within exec only.
+This is attributed private footprint, not JavaScript heap size or a renderer total repeated per tab. Measurements can change between
 requests. Both use the token control path, accept `--data-dir DIR` on their command, and refuse `--port`, `--ws`
 and `$SOLARA_CDP_URL`. An engine without the tab-memory endpoint reports an error.
 

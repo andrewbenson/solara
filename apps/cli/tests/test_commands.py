@@ -1,3 +1,4 @@
+from legacy_routes import legacy_routes
 import contextlib
 import io
 import unittest
@@ -7,6 +8,9 @@ from solara_cli.cli import build_parser, main
 
 
 class CommandParserTests(unittest.TestCase):
+    def setUp(self):
+        legacy_routes(self, "list_profiles", "open_tab", "reload_tab", "pin_tab")
+
     def parse(self, *arguments):
         with contextlib.redirect_stderr(io.StringIO()):
             return build_parser().parse_args(arguments)

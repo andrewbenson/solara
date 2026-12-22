@@ -128,8 +128,10 @@ final class NativeTabSleep {
   private func publishRunning() {
     let runner = runner
     if runner.isRunning {
+      HeavyTabs.controlSleep = { id, allowed in await runner.sleepOnRequest(id, allowed: allowed) }
       HeavyTabs.sleep = { (id: String) async -> Bool in await runner.sleepOnRequest(id) }
     } else {
+      HeavyTabs.controlSleep = nil
       HeavyTabs.sleep = nil
     }
     let now = isRunning

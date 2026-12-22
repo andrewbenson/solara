@@ -14,6 +14,14 @@ struct SettingsSearchTests {
   func ids(_ query: String) -> [String] { hits(query).map(\.entry.id) }
   func first(_ query: String) -> String? { ids(query).first }
 
+  @Test func agentsAndTerminalFindLocalAccess() {
+    #expect(first("agents")?.hasPrefix("agents.") == true)
+    #expect(ids("developer").contains("agents.profiles"))
+    #expect(ids("terminal").contains("agents.terminal"))
+    #expect(first("solara exec") == "agents.exec")
+    #expect(SettingsPane.sidebarOrder.map(\.rawValue).filter { $0 == "agents" }.count == 1)
+  }
+
   @Test func synonymsFindTheSettingTheyStandFor() {
     #expect(first("cookies") == "privacy.blockCookieBanners")
     #expect(first("dark") == "appearance.theme")
@@ -97,8 +105,8 @@ struct SettingsSearchTests {
     #expect(SettingsSearch.normalize("--") == "")
   }
 
-  @Test func theIndexHas126RowsWithUniqueIds() {
-    #expect(index.entries.count == 126)
+  @Test func theIndexHas130RowsWithUniqueIds() {
+    #expect(index.entries.count == 130)
     #expect(Set(index.entries.map(\.id)).count == index.entries.count)
   }
 
@@ -199,6 +207,7 @@ struct SettingsSearchTests {
     case .shortcuts: "ShortcutsPane"
     case .liveFolders: "LiveFoldersPane"
     case .calendar: "CalendarPane"
+    case .agents: "AgentsPane"
     case .advanced: "AdvancedPane"
     case .about: "AboutPane"
     }

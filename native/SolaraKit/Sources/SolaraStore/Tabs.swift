@@ -581,7 +581,7 @@ extension Session {
     set(state)
   }
 
-  public func duplicateTab(_ id: String) -> String? {
+  public func duplicateTab(_ id: String, background: Bool = false) -> String? {
     let s = state
     guard let source = s.tabs[id] else { return nil }
     let w = s.windows[source.windowId]!
@@ -591,6 +591,7 @@ extension Session {
     o.url = source.url.isEmpty ? nil : source.url
     o.profileId = source.profileId
     o.snapshot = snap
+    o.background = background
     o.index = w.tabIds.jsIndexOf(id) + 1
     o.adoptId = source.url.isEmpty ? nil : "clone:\(id)"
     let (next, copy) = withNewTab(s, w.id, o)

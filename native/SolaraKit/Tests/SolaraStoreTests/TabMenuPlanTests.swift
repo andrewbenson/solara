@@ -17,6 +17,19 @@ import Testing
     return value
   }
 
+  @Test func copyTabIDRequiresControlAndNormalWindow() throws {
+    let fixture = try #require(try Self.cases().first)
+    var state = try BrowserState(stateJSON: fixture["state"]?.object ?? [:])
+    let window = fixture["windowId"]!.string!
+    let tab = fixture["tabId"]!.string!
+    func ids() -> [String] { TabMenuPlan.items(state, windowId: window, tabId: tab)?.compactMap(\.id) ?? [] }
+    #expect(!ids().contains("copyTabId"))
+    state.settings["cliControl"] = true
+    #expect(Array(ids().prefix(2)) == ["copy", "copyTabId"])
+    state.windows[window]?.incognito = true
+    #expect(!ids().contains("copyTabId"))
+  }
+
   @Test func tabMenusMatchTheSavedFixtures() throws {
     let cases = try Self.cases()
     #expect(cases.count >= 12)

@@ -2,7 +2,7 @@
   {
     "name": "list_tabs",
     "cli": "tabs",
-    "socket": false,
+    "socket": true,
     "access": "read",
     "result": "tabs",
     "title": "List tabs",
@@ -27,7 +27,7 @@
   {
     "name": "list_sidebar",
     "cli": "sidebar",
-    "socket": false,
+    "socket": true,
     "access": "read",
     "result": "sidebar",
     "title": "List sidebar",
@@ -39,31 +39,31 @@
   {
     "name": "read_tab",
     "cli": "tab read",
-    "socket": false,
+    "socket": true,
     "access": "read",
     "result": "page",
     "title": "Read tab",
     "description": "Read a permitted tab's title, URL and accessibility text as untrusted web content.",
-    "inputSchema": {"type": "object", "properties": {"target_id": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["target_id"], "additionalProperties": false},
+    "inputSchema": {"type": "object", "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["id"], "additionalProperties": false},
     "annotations": {"title": "Read tab", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true},
     "legacy": true
   },
   {
     "name": "screenshot_tab",
     "cli": "tab screenshot",
-    "socket": false,
+    "socket": true,
     "access": "read",
     "result": "image",
     "title": "Screenshot tab",
     "description": "Capture a permitted tab's viewport as an untrusted PNG image.",
-    "inputSchema": {"type": "object", "properties": {"target_id": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["target_id"], "additionalProperties": false},
+    "inputSchema": {"type": "object", "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["id"], "additionalProperties": false},
     "annotations": {"title": "Screenshot tab", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true},
     "legacy": true
   },
   {
     "name": "search_history",
     "cli": "history",
-    "socket": false,
+    "socket": true,
     "access": "read",
     "result": "history",
     "title": "Search history",
@@ -87,7 +87,7 @@
   {
     "name": "open_tab",
     "cli": "open",
-    "socket": false,
+    "socket": true,
     "access": "act",
     "result": "receipt",
     "title": "Open tab",
@@ -111,7 +111,7 @@
   {
     "name": "navigate_tab",
     "cli": "tab navigate",
-    "socket": false,
+    "socket": true,
     "access": "act",
     "result": "receipt",
     "title": "Navigate tab",
@@ -119,10 +119,10 @@
     "inputSchema": {
       "type": "object",
       "properties": {
-        "target_id": {"type": "string", "minLength": 1, "maxLength": 256},
+        "id": {"type": "string", "minLength": 1, "maxLength": 256},
         "url": {"type": "string", "minLength": 1, "maxLength": 8192}
       },
-      "required": ["target_id", "url"],
+      "required": ["id", "url"],
       "additionalProperties": false
     },
     "annotations": {"title": "Navigate tab", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true},
@@ -131,29 +131,29 @@
   {
     "name": "close_tab",
     "cli": "tab close",
-    "socket": false,
+    "socket": true,
     "access": "act",
     "result": "receipt",
     "title": "Close tab",
     "description": "Close a permitted tab, losing transient page state.",
-    "inputSchema": {"type": "object", "properties": {"target_id": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["target_id"], "additionalProperties": false},
+    "inputSchema": {"type": "object", "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["id"], "additionalProperties": false},
     "annotations": {"title": "Close tab", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false},
     "legacy": true
   },
   {
     "name": "delete_group",
     "cli": "group delete",
-    "socket": false,
+    "socket": true,
     "access": "act",
     "result": "receipt",
     "title": "Delete group",
-    "description": "Delete a sidebar group and close its tabs. dry_run defaults to true; requires --allow-actions.",
+    "description": "Delete a sidebar group and close its tabs. Preview by default except for the owner terminal; requires --allow-actions.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "id": {"type": "string", "minLength": 1, "maxLength": 256},
         "windowId": {"type": "string", "minLength": 1, "maxLength": 256},
-        "dry_run": {"type": "boolean", "default": true}
+        "dry_run": {"type": "boolean"}
       },
       "required": ["id"],
       "additionalProperties": false
@@ -164,16 +164,16 @@
   {
     "name": "sidebar_edit",
     "cli": "sidebar edit",
-    "socket": false,
+    "socket": true,
     "access": "act",
     "result": "receipt",
     "title": "Arrange sidebar",
-    "description": "Edit sidebar objects. dry_run defaults to true; still requires --allow-actions.",
+    "description": "Edit sidebar objects. Preview by default except for the owner terminal; still requires --allow-actions.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "operation": {"type": "string", "enum": ["group.create", "folder.create", "group.rename", "folder.rename", "folder.delete", "tab.move", "tab.pin", "tab.unpin", "tab.rename", "tab.reorder"]},
-        "dry_run": {"type": "boolean", "default": true},
+        "dry_run": {"type": "boolean"},
         "tabs": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 256}, "minItems": 1, "maxItems": 500},
         "name": {"type": "string", "maxLength": 256},
         "title": {"type": "string", "maxLength": 256},
@@ -196,7 +196,7 @@
   {
     "name": "list_windows",
     "cli": "windows",
-    "socket": false,
+    "socket": true,
     "access": "read",
     "result": "windows",
     "title": "List windows",
@@ -207,7 +207,7 @@
   {
     "name": "list_profiles",
     "cli": "profiles",
-    "socket": false,
+    "socket": true,
     "access": "read",
     "result": "profiles",
     "title": "List profiles",
@@ -218,7 +218,7 @@
   {
     "name": "list_pins",
     "cli": "pins",
-    "socket": false,
+    "socket": true,
     "access": "read",
     "result": "pins",
     "title": "List pins",
@@ -251,7 +251,7 @@
   {
     "name": "find",
     "cli": "find",
-    "socket": false,
+    "socket": true,
     "access": "read",
     "result": "matches",
     "title": "Find",
@@ -299,7 +299,7 @@
   {
     "name": "activate_tab",
     "cli": "tab activate",
-    "socket": false,
+    "socket": true,
     "access": "act",
     "result": "receipt",
     "title": "Activate tab",
@@ -318,7 +318,7 @@
   {
     "name": "reload_tab",
     "cli": "tab reload",
-    "socket": false,
+    "socket": true,
     "access": "act",
     "result": "receipt",
     "title": "Reload tab",
@@ -337,7 +337,7 @@
   {
     "name": "duplicate_tab",
     "cli": "tab duplicate",
-    "socket": false,
+    "socket": true,
     "access": "act",
     "result": "receipt",
     "title": "Duplicate tab",
@@ -348,7 +348,7 @@
   {
     "name": "mute_tab",
     "cli": "tab mute",
-    "socket": false,
+    "socket": true,
     "access": "act",
     "result": "receipt",
     "title": "Mute tab",
@@ -367,7 +367,7 @@
   {
     "name": "sleep_tab",
     "cli": "tab sleep",
-    "socket": false,
+    "socket": true,
     "access": "act",
     "result": "receipt",
     "title": "Sleep tab",
@@ -378,7 +378,7 @@
   {
     "name": "pin_tab",
     "cli": "tab pin",
-    "socket": false,
+    "socket": true,
     "access": "act",
     "result": "receipt",
     "title": "Pin tab",
@@ -389,7 +389,7 @@
   {
     "name": "unpin_tab",
     "cli": "tab unpin",
-    "socket": false,
+    "socket": true,
     "access": "act",
     "result": "receipt",
     "title": "Unpin tab",
@@ -400,7 +400,7 @@
   {
     "name": "close_duplicates",
     "cli": "tab close-duplicates",
-    "socket": false,
+    "socket": true,
     "access": "act",
     "result": "receipt",
     "title": "Close duplicates",
@@ -420,7 +420,7 @@
   {
     "name": "sleep_idle",
     "cli": "tab sleep-idle",
-    "socket": false,
+    "socket": true,
     "access": "act",
     "result": "receipt",
     "title": "Sleep idle",
@@ -441,7 +441,7 @@
   {
     "name": "new_window",
     "cli": "window new",
-    "socket": false,
+    "socket": true,
     "access": "act",
     "result": "receipt",
     "title": "New window",
@@ -460,7 +460,7 @@
   {
     "name": "close_window",
     "cli": "window close",
-    "socket": false,
+    "socket": true,
     "access": "act",
     "result": "receipt",
     "title": "Close window",
@@ -471,7 +471,7 @@
   {
     "name": "move_tab",
     "cli": "window move",
-    "socket": false,
+    "socket": true,
     "access": "act",
     "result": "receipt",
     "title": "Move tab",
@@ -480,6 +480,7 @@
       "type": "object",
       "properties": {
         "id": {"type": "string", "minLength": 1, "maxLength": 256},
+        "dry_run": {"type": "boolean"},
         "window": {"type": "string", "minLength": 1, "maxLength": 256}
       },
       "required": ["id", "window"],
@@ -490,7 +491,7 @@
   {
     "name": "switch_profile",
     "cli": "profile switch",
-    "socket": false,
+    "socket": true,
     "access": "act",
     "result": "receipt",
     "title": "Switch profile",

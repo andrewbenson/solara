@@ -12,9 +12,9 @@ public struct CopyLinkPlan: Equatable, Sendable {
   public let offerQuote: Bool
 }
 public enum CopyLinkCommand {
-  public static let commands: Set<String> = ["copyUrl", "copyUrlAsMarkdown", "copyQuoteLink", "share"]
+  public static let commands: Set<String> = ["copyUrl", "copyTabId", "copyUrlAsMarkdown", "copyQuoteLink", "share"]
   public static func plan(_ command: String, windowId: String?, state: BrowserState, closing: Set<String>, tabId explicit: String? = nil, ids: [String]? = nil, groupId: String? = nil) -> CopyLinkPlan? {
-    let route = CommandRoute.resolve(command == "copyQuoteLink" ? "copyUrl" : command, windowId: windowId, state: state, closing: closing)
+    let route = CommandRoute.resolve((command == "copyQuoteLink" || command == "copyTabId") ? "copyUrl" : command, windowId: windowId, state: state, closing: closing)
     guard commands.contains(command), let windowId = route.windowId, !closing.contains(windowId),
       let window = state.windows[windowId], let tabId = explicit ?? route.tabId,
       let tab = state.tabs[tabId], tab.windowId == windowId, tab.profileId == window.profileId else { return nil }
@@ -27,6 +27,12 @@ public enum CopyLinkCommand {
     let group = groupId.flatMap { state.groups[$0] }
     if groupId != nil && (group?.windowId != windowId || group?.profileId != window.profileId) { return nil }
     let requested = group?.tabIds ?? ids ?? (multi ? selected : [tabId])
+    if command == "copyTabId" {
+      guard TabMenuPlan.allowsCopyID(state), !window.incognito, !Ids.isIncognitoProfile(tab.profileId),
+        !requested.isEmpty, requested.allSatisfy({ state.tabs[$0]?.windowId == windowId && state.tabs[$0]?.profileId == tab.profileId }) else { return nil }
+      return CopyLinkPlan(windowId: windowId, tabId: tabId, url: tab.url, text: requested.joined(separator: "\n"),
+        count: requested.count, title: requested.count == 1 ? "Copied Tab ID" : "Copied \(requested.count) Tab IDs", offerQuote: false)
+    }
     let tabs = requested.compactMap { state.tabs[$0] }.filter { $0.windowId == windowId && $0.profileId == window.profileId && !$0.url.isEmpty }
     let lines = tabs.map { markdown ? self.markdown(title: label($0, fallback: requested.count > 1 || ids != nil || groupId != nil), url: $0.url) : cleanUrl($0.url) }
     let text = markdown && lines.count > 1 ? lines.map { "- \($0)" }.joined(separator: "\n") : lines.joined(separator: "\n")

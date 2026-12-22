@@ -66,10 +66,13 @@ def current(field, *flags):
                             cwd=cli, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
 
-def update(level="read", enabled=True):
+def update(level="read", enabled=True, profiles=None):
     data = json.loads(policy.read_bytes())
     data["enabled"] = enabled
+    data["clients"]["terminal"]["cap"] = "act"
     data["profiles"]["default"]["level"] = level
+    for profile, access in (profiles or {}).items():
+        data["profiles"][profile]["level"] = access
     temp = root / "next"
     temp.touch(mode=0o600)
     temp.write_text(json.dumps(data))
@@ -101,7 +104,8 @@ class Listener(unittest.TestCase):
             subprocess.run(["node", "--input-type=module", "-e",
                             "import {session} from './scripts/lib/instance.mjs'; console.log(JSON.stringify(session({tabs:[{id:'a',url:process.argv[1]}]})))", cls.url],
                            cwd=repo, check=True, stdout=stream)
-        subprocess.run([ac, "launch", app, "--session", fixture, "--data", root, "--onboarded", "--env", "SOLARA_TEST_AGENTS=1"], check=True, timeout=540)
+        subprocess.run([ac, "launch", app, "--session", fixture, "--data", root, "--onboarded", "--env", "SOLARA_TEST_AGENTS=1",
+                        "--env", "SOLARA_LIVE_MOCK=http://127.0.0.1:1"], check=True, timeout=540)
         cls.addClassCleanup(subprocess.run, [ac, "quit", root], check=True, timeout=60)
 
     def read(self, field, *flags, denied=False):
@@ -137,6 +141,109 @@ class Listener(unittest.TestCase):
         for field, expected in [("url", self.url), ("text", "Example page")]:
             self.assertEqual(self.read(field), expected + "\n")
             self.assertEqual(json.loads(self.read(field, "--json"))[field], expected)
+
+    def invoke(self, *words, error=None):
+        result = subprocess.run([sys.executable, "-m", "solara_cli", *words, "--json", "--data-dir", root],
+                                cwd=cli, capture_output=True, text=True, timeout=35)
+        if error:
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(result.stderr.strip(), protocol["errors"][error])
+            return
+        self.assertEqual(result.returncode, 0, str(words) + result.stderr)
+        return json.loads(result.stdout)
+
+    def test_04_copy_ids(self):
+        def probe(action, **options):
+            data = json.dumps(dict(action=action, windowId="w1", **options))
+            return json.loads(subprocess.check_output([ac, "probe", root, "driver.b", data], timeout=20))
+        tab = json.loads(command("newTab", "w1", {"url": self.url + "copy", "background": True}))
+        probe("linkCommand", operation="begin")
+        try:
+            probe("menuCommand", command="copyTabId")
+            self.assertEqual(probe("linkCommand", operation="read")["events"], ["a"])
+            probe("menuCommand", command="copyTabId", argument=json.dumps({"ids": ["a", tab]}))
+            self.assertEqual(probe("linkCommand", operation="read")["events"], ["a", "a\n" + tab])
+        finally:
+            probe("linkCommand", operation="end")
+            command("closeTabs", [tab])
+
+    def test_04_handlers(self):
+        self.open("")
+        self.assertEqual(self.invoke("tabs")["tabs"][0]["id"], "a")
+        memory = self.invoke("tabs", "--memory")["tabs"][0]
+        self.assertIn("bytes", memory)
+        self.assertEqual(memory["id"], "a")
+        self.assertEqual(self.invoke("windows")["windows"][0]["id"], "w1")
+        self.assertEqual(self.invoke("profiles")["profiles"][0]["id"], "default")
+        self.assertEqual(self.invoke("sidebar")["tabs"][0]["id"], "a")
+        self.assertEqual(self.invoke("pins")["pins"], [])
+        self.assertIn("history", self.invoke("history"))
+        self.assertEqual(self.invoke("find", "127.0.0.1", "--tabs")["matches"][0]["id"], "a")
+        self.assertEqual(self.invoke("tab", "read", "a")["text"], "Example page")
+        self.assertTrue(self.invoke("tab", "screenshot", "a")["data"].startswith("iVBOR"))
+        self.invoke("tab", "close", "a", error="denied")
+        update("act")
+        try:
+            call = self.invoke
+            tab = call("open", self.url + "second")["id"]
+            self.assertEqual(self.read("url").strip(), self.url)
+            call("tab", "activate", tab)
+            wait(lambda: current("url").communicate(timeout=5)[0].strip() == self.url + "second")
+            call("tab", "navigate", tab, self.url + "next")
+            wait(lambda: current("url").communicate(timeout=5)[0].strip() == self.url + "next")
+            call("tab", "reload", tab, "--bypass-cache")
+            call("tab", "mute", tab)
+            call("tab", "pin", tab)
+            self.assertIn(tab, [row["id"] for row in call("pins")["pins"]])
+            call("tab", "unpin", tab)
+            duplicate = call("tab", "duplicate", tab)["id"]
+            preview = call("tab", "close-duplicates")
+            self.assertTrue(preview["dryRun"])
+            self.assertIn(duplicate, preview["ids"])
+            self.assertEqual(call("tab", "close-duplicates", "--apply")["ids"], preview["ids"])
+            call("tab", "close", duplicate, error="not_found")
+            self.assertTrue(call("tab", "sleep-idle")["dryRun"])
+            self.assertFalse(call("tab", "sleep-idle", "--apply")["dryRun"])
+            call("tab", "activate", "a")
+            call("tab", "sleep", tab)
+            call("tab", "read", tab, error="asleep")
+            self.assertIn(tab, [row["id"] for row in call("tabs", "--asleep")["tabs"]])
+            second = call("window", "new")["id"]
+            call("window", "move", tab, second, "--dry-run")
+            self.assertIn(tab, [row["id"] for row in call("tabs", "--window", "w1")["tabs"]])
+            call("window", "move", tab, second)
+            self.assertIn(tab, [row["id"] for row in call("tabs", "--window", second)["tabs"]])
+            other = json.loads(command("createProfile", {"name": "Hidden fixture"}))
+            wait(lambda: other in json.loads(policy.read_bytes())["profiles"])
+            update("act", profiles={other: "act"})
+            call("profile", "switch", other, "--window", second)
+            update("act", profiles={other: "off"})
+            for listing in ("windows", "profiles", "sidebar", "tabs", "pins"):
+                visible = call(listing)
+                self.assertEqual(visible["blockedProfiles"], 1)
+                self.assertNotIn(other, json.dumps(visible))
+                self.assertNotIn("Hidden fixture", json.dumps(visible))
+            before = call("sidebar")
+            call("window", "move", "a", second, error="not_found")
+            call("tab", "move", "a", "--to-window", second, error="not_found")
+            call("window", "close", second, error="not_found")
+            self.assertEqual(call("sidebar"), before)
+            update("act", profiles={other: "act"})
+            call("profile", "switch", "default", "--window", second)
+            command("deleteProfile", other)
+            call("tab", "close", tab)
+            call("tab", "close", tab, error="not_found")
+            call("window", "close", second)
+            member = call("open", self.url + "member")["id"]
+            group = call("group", "create", "Fixture", "--tabs", member)["id"]
+            call("group", "rename", group, "Renamed")
+            call("group", "delete", group, "--dry-run")
+            self.assertEqual(call("sidebar")["groups"][0]["name"], "Renamed")
+            call("group", "delete", group)
+            self.assertEqual(call("sidebar")["groups"], [])
+        finally:
+            update()
 
     def test_04_vectors(self):
         examples = protocol["examples"]
@@ -201,6 +308,10 @@ class Listener(unittest.TestCase):
         result = json.loads(self.read("text", "--json"))
         self.assertTrue(result["truncated"])
         self.assertEqual(result["text"], "x" * 524288)
+        tab = next(row for row in self.invoke("tabs")["tabs"] if row["url"] == self.url + "large")
+        page = self.invoke("tab", "read", tab["id"])
+        self.assertTrue(page["truncated"])
+        self.assertEqual(page["text"], result["text"])
 
     def test_07_revoke(self):
         self.open("slow")
@@ -214,10 +325,42 @@ class Listener(unittest.TestCase):
             update()
             process.communicate(timeout=5)
 
+    def test_07_settings(self):
+        def settings(action, **options):
+            request = json.dumps(dict(action=action, **options))
+            return json.loads(subprocess.check_output([ac, "probe", root, "settings.ui", request], timeout=12))
+
+        def press(name):
+            wait(lambda: settings("liveControl", argument=name).get("accepted"))
+
+        self.open("settings")
+        self.assertIn("at", settings("open", pane="agents"))
+        wait(lambda: settings("state").get("title") == "Agents")
+        self.assertEqual(self.read("url"), self.url + "settings\n")
+        press("agents.terminal")
+        wait(lambda: not terminal.exists())
+        self.assertTrue(endpoint.is_socket())
+        process = current("url")
+        out, err = process.communicate(timeout=5)
+        self.assertEqual((process.returncode, out, err.strip()), (2, "", protocol["errors"]["unavailable"]))
+        press("agents.terminal")
+        wait(terminal.exists)
+        self.read("url")
+        press("agents.enabled")
+        wait(lambda: not endpoint.exists())
+        self.read("url", denied=True)
+        press("agents.enabled")
+        wait(terminal.exists)
+        self.read("url")
+        settings("close")
+
     def test_08_private(self):
         self.read("url")
         command("createWindow", {"incognito": True, "url": self.url})
         time.sleep(.6)
+        listing = self.invoke("sidebar")
+        self.assertGreaterEqual(listing["blockedProfiles"], 1)
+        self.assertNotIn("incognito:", json.dumps(listing))
         self.read("url", denied=True)
         self.read("text", denied=True)
 

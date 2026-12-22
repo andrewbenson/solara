@@ -169,6 +169,7 @@ public struct HeavyTabSamples: Sendable {
 public enum HeavyTabs {
   public static let changed = Notification.Name("SolaraHeavyTabsChanged")
   public private(set) static var current: [String: HeavyTabReason] = [:]
+  public static var controlSleep: (@MainActor (String, @escaping @MainActor () -> Bool) async -> Bool)?
   public static var sleep: (@MainActor (String) async -> Bool)?
 
   static func publish(_ next: [String: HeavyTabReason]) {

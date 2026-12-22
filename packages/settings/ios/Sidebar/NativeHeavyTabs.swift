@@ -45,7 +45,7 @@ enum NativeHeavyTabs {
     var answers = 0
   }
 
-  private static func sample(_ tabIds: [String], _ withMemory: Bool, _ reply: @escaping @MainActor (HeavyTabSamples?) -> Void) {
+  static func sample(_ tabIds: [String], _ withMemory: Bool, _ reply: @escaping @MainActor (HeavyTabSamples?) -> Void) {
     let asked = sessionIds(tabIds)
     let documents = Dictionary(uniqueKeysWithValues: asked.keys.map { ($0, NativeTabMemory.document($0)) })
     let ids = Set(asked.values).sorted()

@@ -42,11 +42,11 @@ enum NativeTabMenu {
         !multi || selected.allSatisfy({ store.state.tabs[$0]?.windowId == windowId && store.state.tabs[$0]?.profileId == tab.profileId }) else {
         return NSLog("[tabs] %@: gone or stood down while its menu was open", tabId)
       }
-      if choice == "copy" || choice == "copyMd" || choice.hasPrefix("share:via:") {
+      if choice == "copyTabId" || choice == "copy" || choice == "copyMd" || choice.hasPrefix("share:via:") {
         var options: [String: Any] = multi ? ["ids": selected] : ["tabId": tabId]
         if choice.hasPrefix("share:via:") { options["via"] = String(choice.dropFirst(10)) }
         let arg = (try? JSONSerialization.data(withJSONObject: options)).flatMap { String(data: $0, encoding: .utf8) }
-        _ = NativeLinkCommands.perform(choice.hasPrefix("share:") ? "share" : choice == "copyMd" ? "copyUrlAsMarkdown" : "copyUrl", arg: arg, windowId: windowId)
+        _ = NativeLinkCommands.perform(choice == "copyTabId" ? choice : choice.hasPrefix("share:") ? "share" : choice == "copyMd" ? "copyUrlAsMarkdown" : "copyUrl", arg: arg, windowId: windowId)
         return
       }
       if multi {
@@ -167,7 +167,7 @@ enum NativeTabMenu {
 
   private static func dictionary(_ item: TabMenuItem, hints: [JSKey: String]) -> [String: Any] {
     var row = item.dictionary
-    let commands = ["newTab": "newTab", "search": "searchTabs", "clean": "cleanUpTabs", "closeAll": "closeAllTabs", "copy": "copyUrl", "copyMd": "copyUrlAsMarkdown", "backToPin": "returnToPinnedUrl", "newGroup": "newGroupWithTabs", "bookmark": "bookmarkPage", "close": "closeTab"]
+    let commands = ["newTab": "newTab", "search": "searchTabs", "clean": "cleanUpTabs", "closeAll": "closeAllTabs", "copy": "copyUrl", "copyTabId": "copyTabId", "copyMd": "copyUrlAsMarkdown", "backToPin": "returnToPinnedUrl", "newGroup": "newGroupWithTabs", "bookmark": "bookmarkPage", "close": "closeTab"]
     if let id = item.id, let command = commands[id], let hint = hints[JSKey(command)], let key = GroupMenu.menuKey(hint) {
       row["key"] = key.key
       row["modifiers"] = key.modifiers

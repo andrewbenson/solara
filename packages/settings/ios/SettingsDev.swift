@@ -263,7 +263,11 @@ enum SettingsDev {
       guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
         context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) else { return false }
-      window.sendEvent(event)
+      if key.hasPrefix("agents.") {
+        NSApp.postEvent(event, atStart: false)
+      } else {
+        window.sendEvent(event)
+      }
     }
     if parts.count == 1 { return true }
     guard let editor = window.firstResponder as? NSTextView, editor.isFieldEditor else { return false }

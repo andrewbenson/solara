@@ -445,6 +445,7 @@ enum MainMenu {
       edits[0],
       edits[1],
       cmd("Copy URL", "copyUrl", "c", [.command, .shift]),
+      cmd("Copy Tab ID", "copyTabId").hiddenShortcut(),
       cmd("Copy URL as Markdown", "copyUrlAsMarkdown", "c", [.command, .option, .shift]),
       edits[2],
       paste,

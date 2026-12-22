@@ -20,6 +20,9 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run test
+      - name: Test the solara command
+        run: python3 -m unittest discover -s tests
+        working-directory: apps/cli
       - name: Keep TypeScript confined to Raycast
         run: |
           files=$(git ls-files '*.ts' '*.tsx' '*.mts' '*.cts' ':!extras/raycast-solara/**')

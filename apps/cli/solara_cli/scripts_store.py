@@ -6,6 +6,7 @@ import os
 import secrets
 import shutil
 import stat
+import sys
 import time
 from pathlib import Path
 
@@ -124,16 +125,18 @@ def remove_tree(dir_fd: int, name: str) -> None:
             pass
 
 
-_libc = None
+_exchange = None
 
 
 def swap(dir_fd: int, first: str, second: str) -> None:
-    global _libc
-    if _libc is None:
-        _libc = ctypes.CDLL(None, use_errno=True)
-        _libc.renameatx_np.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-        _libc.renameatx_np.restype = ctypes.c_int
-    if _libc.renameatx_np(dir_fd, os.fsencode(first), dir_fd, os.fsencode(second), RENAME_SWAP) != 0:
+    global _exchange
+    if _exchange is None:
+        libc = ctypes.CDLL(None, use_errno=True)
+        exchange = libc.renameat2 if sys.platform == "linux" else libc.renameatx_np
+        exchange.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        exchange.restype = ctypes.c_int
+        _exchange = exchange
+    if _exchange(dir_fd, os.fsencode(first), dir_fd, os.fsencode(second), RENAME_SWAP) != 0:
         code = ctypes.get_errno()
         raise OSError(code, os.strerror(code), second)
 

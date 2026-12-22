@@ -1,0 +1,125 @@
+import json
+import os
+import secrets
+import socket
+import stat
+import struct
+import time
+from importlib.resources import files
+
+from solara_cli.commands import TABLE, validate
+
+PROTOCOL = json.loads(files("solara_cli").joinpath("control.json").read_text(encoding="utf-8"))
+
+
+class ControlError(Exception):
+    def __init__(self, code):
+        self.code = code
+        super().__init__(PROTOCOL["errors"][code])
+
+
+def check_private(info, kind):
+    if not kind(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ControlError("unavailable")
+
+
+def endpoint(root):
+    directory = root / PROTOCOL["directory"]
+    check_private(directory.lstat(), stat.S_ISDIR)
+    path = directory / PROTOCOL["socket"]
+    check_private(path.lstat(), stat.S_ISSOCK)
+    fd = os.open(directory / PROTOCOL["credential"], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        check_private(info, stat.S_ISREG)
+        if info.st_nlink != 1:
+            raise ControlError("unauthorized")
+        key = stream.read(1025)
+    if not 16 <= len(key) <= 1024 or any(c < 33 or c > 126 for c in key):
+        raise ControlError("unauthorized")
+    return str(path), key.decode("ascii")
+
+
+def remaining(deadline):
+    seconds = deadline - time.monotonic()
+    if seconds <= 0:
+        raise ControlError("timeout")
+    return seconds
+
+
+def receive(conn, size, deadline):
+    data = bytearray()
+    while len(data) < size:
+        conn.settimeout(remaining(deadline))
+        chunk = conn.recv(size - len(data))
+        if not chunk:
+            raise ControlError("protocol")
+        data.extend(chunk)
+    return data
+
+
+def unique_object(pairs):
+    obj = dict(pairs)
+    if len(pairs) != len(obj):
+        raise ControlError("protocol")
+    return obj
+
+
+def decode(body, request_id):
+    try:
+        reply = json.loads(body.decode("utf-8"), object_pairs_hook=unique_object)
+        json.dumps(reply, allow_nan=False, ensure_ascii=False).encode()
+    except (ValueError, RecursionError):
+        raise ControlError("protocol") from None
+    if not isinstance(reply, dict) or reply.get("id") != request_id:
+        raise ControlError("protocol")
+    if type(reply.get("version")) is not int or reply["version"] != PROTOCOL["version"]:
+        raise ControlError("protocol")
+    if reply.keys() == set(PROTOCOL["successFields"]) and isinstance(reply["result"], dict):
+        return reply["result"]
+    if reply.keys() == set(PROTOCOL["failureFields"]):
+        error = reply["error"]
+        if isinstance(error, dict) and error.keys() == {"code"}:
+            code = error["code"]
+            if isinstance(code, str) and code in PROTOCOL["errors"]:
+                raise ControlError(code)
+    raise ControlError("protocol")
+
+
+def call(name, arguments, root, *, timeout=PROTOCOL["timeoutSeconds"]):
+    if name not in TABLE or not isinstance(arguments, dict):
+        raise ControlError("invalid_arguments")
+    try:
+        validate(arguments, TABLE[name]["inputSchema"])
+    except ValueError:
+        raise ControlError("invalid_arguments") from None
+    deadline = time.monotonic() + timeout
+    try:
+        path, key = endpoint(root)
+        request_id = secrets.token_hex(16)
+        request = dict(version=PROTOCOL["version"], id=request_id, key=key, command=name, arguments=arguments)
+        try:
+            body = json.dumps(request, allow_nan=False, ensure_ascii=False).encode()
+        except (ValueError, TypeError, RecursionError):
+            raise ControlError("invalid_arguments") from None
+        if len(body) > PROTOCOL["maxRequestBytes"]:
+            raise ControlError("too_large")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(remaining(deadline))
+            conn.connect(path)
+            conn.settimeout(remaining(deadline))
+            conn.sendall(struct.pack(">I", len(body)) + body)
+            size, = struct.unpack(">I", receive(conn, 4, deadline))
+            if not 0 < size <= PROTOCOL["maxResponseBytes"]:
+                raise ControlError("protocol")
+            result = decode(receive(conn, size, deadline), request_id)
+            if "outputSchema" in TABLE[name]:
+                try:
+                    validate(result, TABLE[name]["outputSchema"])
+                except ValueError:
+                    raise ControlError("protocol") from None
+            return result
+    except TimeoutError:
+        raise ControlError("timeout") from None
+    except OSError:
+        raise ControlError("unavailable") from None

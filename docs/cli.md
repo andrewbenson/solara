@@ -16,25 +16,25 @@ Code: `apps/cli` (`solara_cli`, `install.sh`, `scripts/build.sh`). Dependencies 
 --python-platform aarch64-apple-darwin --generate-hashes --no-annotate --no-header -o requirements.lock`, then copy
 the pins into `pyproject.toml`).
 
-## The revamp (0.4.6, decided with the owner 2026-11-18)
+## The revamp (0.5.0)
 
-The command and the MCP server become one surface. Each tool is one command: the same name, arguments and JSON
+The planned command and MCP server share one surface. Each tool is one command: the same name, arguments and JSON
 result, served from one command table. A person types it, an agent reaches it over MCP, and agents will mostly use
-MCP in the long term. Both talk to the app through a local control socket built in Swift, not through the JavaScript
-side or a DevTools connection.
+MCP in the long term. Both talk to the app through a local control socket built in Swift.
 
 - **Output.** Plain readable text by default, and `--json` on every command. MCP returns the same JSON.
-- **Changing things.** Actions are on for the owner at the terminal. For agents they're off unless the Agents pane
-  allows them, per profile, as the 0.4.6 agent rows describe.
-- **Settings and shortcuts as files.** `~/.config/solara/` holds the settings and the keyboard shortcuts as text
-  files that can be edited, versioned and copied to another Mac. Edits apply live, Settings writes the same files,
-  and both directions always agree. `solara config get|set|list` reads and writes them, with the same validation as
-  Settings.
-- **Event hooks.** Scripts in `~/.config/solara/hooks/` run when something happens: a tab opens, a download
-  finishes, a profile switches, and the like. Only scripts the owner placed there run; no website, extension or agent
-  can install one. Every run is logged.
-- **`solara exec`** stays for the owner, behind a Settings toggle to turn it off, and is never offered to agents.
-- **`solara bug`** moves onto the control socket and asks the app, so the link comes from the app's own Swift builder (with the layout and, after a crash, its summary) instead of being built by the command.
+- **Access.** The master switch starts off. New normal profiles and clients start at Read. The lower of the
+  profile level and client cap wins. See [control levels and owner restrictions](control.md#dispatch-and-results).
+- **Settings and shortcuts.** Solara reads live overrides from [config.json](config-files.md) and leaves the file
+  untouched. The owner can use `solara config set` at the terminal with Settings validation. File overrides retain
+  precedence. Access grants stay local to each Mac and can only be changed in Settings.
+- **Event hooks.** Extend [hooks.json](hooks.md) with tab-open, download-finish and profile-switch events.
+  Only owner-approved scripts under `~/.config/solara/hooks/` may run. Log every run.
+- **Execution.** Only the owner's terminal key can use `solara exec`, subject to a Settings toggle. Coding agents
+  with terminal access and Raycast still obey profile blocks and cannot use exec. A same-user shell can read local
+  files, including browser data. These controls govern access through Solara.
+- **MCP.** Agents use a Swift stdio helper bundled in Solara.app. Terminal installation is a separate opt-in.
+- **Bug reports.** The app's Swift builder supplies the link, layout and crash summary when applicable.
 - **New commands:**
   - windows: new, close, and moving a tab between windows;
   - switching profiles;
@@ -42,6 +42,14 @@ side or a DevTools connection.
   - downloads (owner: yes to all; this one may land after the rest);
   - `solara config get|set|list`;
   - the current tab's URL or text to stdout, for piping.
+
+### First socket commands
+
+`solara current url` and `solara current text` print the current page URL or untrusted page text for piping.
+Both accept `--json` for the app's result object and `--data-dir DIR` for an isolated instance. A truncated text
+response warns on stderr in plain mode. Failure leaves stdout empty and exits 2. These commands require the
+forthcoming [Swift control service](control.md). They never retry over DevTools. The shared catalog describes
+the planned surface. The remaining commands below still use their existing implementations.
 
 ## Commands
 

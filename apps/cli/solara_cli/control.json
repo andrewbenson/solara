@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "directory": "Control",
+  "socket": "v1.sock",
+  "credential": "cli.key",
+  "framing": "uint32be-utf8-json",
+  "maxRequestBytes": 262144,
+  "maxResponseBytes": 4194304,
+  "timeoutSeconds": 30,
+  "requestFields": ["version", "id", "key", "command", "arguments"],
+  "successFields": ["version", "id", "result"],
+  "failureFields": ["version", "id", "error"],
+  "errors": {
+    "denied": "Control access denied. Check Settings > Agents.",
+    "disabled": "Control is disabled in Settings > Agents.",
+    "unauthorized": "The control grant is missing or expired.",
+    "unsupported": "Update Solara and the command to matching versions.",
+    "invalid_arguments": "Invalid command arguments.",
+    "not_found": "The requested item is unavailable.",
+    "no_page": "No current web page is available.",
+    "too_large": "The control message exceeds its size limit.",
+    "timeout": "Control timed out. Check the outcome before retrying.",
+    "internal": "Solara could not complete the command.",
+    "unavailable": "Cannot reach Solara. Check that it is running and control is enabled.",
+    "protocol": "Invalid control response."
+  },
+  "examples": {
+    "request": {"version": 1, "id": "fixture", "key": "synthetic-fixture-only", "command": "current_text", "arguments": {}},
+    "success": {"version": 1, "id": "fixture", "result": {"text": "Example page", "truncated": false}},
+    "failure": {"version": 1, "id": "fixture", "error": {"code": "denied"}}
+  }
+}

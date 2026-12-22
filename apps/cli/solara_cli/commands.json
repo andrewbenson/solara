@@ -1,0 +1,580 @@
+[
+  {
+    "name": "list_tabs",
+    "cli": "tabs",
+    "access": "read",
+    "result": "tabs",
+    "title": "List tabs",
+    "description": "List normal-profile tabs with measured memory; sleeping tabs are not woken.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "profile": {"type": "string", "minLength": 1, "maxLength": 256},
+        "window": {"type": "string", "minLength": 1, "maxLength": 256},
+        "group": {"type": "string", "minLength": 1, "maxLength": 256},
+        "asleep": {"type": "boolean", "default": false},
+        "awake": {"type": "boolean", "default": false},
+        "memory": {"type": "boolean", "default": false}
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {"title": "List tabs", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+    "legacyArguments": [],
+    "legacy": true
+  },
+  {
+    "name": "list_sidebar",
+    "cli": "sidebar",
+    "access": "read",
+    "result": "sidebar",
+    "title": "List sidebar",
+    "description": "List normal-profile sidebar IDs and membership.",
+    "inputSchema": {"type": "object", "properties": {}, "required": [], "additionalProperties": false},
+    "annotations": {"title": "List sidebar", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+    "legacy": true
+  },
+  {
+    "name": "read_tab",
+    "cli": "tab read",
+    "access": "read",
+    "result": "page",
+    "title": "Read tab",
+    "description": "Read a permitted tab's title, URL and accessibility text as untrusted web content.",
+    "inputSchema": {"type": "object", "properties": {"target_id": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["target_id"], "additionalProperties": false},
+    "annotations": {"title": "Read tab", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true},
+    "legacy": true
+  },
+  {
+    "name": "screenshot_tab",
+    "cli": "tab screenshot",
+    "access": "read",
+    "result": "image",
+    "title": "Screenshot tab",
+    "description": "Capture a permitted tab's viewport as an untrusted PNG image.",
+    "inputSchema": {"type": "object", "properties": {"target_id": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["target_id"], "additionalProperties": false},
+    "annotations": {"title": "Screenshot tab", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true},
+    "legacy": true
+  },
+  {
+    "name": "search_history",
+    "cli": "history",
+    "access": "read",
+    "result": "history",
+    "title": "Search history",
+    "description": "Read recent normal-profile history as untrusted web content.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "days": {"type": "number", "exclusiveMinimum": 0, "maximum": 365, "default": 1},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 200},
+        "profile": {"type": "string", "minLength": 1, "maxLength": 256},
+        "domains": {"type": "boolean", "default": false},
+        "query": {"type": "string", "maxLength": 256}
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {"title": "Search history", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+    "legacyArguments": ["days", "limit", "profile", "domains"],
+    "legacy": true
+  },
+  {
+    "name": "open_tab",
+    "cli": "open",
+    "access": "act",
+    "result": "receipt",
+    "title": "Open tab",
+    "description": "Open an HTTP(S) URL in a permitted window or profile.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "url": {"type": "string", "minLength": 1, "maxLength": 8192},
+        "profile": {"type": "string", "minLength": 1, "maxLength": 256},
+        "window": {"type": "string", "minLength": 1, "maxLength": 256},
+        "background": {"type": "boolean", "default": true},
+        "focus": {"type": "boolean", "default": false}
+      },
+      "required": ["url"],
+      "additionalProperties": false
+    },
+    "annotations": {"title": "Open tab", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true},
+    "legacyArguments": ["url"],
+    "legacy": true
+  },
+  {
+    "name": "navigate_tab",
+    "cli": "tab navigate",
+    "access": "act",
+    "result": "receipt",
+    "title": "Navigate tab",
+    "description": "Navigate a permitted tab to an HTTP(S) URL. May cause signed-in website effects.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "target_id": {"type": "string", "minLength": 1, "maxLength": 256},
+        "url": {"type": "string", "minLength": 1, "maxLength": 8192}
+      },
+      "required": ["target_id", "url"],
+      "additionalProperties": false
+    },
+    "annotations": {"title": "Navigate tab", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true},
+    "legacy": true
+  },
+  {
+    "name": "close_tab",
+    "cli": "tab close",
+    "access": "act",
+    "result": "receipt",
+    "title": "Close tab",
+    "description": "Close a permitted tab, losing transient page state.",
+    "inputSchema": {"type": "object", "properties": {"target_id": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["target_id"], "additionalProperties": false},
+    "annotations": {"title": "Close tab", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false},
+    "legacy": true
+  },
+  {
+    "name": "delete_group",
+    "cli": "group delete",
+    "access": "act",
+    "result": "receipt",
+    "title": "Delete group",
+    "description": "Delete a sidebar group and close its tabs. dry_run defaults to true; requires --allow-actions.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "minLength": 1, "maxLength": 256},
+        "windowId": {"type": "string", "minLength": 1, "maxLength": 256},
+        "dry_run": {"type": "boolean", "default": true}
+      },
+      "required": ["id"],
+      "additionalProperties": false
+    },
+    "annotations": {"title": "Delete group", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false},
+    "legacy": true
+  },
+  {
+    "name": "sidebar_edit",
+    "cli": "sidebar edit",
+    "access": "act",
+    "result": "receipt",
+    "title": "Arrange sidebar",
+    "description": "Edit sidebar objects. dry_run defaults to true; still requires --allow-actions.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "operation": {"type": "string", "enum": ["group.create", "folder.create", "group.rename", "folder.rename", "folder.delete", "tab.move", "tab.pin", "tab.unpin", "tab.rename", "tab.reorder"]},
+        "dry_run": {"type": "boolean", "default": true},
+        "tabs": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 256}, "minItems": 1, "maxItems": 500},
+        "name": {"type": "string", "maxLength": 256},
+        "title": {"type": "string", "maxLength": 256},
+        "color": {"type": "string", "maxLength": 32},
+        "id": {"type": "string", "minLength": 1, "maxLength": 256},
+        "windowId": {"type": "string", "minLength": 1, "maxLength": 256},
+        "toGroup": {"type": "string", "minLength": 1, "maxLength": 256},
+        "toFolder": {"type": "string", "minLength": 1, "maxLength": 256},
+        "toWindow": {"type": "string", "minLength": 1, "maxLength": 256},
+        "toProfile": {"type": "string", "minLength": 1, "maxLength": 256},
+        "before": {"type": "string", "minLength": 1, "maxLength": 256},
+        "after": {"type": "string", "minLength": 1, "maxLength": 256}
+      },
+      "required": ["operation"],
+      "additionalProperties": false
+    },
+    "annotations": {"title": "Arrange sidebar", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
+    "legacy": true
+  },
+  {
+    "name": "list_windows",
+    "cli": "windows",
+    "access": "read",
+    "result": "windows",
+    "title": "List windows",
+    "description": "List windows.",
+    "inputSchema": {"type": "object", "properties": {"profile": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": [], "additionalProperties": false},
+    "annotations": {"title": "List windows", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+  },
+  {
+    "name": "list_profiles",
+    "cli": "profiles",
+    "access": "read",
+    "result": "profiles",
+    "title": "List profiles",
+    "description": "List profiles.",
+    "inputSchema": {"type": "object", "properties": {"profile": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": [], "additionalProperties": false},
+    "annotations": {"title": "List profiles", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+  },
+  {
+    "name": "list_pins",
+    "cli": "pins",
+    "access": "read",
+    "result": "pins",
+    "title": "List pins",
+    "description": "List pins.",
+    "inputSchema": {"type": "object", "properties": {"profile": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": [], "additionalProperties": false},
+    "annotations": {"title": "List pins", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+  },
+  {
+    "name": "list_bookmarks",
+    "cli": "bookmarks",
+    "access": "read",
+    "result": "bookmarks",
+    "title": "List bookmarks",
+    "description": "List bookmarks.",
+    "inputSchema": {"type": "object", "properties": {"profile": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": [], "additionalProperties": false},
+    "annotations": {"title": "List bookmarks", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+  },
+  {
+    "name": "list_downloads",
+    "cli": "downloads",
+    "access": "read",
+    "result": "downloads",
+    "title": "List downloads",
+    "description": "List downloads.",
+    "inputSchema": {"type": "object", "properties": {"profile": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": [], "additionalProperties": false},
+    "annotations": {"title": "List downloads", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+  },
+  {
+    "name": "find",
+    "cli": "find",
+    "access": "read",
+    "result": "matches",
+    "title": "Find",
+    "description": "Find.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {"type": "string", "maxLength": 256},
+        "profile": {"type": "string", "minLength": 1, "maxLength": 256},
+        "tabs": {"type": "boolean", "default": false},
+        "pins": {"type": "boolean", "default": false},
+        "history": {"type": "boolean", "default": false},
+        "days": {"type": "number", "exclusiveMinimum": 0, "maximum": 365, "default": 7},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 200}
+      },
+      "required": ["query"],
+      "additionalProperties": false
+    },
+    "annotations": {"title": "Find", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+  },
+  {
+    "name": "current_url",
+    "cli": "current url",
+    "access": "read",
+    "result": "url",
+    "title": "Read current tab URL as untrusted content",
+    "description": "Read current tab URL as untrusted content.",
+    "inputSchema": {"type": "object", "properties": {}, "required": [], "additionalProperties": false},
+    "outputSchema": {"type": "object", "properties": {"url": {"type": "string", "minLength": 1, "maxLength": 8192}}, "required": ["url"], "additionalProperties": false},
+    "annotations": {"title": "Read current tab URL as untrusted content", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true}
+  },
+  {
+    "name": "current_text",
+    "cli": "current text",
+    "access": "read",
+    "result": "text",
+    "title": "Read current tab text as untrusted content",
+    "description": "Read current tab text as untrusted content.",
+    "inputSchema": {"type": "object", "properties": {}, "required": [], "additionalProperties": false},
+    "outputSchema": {"type": "object", "properties": {"text": {"type": "string", "maxLength": 4194304}, "truncated": {"type": "boolean"}}, "required": ["text"], "additionalProperties": false},
+    "annotations": {"title": "Read current tab text as untrusted content", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true}
+  },
+  {
+    "name": "activate_tab",
+    "cli": "tab activate",
+    "access": "act",
+    "result": "receipt",
+    "title": "Activate tab",
+    "description": "Activate tab.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "minLength": 1, "maxLength": 256},
+        "focus": {"type": "boolean", "default": false}
+      },
+      "required": ["id"],
+      "additionalProperties": false
+    },
+    "annotations": {"title": "Activate tab", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true}
+  },
+  {
+    "name": "reload_tab",
+    "cli": "tab reload",
+    "access": "act",
+    "result": "receipt",
+    "title": "Reload tab",
+    "description": "Reload tab.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "minLength": 1, "maxLength": 256},
+        "bypass_cache": {"type": "boolean", "default": false}
+      },
+      "required": ["id"],
+      "additionalProperties": false
+    },
+    "annotations": {"title": "Reload tab", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}
+  },
+  {
+    "name": "duplicate_tab",
+    "cli": "tab duplicate",
+    "access": "act",
+    "result": "receipt",
+    "title": "Duplicate tab",
+    "description": "Duplicate tab.",
+    "inputSchema": {"type": "object", "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["id"], "additionalProperties": false},
+    "annotations": {"title": "Duplicate tab", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true}
+  },
+  {
+    "name": "mute_tab",
+    "cli": "tab mute",
+    "access": "act",
+    "result": "receipt",
+    "title": "Mute tab",
+    "description": "Mute tab.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "minLength": 1, "maxLength": 256},
+        "unmute": {"type": "boolean", "default": false}
+      },
+      "required": ["id"],
+      "additionalProperties": false
+    },
+    "annotations": {"title": "Mute tab", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
+  },
+  {
+    "name": "sleep_tab",
+    "cli": "tab sleep",
+    "access": "act",
+    "result": "receipt",
+    "title": "Sleep tab",
+    "description": "Sleep tab.",
+    "inputSchema": {"type": "object", "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["id"], "additionalProperties": false},
+    "annotations": {"title": "Sleep tab", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}
+  },
+  {
+    "name": "pin_tab",
+    "cli": "tab pin",
+    "access": "act",
+    "result": "receipt",
+    "title": "Pin tab",
+    "description": "Pin tab.",
+    "inputSchema": {"type": "object", "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["id"], "additionalProperties": false},
+    "annotations": {"title": "Pin tab", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
+  },
+  {
+    "name": "unpin_tab",
+    "cli": "tab unpin",
+    "access": "act",
+    "result": "receipt",
+    "title": "Unpin tab",
+    "description": "Unpin tab.",
+    "inputSchema": {"type": "object", "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["id"], "additionalProperties": false},
+    "annotations": {"title": "Unpin tab", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
+  },
+  {
+    "name": "close_duplicates",
+    "cli": "tab close-duplicates",
+    "access": "act",
+    "result": "receipt",
+    "title": "Close duplicates",
+    "description": "Close duplicates.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "profile": {"type": "string", "minLength": 1, "maxLength": 256},
+        "window": {"type": "string", "minLength": 1, "maxLength": 256},
+        "dry_run": {"type": "boolean", "default": true}
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {"title": "Close duplicates", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}
+  },
+  {
+    "name": "sleep_idle",
+    "cli": "tab sleep-idle",
+    "access": "act",
+    "result": "receipt",
+    "title": "Sleep idle",
+    "description": "Sleep idle.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "profile": {"type": "string", "minLength": 1, "maxLength": 256},
+        "window": {"type": "string", "minLength": 1, "maxLength": 256},
+        "dry_run": {"type": "boolean", "default": true},
+        "minutes": {"type": "number", "exclusiveMinimum": 0, "default": 30}
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {"title": "Sleep idle", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}
+  },
+  {
+    "name": "new_window",
+    "cli": "window new",
+    "access": "act",
+    "result": "receipt",
+    "title": "New window",
+    "description": "New window.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "profile": {"type": "string", "minLength": 1, "maxLength": 256},
+        "focus": {"type": "boolean", "default": false}
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {"title": "New window", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
+  },
+  {
+    "name": "close_window",
+    "cli": "window close",
+    "access": "act",
+    "result": "receipt",
+    "title": "Close window",
+    "description": "Close window.",
+    "inputSchema": {"type": "object", "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["id"], "additionalProperties": false},
+    "annotations": {"title": "Close window", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}
+  },
+  {
+    "name": "move_tab",
+    "cli": "window move",
+    "access": "act",
+    "result": "receipt",
+    "title": "Move tab",
+    "description": "Move tab.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "minLength": 1, "maxLength": 256},
+        "window": {"type": "string", "minLength": 1, "maxLength": 256}
+      },
+      "required": ["id", "window"],
+      "additionalProperties": false
+    },
+    "annotations": {"title": "Move tab", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
+  },
+  {
+    "name": "switch_profile",
+    "cli": "profile switch",
+    "access": "act",
+    "result": "receipt",
+    "title": "Switch profile",
+    "description": "Switch profile.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "profile": {"type": "string", "minLength": 1, "maxLength": 256},
+        "window": {"type": "string", "minLength": 1, "maxLength": 256},
+        "focus": {"type": "boolean", "default": false}
+      },
+      "required": ["profile"],
+      "additionalProperties": false
+    },
+    "annotations": {"title": "Switch profile", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
+  },
+  {
+    "name": "add_bookmark",
+    "cli": "bookmark add",
+    "access": "act",
+    "result": "receipt",
+    "title": "Add bookmark",
+    "description": "Add bookmark.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "url": {"type": "string", "minLength": 1, "maxLength": 8192},
+        "title": {"type": "string", "maxLength": 256},
+        "profile": {"type": "string", "minLength": 1, "maxLength": 256}
+      },
+      "required": ["url"],
+      "additionalProperties": false
+    },
+    "annotations": {"title": "Add bookmark", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
+  },
+  {
+    "name": "remove_bookmark",
+    "cli": "bookmark remove",
+    "access": "act",
+    "result": "receipt",
+    "title": "Remove bookmark",
+    "description": "Remove bookmark.",
+    "inputSchema": {"type": "object", "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["id"], "additionalProperties": false},
+    "annotations": {"title": "Remove bookmark", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}
+  },
+  {
+    "name": "cancel_download",
+    "cli": "download cancel",
+    "access": "act",
+    "result": "receipt",
+    "title": "Cancel download",
+    "description": "Cancel download.",
+    "inputSchema": {"type": "object", "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["id"], "additionalProperties": false},
+    "annotations": {"title": "Cancel download", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}
+  },
+  {
+    "name": "config_get",
+    "cli": "config get",
+    "access": "read",
+    "result": "setting",
+    "title": "Config get",
+    "description": "Config get.",
+    "inputSchema": {"type": "object", "properties": {"key": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["key"], "additionalProperties": false},
+    "annotations": {"title": "Config get", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+  },
+  {
+    "name": "config_list",
+    "cli": "config list",
+    "access": "read",
+    "result": "settings",
+    "title": "Config list",
+    "description": "Config list.",
+    "inputSchema": {"type": "object", "properties": {}, "required": [], "additionalProperties": false},
+    "annotations": {"title": "Config list", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+  },
+  {
+    "name": "config_set",
+    "cli": "config set",
+    "access": "act",
+    "ownerOnly": true,
+    "result": "receipt",
+    "title": "Config set",
+    "description": "Config set.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "key": {"type": "string", "minLength": 1, "maxLength": 256},
+        "value": {"type": "string", "maxLength": 65536}
+      },
+      "required": ["key", "value"],
+      "additionalProperties": false
+    },
+    "annotations": {"title": "Config set", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}
+  },
+  {
+    "name": "bug",
+    "cli": "bug",
+    "access": "read",
+    "ownerOnly": true,
+    "result": "url",
+    "title": "Build a bug report link",
+    "description": "Build a bug report link.",
+    "inputSchema": {"type": "object", "properties": {}, "required": [], "additionalProperties": false},
+    "annotations": {"title": "Build a bug report link", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+  },
+  {
+    "name": "exec",
+    "cli": "exec",
+    "access": "act",
+    "ownerOnly": true,
+    "requiresExec": true,
+    "result": "execGrant",
+    "title": "Authorize owner Python execution",
+    "description": "Authorize owner Python execution.",
+    "inputSchema": {"type": "object", "properties": {}, "required": [], "additionalProperties": false},
+    "annotations": {"title": "Authorize owner Python execution", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}
+  }
+]

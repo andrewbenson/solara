@@ -80,8 +80,9 @@ def build_parser():
     tabs.add_argument("--data-dir", metavar="DIR", help=f"the {identity.PRODUCT} data dir (default: $SOLARA_DATA_DIR, else the installed app's)")
     tabs.add_argument("--json", action="store_true", help="print the listing as JSON")
     tabs.add_argument("--memory", action="store_true", help="show the legacy memory inventory with DevTools target IDs")
-    from solara_cli import inventory, tab_actions
+    from solara_cli import current, inventory, tab_actions
 
+    current.add_parser(commands)
     inventory.add_tab_options(tabs)
     tabs.add_argument("--full", action="store_true", help="show whole URLs without shortening")
     tabs.add_argument("--port", type=int, metavar="N", help="unsupported: tab memory requires SolaraControl.json")
@@ -129,6 +130,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "current":
+        from solara_cli import current
+
+        return current.run(args)
     if args.command == "exec":
         return run_exec(args, parser)
     if args.command == "tabs" and args.memory:

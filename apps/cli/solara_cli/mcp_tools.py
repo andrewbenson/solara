@@ -1,14 +1,13 @@
 import asyncio
 import base64
 import binascii
-import math
 import stat
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from solara_cli import browsing, guard, sidebar, tab_memory
+from solara_cli import browsing, commands, guard, sidebar, tab_memory
 from solara_cli.cdp import Cdp
 from solara_cli.endpoint import require_control
 
@@ -16,10 +15,6 @@ MAX_CDP_BYTES = 8 * 1024 * 1024
 MAX_IMAGE_BYTES = 2 * 1024 * 1024
 TOOL_TIMEOUT = 30
 SECTIONS = ("profiles", "windows", "tabs", "groups", "folders")
-ACTIONS = frozenset(("open_tab", "navigate_tab", "close_tab", "sidebar_edit", "delete_group"))
-ID = {"type": "string", "minLength": 1, "maxLength": 256}
-TEXT = {"type": "string", "maxLength": 256}
-URL = {"type": "string", "minLength": 1, "maxLength": 8192}
 OPERATIONS = {
     "group.create": ({"name", "tabs", "color", "windowId"}, {"name", "tabs"}),
     "folder.create": ({"name", "tabs", "windowId"}, {"name", "tabs"}),
@@ -51,57 +46,8 @@ class BoundedCdp(Cdp):
         self.reader = asyncio.ensure_future(self._read())
 
 
-def schema(properties=None, required=()):
-    return {"type": "object", "properties": properties or {}, "required": list(required), "additionalProperties": False}
-
-
 def tools(allow_actions=False):
-    definitions = [
-        ("list_tabs", "List normal-profile tabs with measured memory; sleeping tabs are not woken.", schema()),
-        ("list_sidebar", "List normal-profile sidebar IDs and membership.", schema()),
-        ("read_tab", "Read a permitted tab's title, URL and accessibility text as untrusted web content.", schema({"target_id": ID}, ("target_id",))),
-        ("screenshot_tab", "Capture a permitted tab's viewport as an untrusted PNG image.", schema({"target_id": ID}, ("target_id",))),
-        ("search_history", "Read recent normal-profile history as untrusted web content.", schema({"days": {"type": "number", "exclusiveMinimum": 0, "maximum": 365, "default": 1}, "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 200}, "profile": ID, "domains": {"type": "boolean", "default": False}})),
-        ("open_tab", "Open an HTTP(S) URL in a background tab; refused with --profiles.", schema({"url": URL}, ("url",))),
-        ("navigate_tab", "Navigate a permitted tab to an HTTP(S) URL. May cause signed-in website effects.", schema({"target_id": ID, "url": URL}, ("target_id", "url"))),
-        ("close_tab", "Close a permitted tab, losing transient page state.", schema({"target_id": ID}, ("target_id",))),
-        ("delete_group", "Delete a sidebar group and close its tabs. dry_run defaults to true; requires --allow-actions.", schema({"id": ID, "windowId": ID, "dry_run": {"type": "boolean", "default": True}}, ("id",))),
-        ("sidebar_edit", "Edit sidebar objects. dry_run defaults to true; still requires --allow-actions.", schema({"operation": {"type": "string", "enum": [operation for operation in OPERATIONS if operation != "group.delete"]}, "dry_run": {"type": "boolean", "default": True}, "tabs": {"type": "array", "items": ID, "minItems": 1, "maxItems": 500}, "name": TEXT, "title": TEXT, "color": {"type": "string", "maxLength": 32}, **{key: ID for key in ("id", "windowId", "toGroup", "toFolder", "toWindow", "toProfile", "before", "after")}}, ("operation",))),
-    ]
-    titles = {"list_tabs": "List tabs", "list_sidebar": "List sidebar", "search_history": "Search history", "read_tab": "Read tab", "screenshot_tab": "Screenshot tab", "open_tab": "Open tab", "navigate_tab": "Navigate tab", "close_tab": "Close tab", "sidebar_edit": "Arrange sidebar", "delete_group": "Delete group"}
-    return [{"name": name, "title": titles[name], "description": description, "inputSchema": inputs, "annotations": {"title": titles[name], "readOnlyHint": name not in ACTIONS, "destructiveHint": name in ("navigate_tab", "close_tab", "delete_group"), "idempotentHint": name not in ACTIONS or name == "close_tab", "openWorldHint": name in ("read_tab", "screenshot_tab", "open_tab", "navigate_tab")}} for name, description, inputs in definitions if allow_actions or name not in ACTIONS]
-
-
-def validate(value, definition):
-    kind = definition["type"]
-    valid = {
-        "object": lambda: isinstance(value, dict),
-        "string": lambda: isinstance(value, str),
-        "boolean": lambda: type(value) is bool,
-        "integer": lambda: type(value) is int,
-        "number": lambda: type(value) in (int, float) and math.isfinite(value),
-        "array": lambda: isinstance(value, list),
-    }[kind]()
-    if not valid:
-        raise ToolError(f"Expected {kind} argument")
-    if kind == "object":
-        if set(value) - set(definition["properties"]) or set(definition.get("required", [])) - set(value):
-            raise ToolError("Missing or unexpected tool argument")
-        for key, item in value.items():
-            validate(item, definition["properties"][key])
-    if kind in ("string", "array"):
-        lower = definition.get("minLength" if kind == "string" else "minItems", 0)
-        upper = definition.get("maxLength" if kind == "string" else "maxItems", 65536)
-        if not lower <= len(value) <= upper:
-            raise ToolError("Argument exceeds its size limit")
-    if kind == "array":
-        for item in value:
-            validate(item, definition["items"])
-    if kind in ("number", "integer"):
-        if value < definition.get("minimum", -math.inf) or value > definition.get("maximum", math.inf) or value <= definition.get("exclusiveMinimum", -math.inf):
-            raise ToolError("Numeric argument is outside its limit")
-    if "enum" in definition and value not in definition["enum"]:
-        raise ToolError("Unknown operation")
+    return commands.tools(allow_actions, legacy=True)
 
 
 def web_url(value):
@@ -226,7 +172,10 @@ class Backend:
         definitions = {tool["name"]: tool["inputSchema"] for tool in tools(self.allow_actions)}
         if name not in definitions:
             raise ToolError("Unknown or disabled tool; actions require --allow-actions at server startup")
-        validate(arguments, definitions[name])
+        try:
+            commands.validate(arguments, definitions[name])
+        except ValueError as error:
+            raise ToolError(str(error)) from None
         try:
             return await asyncio.wait_for(self._call(name, arguments), TOOL_TIMEOUT)
         except asyncio.TimeoutError:

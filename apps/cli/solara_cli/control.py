@@ -100,6 +100,8 @@ def call(name, arguments, root, *, raycast=False, timeout=PROTOCOL["timeoutSecon
         raise ControlError("invalid_arguments")
     try:
         validate(arguments, TABLE[name]["inputSchema"])
+        if name == "open_tab" and "search" in arguments and ("url" in arguments or not arguments["search"].strip()):
+            raise ValueError()
     except ValueError:
         raise ControlError("invalid_arguments") from None
     deadline = time.monotonic() + timeout

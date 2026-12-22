@@ -1,5 +1,6 @@
 import Foundation
 import SolaraModel
+import SolaraOmnibox
 import SolaraStore
 
 enum ControlHandler: String, CaseIterable {
@@ -65,16 +66,18 @@ struct ControlPlan {
     return tab
   }
 
+  private func validateURL(_ raw: String) throws {
+    guard let url = URLComponents(string: raw), ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
+        url.host?.isEmpty == false, url.port.map({ (0...65535).contains($0) }) != false, url.user == nil, url.password == nil, !raw.contains("\\"),
+        raw.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil else { throw ControlRefusal.invalid_arguments }
+  }
+
   mutating func resolve() throws -> Work {
     guard owner || !handler.ownerOnly else { throw ControlRefusal.denied }
     let id = args["id"]?.string ?? ""
     let wantsFocus = args["focus"]?.bool == true
     let destination = args["window"]?.string
-    if let raw = args["url"]?.string {
-      guard let url = URLComponents(string: raw), ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
-        url.host?.isEmpty == false, url.port.map({ (0...65535).contains($0) }) != false, url.user == nil, url.password == nil, !raw.contains("\\"),
-        raw.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil else { throw ControlRefusal.invalid_arguments }
-    }
+    if let raw = args["url"]?.string { try validateURL(raw) }
     switch handler {
     case .current_url, .current_text, .read_tab, .screenshot_tab:
       if !id.isEmpty {
@@ -162,7 +165,19 @@ struct ControlPlan {
         return .commands([Command("switchProfile", [.string(w.id), .string(profile!)])], w.id)
       }
       guard profile == nil || profile == w.profileId, args["background"] != .bool(wantsFocus) else { throw ControlRefusal.invalid_arguments }
-      return .commands([Command("newTab", [.string(w.id), ["url": args["url"]!, "background": .bool(!wantsFocus)]])], nil)
+      var options: JSONObject = ["background": .bool(!wantsFocus)]
+      options["url"] = args["url"]
+      if let query = args["search"]?.string {
+        guard args["url"] == nil, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ControlRefusal.invalid_arguments }
+        var settings = state.settings
+        let engine = state.engineProfile(w.profileId)
+        let extensions = settings["extensionSearchEngines"]?.array ?? []
+        settings["extensionSearchEngines"] = .array(extensions.filter { $0["profile"]?.string == engine })
+        let url = searchUrl(defaultSearchEngine(settings), query)
+        try validateURL(url)
+        options["url"] = .string(url)
+      }
+      return .commands([Command("newTab", [.string(w.id), .object(options)])], nil)
     default:
       let target = try tab(id)
       profiles = [target.profileId, try window(target.windowId).profileId]

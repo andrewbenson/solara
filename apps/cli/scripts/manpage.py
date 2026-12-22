@@ -73,6 +73,8 @@ def entries(parser, path="", summary="Show help or print the version"):
     yield ".B " + escape(command)
     yield escape(access(parser, path) + ".")
     yield escape((summary[:1].upper() + summary[1:]).rstrip(".") + ".")
+    if path == "open":
+        yield escape("Leave blank for New Tab, give an HTTP(S) URL or use --search TEXT with the selected search engine.")
     if path == "update":
         yield escape("Use --yes only with --restart to skip confirmation.")
     yield ".br"

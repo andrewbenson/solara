@@ -66,13 +66,16 @@ export function createControl(file = join(homedir(), ".local/bin/solara"), prefi
     closeTab: async (tab) => action("tab", "close", id(tab.tabId)),
     reloadTab: async (tab) => action("tab", "reload", id(tab.tabId)),
     showProfile: async (profile) => action("profile", "switch", id(profile.id), "--focus"),
-    async newTab(url) {
-      if (!/^https?:\/\//i.test(url)) throw new Error("Enter an HTTP or HTTPS URL.");
-      await action("open", url, "--background");
+    async newTab(query = "") {
+      const text = query.trim();
+      if (!text) return action("open", "--focus");
+      if (/^https?:\/\//i.test(text)) return action("open", text, "--focus");
+      if (/^[a-z][a-z0-9+.-]*:/i.test(text)) throw new Error("Enter an HTTP or HTTPS URL.");
+      return action("open", "--search=" + text, "--focus");
     },
     async newWindow(options) {
       if (options?.incognito) throw new Error("Private windows are unavailable.");
-      await action("window", "new", ...(options?.profileId ? ["--profile", id(options.profileId)] : []));
+      await action("window", "new", "--focus", ...(options?.profileId ? ["--profile", id(options.profileId)] : []));
     },
   };
 }

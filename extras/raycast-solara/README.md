@@ -8,10 +8,10 @@ Raycast starts at Read. For changes, set both Raycast and the intended profile t
 |---|---|
 | Search Tabs | Filter by title or URL. Return switches to the tab. ⇧⌘C copies its URL. ⌃X closes it. Reload Tab reloads the selected page. ⌘R refreshes the list. |
 | Search Profiles | Filter by name. Return switches profiles. ⌘↵ opens a window for that profile. ⌘R refreshes the list. |
-| New Tab | Open an HTTP or HTTPS URL in the background. The command requires a URL, so blank tabs and free-text searches are unavailable. |
+| New Tab | Leave empty for a blank tab, enter an HTTP(S) address or search with the profile’s engine. Brings Solara forward. |
 | New Window | Open a normal window in the focused window’s profile (otherwise the default), or specify a profile name or unique prefix. |
 
-Only Switch to Tab and Switch to Profile request focus. The lists show a count for blocked profiles. Private windows are excluded. Switch, close and reload use the Solara tab ID from the listing. Active marks the selected tab in each window.
+Switching, New Tab and New Window bring Solara forward. Close and Reload leave it where it is. The lists show a count for blocked profiles. Private windows are excluded. Switch, close and reload use the Solara tab ID from the listing. Active marks the selected tab in each window.
 
 ## Development
 

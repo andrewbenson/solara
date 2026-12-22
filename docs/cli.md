@@ -86,7 +86,7 @@ your installed version supports.
 |---|---|
 | Inventory | `tabs`, `profiles`, `windows`, `sidebar`, `history [QUERY]`, `find QUERY` retain the filters below. `pins`, `bookmarks` and `downloads` accept `--profile ID_OR_NAME`. |
 | Page | `tab read ID` prints page text. `tab screenshot ID` prints base64 PNG data. `tab navigate ID URL` and `tab close ID` use the same Solara ID as every other tab command. Reading a sleeping tab reports that it is asleep. |
-| Tabs | `open URL [--window ID] [--profile ID_OR_NAME] [--background]`, `tab activate ID`, `tab reload ID [--bypass-cache]`, `tab duplicate ID`, `tab mute ID [--unmute]`, `tab sleep ID`, `tab pin ID`, `tab unpin ID`. These ID operands use sidebar IDs. |
+| Tabs | `open [URL | --search TEXT] [--window ID] [--profile ID_OR_NAME] [--background]`, `tab activate ID`, `tab reload ID [--bypass-cache]`, `tab duplicate ID`, `tab mute ID [--unmute]`, `tab sleep ID`, `tab pin ID`, `tab unpin ID`. These ID operands use sidebar IDs. |
 | Bulk | `tab close-duplicates` and `tab sleep-idle [--minutes N]` accept `--window ID` and `--profile ID_OR_NAME`. The idle threshold defaults to 30 minutes. |
 | Sidebar | `sidebar edit OPERATION` accepts named fields, for example `sidebar edit tab.move --id A --to-window W`. The friendly group, folder and tab edits below remain available. Use the separate destructive commands `group delete ID [--window ID]` and `folder delete ID [--window ID]`. Dissolving a folder keeps its pins. |
 | Windows and profiles | `window new [--profile ID_OR_NAME]`, `window close ID`, `window move TAB_ID WINDOW_ID`, `profile switch PROFILE [--window ID]`. |
@@ -134,8 +134,8 @@ the exact text.
   `--days` must be finite, greater than zero and at most 365; `--limit` accepts integers from 1 through 500.
 - `solara history [QUERY] [--days N] [--limit N] [--profile ID|NAME] [--domains] [--json]`
   reads recent history from permitted profiles. Use `--domains` to group by domain.
-- `solara open URL [--background | --focus | --activate] [--profile ID|NAME] [--window ID] [--json]`
-  opens a background tab by default and returns its Solara ID. A window and profile supplied together must match.
+- `solara open [URL | --search TEXT] [--background | --focus | --activate] [--profile ID|NAME] [--window ID] [--json]`
+  opens a blank New Tab with no input. Pass an HTTP(S) address or search with the destination profile’s engine. It opens a background tab by default and returns its Solara ID. A window and profile supplied together must match.
 - `solara tab activate|close|reload|duplicate|mute|sleep ID` takes the ID from `solara tabs`.
   Activation selects the tab in its window. Add `--focus` to bring Solara forward.
 - `solara tab close-duplicates` compares URLs within each window and profile and preserves pinned and active tabs.

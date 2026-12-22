@@ -51,4 +51,5 @@ class Catalog(unittest.TestCase):
             self.assertEqual(tool["annotations"], full["annotations"])
             for key, schema in tool["inputSchema"]["properties"].items():
                 self.assertEqual(schema, full["inputSchema"]["properties"][key])
+        self.assertEqual(next(t for t in legacy if t["name"] == "open_tab")["inputSchema"]["required"], ["url"])
         self.assertEqual(next(t for t in legacy if t["name"] == "open_tab")["inputSchema"]["properties"].keys(), {"url"})

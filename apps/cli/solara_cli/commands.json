@@ -91,17 +91,18 @@
     "access": "act",
     "result": "receipt",
     "title": "Open tab",
-    "description": "Open an HTTP(S) URL in a permitted window or profile.",
+    "description": "Open a blank tab, an HTTP(S) URL or a search using the destination profile’s engine. Supply at most one of url and search.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "url": {"type": "string", "minLength": 1, "maxLength": 8192},
+        "search": {"type": "string", "minLength": 1, "maxLength": 8192},
         "profile": {"type": "string", "minLength": 1, "maxLength": 256},
         "window": {"type": "string", "minLength": 1, "maxLength": 256},
         "background": {"type": "boolean", "default": true},
         "focus": {"type": "boolean", "default": false}
       },
-      "required": ["url"],
+      "required": [],
       "additionalProperties": false
     },
     "annotations": {"title": "Open tab", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true},

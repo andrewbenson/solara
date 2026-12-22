@@ -136,6 +136,8 @@ class SocketCommands(Peer):
         for command, arguments in [
             ("group create Cats --tabs A B", dict(operation="group.create", name="Cats", tabs=["A", "B"])),
             ("tab move A --to-profile P --apply", dict(operation="tab.move", id="A", toProfile="P", dry_run=False)),
+            ("open", dict(background=True, focus=False)),
+            ('open --search "cats & dogs" --profile P', dict(search="cats & dogs", profile="P", background=True, focus=False)),
             (f"open {URL} --activate", dict(url=URL, focus=True, background=False)),
         ]:
             self.serve(lambda _: {"result": {"success": True}})

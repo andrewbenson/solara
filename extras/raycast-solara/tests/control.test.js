@@ -58,7 +58,7 @@ test("search receives only visible rows and a count", async (t) => {
   assert.equal(profiles.profiles[0].name, "Home");
 });
 
-test("only explicit switching requests focus and close uses the listed Solara id", async (t) => {
+test("switching and opening come forward and close uses the listed Solara id", async (t) => {
   const { client, requests } = await peer(t, () => ({ result: { success: true } }));
   const tab = { tabId: "A" };
   await client.focusTab(tab);
@@ -72,8 +72,8 @@ test("only explicit switching requests focus and close uses the listed Solara id
     ["close_tab", { id: "A" }],
     ["reload_tab", { id: "A", bypass_cache: false }],
     ["switch_profile", { profile: "P", focus: true }],
-    ["open_tab", { url: "https://cats.invalid/", background: true, focus: false }],
-    ["new_window", { profile: "P", focus: false }],
+    ["open_tab", { url: "https://cats.invalid/", background: false, focus: true }],
+    ["new_window", { profile: "P", focus: true }],
   ]);
 });
 
@@ -98,9 +98,15 @@ test("no terminal fallback when Raycast access is removed", async (t) => {
   assert.deepEqual(requests, []);
 });
 
-test("new window accepts no profile and new tabs require a web URL", async (t) => {
+test("new window accepts no profile and new tabs accept blank, search and only web URLs", async (t) => {
   const { client, requests } = await peer(t, () => ({ result: { success: true } }));
   await client.newWindow();
-  for (const query of ["", "cats", "file:///example"]) await assert.rejects(client.newTab(query));
-  assert.deepEqual(requests, [["new_window", { focus: false }]]);
+  for (const query of ["file:///example", "javascript:alert(1)", "https://user@example.org"]) await assert.rejects(client.newTab(query));
+  for (const query of ["", "cats", "--focus"]) await client.newTab(query);
+  assert.deepEqual(requests, [
+    ["new_window", { focus: true }],
+    ["open_tab", { background: false, focus: true }],
+    ["open_tab", { search: "cats", background: false, focus: true }],
+    ["open_tab", { search: "--focus", background: false, focus: true }],
+  ]);
 });

@@ -35,6 +35,8 @@ Use the Solara id from the listing. Check the profile and URL before acting.
 A sleeping page stays asleep on read. Report truncated text as partial.
 
 ```sh
+solara open
+solara open --search "train times" --profile Work
 solara open https://example.com --profile Work --background --json
 solara tab navigate MY_ID https://example.com/docs
 solara tab reload MY_ID

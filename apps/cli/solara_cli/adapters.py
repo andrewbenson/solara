@@ -26,6 +26,9 @@ def generated_parser(actions, groups, existing, row):
         if key == "dry_run":
             parser.add_argument("--dry-run", action="store_true")
             continue
+        if row["name"] == "open_tab" and key == "url":
+            parser.add_argument("url", nargs="?", metavar="URL")
+            continue
         positional = key in schema["required"]
         names = [key] if positional else ["--" + re.sub("([A-Z])", r"-\1", key).lower().replace("_", "-")]
         options = {"metavar": key.upper()} if positional else {"dest": key}

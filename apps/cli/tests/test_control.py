@@ -94,7 +94,8 @@ class ControlTests(Peer):
 
     def test_invalid_arguments_never_connect(self):
         for command, args in (("unknown", {}), ("current_text", {"profile": "x"}),
-                              ("open_tab", {}), ("search_history", {"days": float("nan")}),
+                              ("open_tab", {"url": ""}), ("open_tab", {"search": " "}),
+                              ("open_tab", {"url": "https://example.org", "search": "cats"}), ("search_history", {"days": float("nan")}),
                               ("close_duplicates", {"dry_run": 1}), ("sidebar_edit", {"operation": "group.delete"})):
             with self.assertRaises(control.ControlError) as caught:
                 control.call(command, args, self.root, timeout=0.1)

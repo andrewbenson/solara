@@ -26,6 +26,9 @@ def tools(allow_actions=False, *, legacy=False):
             tool["outputSchema"] = deepcopy(row["outputSchema"])
         if legacy and "legacyArguments" in row:
             schema = tool["inputSchema"]
+            if name == "open_tab":
+                schema["required"] = ["url"]
+                tool["description"] = "Open an HTTP(S) URL in a background tab."
             schema["properties"] = {key: schema["properties"][key] for key in row["legacyArguments"]}
         definitions.append(tool)
     return definitions

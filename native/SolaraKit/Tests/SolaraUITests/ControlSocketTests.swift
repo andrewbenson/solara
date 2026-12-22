@@ -123,6 +123,28 @@ struct ControlSocketTests {
     #expect(!result.text().contains(second))
   }
 
+  @Test func openBlankOrSearchWithDestinationEngine() throws {
+    let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)))
+    let window = try #require(try store.dispatch(Command("createWindow", [])).result?.string)
+    var state = store.state
+    let engine = state.engineProfile("default")
+    state.settings["extensionSearchEngines"] = [
+      ["profile": "other-engine", "extensionId": "other", "url": "https://other.test/?q=%s", "isDefault": true],
+      ["profile": .string(engine), "extensionId": "mine", "name": "Mine", "keyword": "mine", "url": "https://mine.test/?q=%s", "isDefault": true]
+    ]
+    func options(_ args: JSONObject) throws -> JSONValue {
+      var plan = ControlPlan(handler: .open_tab, args: args, state: state, available: ["default"], owner: false)
+      guard case .commands(let commands, _) = try plan.resolve() else { throw ControlRefusal.unsupported }
+      #expect(plan.profiles == ["default"])
+      #expect(commands.first?.args.first == .string(window))
+      return try #require(commands.first?.args.last)
+    }
+    #expect(try options([:]) == ["background": true])
+    #expect(try options(["search": "a & b"])["url"] == "https://mine.test/?q=a%20%26%20b")
+    #expect(throws: ControlRefusal.invalid_arguments) { try options(["url": "https://a.test", "search": "x"]) }
+    #expect(throws: ControlRefusal.invalid_arguments) { try options(["search": "  "]) }
+  }
+
   @Test func invalidActionsAndImplicitPrivateTargetsAreRefused() throws {
     let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)))
     try store.dispatch(Command("createWindow", [["incognito": true]]))

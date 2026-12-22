@@ -31,14 +31,14 @@
       "name": "new-tab",
       "title": "New Tab",
       "subtitle": "Solara",
-      "description": "Open an HTTP or HTTPS URL in a background tab",
+      "description": "Open a blank tab, a web address or a search",
       "mode": "no-view",
       "arguments": [
         {
           "name": "query",
-          "placeholder": "https://example.com",
+          "placeholder": "Address or search",
           "type": "text",
-          "required": true
+          "required": false
         }
       ]
     },

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from solara_cli import control, terminal
 from solara_cli.endpoint import data_root
+from solara_cli.update_progress import Progress, clean, printable, summary
 
 
 def register(commands):
@@ -19,14 +20,7 @@ def register(commands):
     parser.add_argument("--data-dir", metavar="DIR")
 
 
-def clear(progress):
-    if progress and sys.stderr.isatty():
-        print("\r\033[K", end="", file=sys.stderr, flush=True)
-        return ""
-    return progress
-
-
-def reopen(result):
+def reopen(result, progress=None, socket=None):
     bundle = Path(result["bundle"])
     if not bundle.is_absolute() or bundle.suffix != ".app":
         raise control.ControlError("protocol")
@@ -37,7 +31,12 @@ def reopen(result):
                 info = plistlib.load(stream)
         except (OSError, plistlib.InvalidFileException):
             info = {}
-        if info.get("CFBundleVersion") == result["build"]:
+        replaced = info.get("CFBundleVersion") == result["build"]
+        if progress and progress.stage == "Quitting" and (replaced or socket is None or not socket.exists()):
+            progress.show("Installing")
+        if replaced:
+            if progress:
+                progress.show("Reopening")
             flags = [] if result["frontmost"] == "yes" else ["-g"]
             try:
                 subprocess.run(["/usr/bin/open", *flags, str(bundle)], timeout=15, check=True, stderr=subprocess.DEVNULL)
@@ -59,61 +58,102 @@ def run(args):
         print("Restart requires a terminal or --yes.", file=sys.stderr)
         return 2
     root = data_root(args.data_dir)
-    progress = ""
-    try:
-        options = {"preview": True} if args.restart else {}
-        result = control.call("update_check" if args.check else "update", options, root)
-        deadline = time.monotonic() + 540
-        while result.get("status") in ("checking", "downloading"):
-            if time.monotonic() >= deadline:
-                raise control.ControlError("timeout")
-            message = result["status"].capitalize() + "…"
-            if message != progress:
-                if sys.stderr.isatty():
-                    print("\r\033[K" + message, end="", file=sys.stderr, flush=True)
-                elif not progress:
-                    print(message, end="", file=sys.stderr, flush=True)
-                progress = message
-            time.sleep(.4)
-            result = control.call("update_status", options, root)
-        progress = clear(progress)
-        if args.restart and result.get("status") == "staged":
-            counts = result["interruptions"]
-            summary = ", ".join(f"{name}: {count}" for name, count in counts.items()) or "none known"
-            print((" " if progress else "") + "Interruptions: " + summary, end="", file=sys.stderr)
-            progress = "prompt"
-            if not args.yes:
-                print(". Restart Solara? [y/N] ", file=sys.stderr, end="", flush=True)
-            if args.yes or sys.stdin.readline().strip().lower() in ("y", "yes"):
-                result = control.call("update_restart", {"build": result["build"]}, root)
-                if result.get("status") == "restarting":
+    with Progress(args.json) as progress:
+        try:
+            return update(args, root, progress)
+        except KeyboardInterrupt:
+            stage = progress.stage
+            progress.finish()
+            message = "The download continues in Solara." if stage in ("Downloading", "Unpacking") else "Interrupted."
+            print(message, file=sys.stderr)
+            return 130
+        except (control.ControlError, KeyError, TypeError, AttributeError, ValueError) as error:
+            stage = progress.stage
+            progress.finish()
+            if not isinstance(error, control.ControlError):
+                error = control.ControlError("protocol")
+            if args.json:
+                terminal.emit(json.dumps({"status": "failed", "stage": stage.lower(), "error": error.code}))
+            print((stage + " failed. " if stage else "") + str(error), file=sys.stderr)
+            return 2
+
+
+def update(args, root, progress):
+    options = {"preview": True} if args.restart else {}
+    progress.show("Checking", delay=True)
+    result = control.call("update_check" if args.check else "update", options, root)
+    deadline = time.monotonic() + 540
+    announced = False
+    while result["status"] in ("checking", "downloading"):
+        stage = "Checking"
+        if result["status"] == "downloading":
+            stage = "Unpacking" if result.get("stage") == "unpacking" else "Downloading"
+            if not announced and not args.json and not args.check and result.get("newVersion"):
+                progress.finish()
+                print(summary(result, sys.stderr), file=sys.stderr, flush=True)
+                announced = True
+        progress.show(stage, result)
+        now = time.monotonic()
+        numbered = result.get("received") is not None or result.get("fraction") is not None
+        if now >= deadline or (numbered and now - progress.changed >= 60):
+            raise control.ControlError("timeout", "Progress stalled. Check your connection and run solara update again.")
+        time.sleep(.25)
+        result = control.call("update_status", options, root)
+
+    last = progress.stage
+    staged = result["status"] == "staged"
+    if staged and last == "Downloading" and result.get("stage") == "unpacking":
+        progress.show("Unpacking", result)
+    progress.finish(staged)
+    if staged and not announced and not args.json and not args.check and result.get("newVersion"):
+        print(summary(result, sys.stderr), file=sys.stderr)
+    if args.restart and staged:
+        counts = result["interruptions"]
+        interruptions = ", ".join(f"{name}: {count}" for name, count in counts.items()) or "none known"
+        print("Interruptions: " + interruptions, end="\n" if args.yes else "", file=sys.stderr)
+        if not args.yes:
+            print(". Restart Solara? [y/N] ", file=sys.stderr, end="", flush=True)
+        if args.yes or sys.stdin.readline().strip().lower() in ("y", "yes"):
+            last = "Quitting"
+            progress.show(last)
+            result = control.call("update_restart", {"build": result["build"]}, root)
+            if result["status"] == "restarting":
+                if progress.quiet:
                     reopen(result)
-        status = result["status"]
-        messages = {
-            "available": "New build available: " + str(result.get("build", "")),
-            "current": "Already current.",
-            "staged": "Update staged. It will install at the next quit.",
-            "restarting": "Restart requested.",
-            "failed": "Update failed. Check your connection and try again.",
-            "unavailable": "Updates are unavailable for this build.",
-        }
-        message = messages[status]
-        failed = status in ("failed", "unavailable")
-        if args.json:
-            terminal.emit(json.dumps(result, ensure_ascii=False))
-        elif failed:
-            print((" " if progress else "") + message, file=sys.stderr, end="")
-            progress = "error"
-        else:
-            terminal.emit(f"Solara {result['version']} ({result['channel']}). {message}")
-        return 2 if failed else 0
-    except (control.ControlError, KeyError, TypeError, AttributeError) as error:
-        if progress != "prompt":
-            progress = clear(progress)
-        message = str(error if isinstance(error, control.ControlError) else control.ControlError("protocol"))
-        print((" " if progress else "") + message, file=sys.stderr)
-        progress = ""
-        return 2
-    finally:
-        if progress:
-            print(file=sys.stderr)
+                else:
+                    reopen(result, progress, root / control.PROTOCOL["directory"] / control.PROTOCOL["socket"])
+                progress.finish()
+    elif progress.quiet and last:
+        print(last, file=sys.stderr)
+
+    status = result["status"]
+    failed = status in ("failed", "unavailable")
+    if args.json:
+        terminal.emit(json.dumps(result, ensure_ascii=True))
+    elif failed:
+        if result.get("stage") in ("downloading", "unpacking") and last != "Quitting":
+            last = result["stage"].capitalize()
+        message = {
+            "Checking": "Check your connection and try again.",
+            "Downloading": "Check your connection and run solara update again.",
+            "Unpacking": "Check free disk space and run solara update again.",
+            "Quitting": "Check Solara for a quit prompt and try again.",
+        }.get(last, "Try again.")
+        print(f"{last} failed. {message}" if status == "failed" else "Updates are unavailable for this build.", file=sys.stderr)
+    elif status == "restarting":
+        version = clean(result.get("newVersion"))
+        link = clean(result.get("notesLink"), 2048)
+        message = f"Solara {version} is open." if version else "Solara is open."
+        if link.startswith(("https://", "http://")):
+            message += "\n" + link
+        terminal.emit(printable(sys.stdout, message))
+    elif status == "current":
+        terminal.emit(printable(sys.stdout, f"Solara {clean(result['version'])} ({clean(result['channel'])}). Already current."))
+    elif status in ("available", "staged"):
+        if args.check or not staged:
+            terminal.emit(summary(result, sys.stdout, True) or f"New build available: {clean(result.get('build'))}")
+        if staged:
+            terminal.emit("Ready. It installs the next time you quit Solara.")
+    else:
+        raise control.ControlError("protocol")
+    return 2 if failed else 0

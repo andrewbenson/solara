@@ -76,7 +76,10 @@ def entries(parser, path="", summary="Show help or print the version"):
     if path == "open":
         yield escape("Leave blank for New Tab, give an HTTP(S) URL or use --search TEXT with the selected search engine.")
     if path == "update":
-        yield escape("Use --yes only with --restart to skip confirmation.")
+        yield escape("--check shows the version, size and release highlights when available.")
+        yield escape("Without --check, stage the update for the next quit. Ctrl-C stops watching (130) and the download continues.")
+        yield escape("Progress redraws in a terminal or prints one line per stage on stderr. --json writes one result to stdout.")
+        yield escape("--restart reports interruptions and waits for installation before reopening Solara. Use --yes only with --restart to skip confirmation.")
     yield ".br"
     yield escape(usage(parser, actions))
     for child in children:

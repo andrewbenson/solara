@@ -12,6 +12,13 @@ The bundled helper asks for `_mcp_tools` with empty arguments on every tools/lis
 
 For a hidden Debug fixture, run `scripts/agent/agents-listener <Debug app>`. Its opt-in requires `SOLARA_TEST_AGENTS=1`, background mode, an explicit data root and the scratch marker. It exercises the bundled resources, socket and Python command against local pages.
 
+Update results retain `status` values `checking` and `downloading` while work is in progress.
+Optional `stage` distinguishes `checking`, `downloading` and `unpacking`. Byte counts
+`received` and `total` refer to the active transfer. Extraction `fraction` ranges from 0 to 1.
+The installed `version` is separate from `newVersion` and the target `build`. Feed details
+may include `size` in bytes, `headline`, up to five strings in `highlights` and `notesLink`.
+Missing counters mean progress is unknown. Keep polling until the status changes.
+
 ## Resources
 
 Package [control.json](../apps/cli/solara_cli/control.json) and [commands.json](../apps/cli/solara_cli/commands.json) verbatim with the Swift app and stdio helper. Decode the first as a protocol descriptor and the second as an array indexed by unique name. The CLI release script already copies the package directory. Test both bundles against the originals and replay the descriptor's synthetic examples in Swift. Reject missing, inconsistent or unsupported resources before enabling control.

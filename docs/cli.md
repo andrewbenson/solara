@@ -47,12 +47,19 @@ MCP in the long term. Both talk to the app through a local control socket built 
 
 Enable **Allow agent access** and **Allow access from Terminal** in Settings > Agents.
 Only the terminal grant can check the app’s current channel with `solara update --check` (Read).
+The check shows the available version, download size and highlights from the feed when available.
 At Act or higher, `solara update` stages Sparkle’s verified update for the next quit.
+A terminal shows download and unpacking progress, with speed and estimated time left
+when enough samples are available. A spinner shows elapsed time when Solara has no
+numbers to report. Redirected progress uses one line per stage on stderr.
+Ctrl-C stops watching and exits 130. A download already in progress continues in Solara.
+Run `solara update` again to rejoin it or retry after a failure.
 `solara update --restart` also reports potential interruptions and asks for confirmation.
 Use `--yes` for unattended restarts. A normal quit can still be cancelled in the app.
 Keep the command running while it waits for Sparkle to replace the app. It reopens the
-updated bundle in the background unless Solara was frontmost. All three forms accept
-`--json`. A current build exits 0. Open Solara first if the command exits 2.
+updated bundle in the background unless Solara was frontmost. The command shows
+quit, installation and reopening progress, then the version and release link when available.
+All three forms accept `--json` for a single result object on stdout. A current build exits 0. Open Solara first if the command exits 2.
 Development and unsigned builds cannot update through the command.
 
 ### Legacy access

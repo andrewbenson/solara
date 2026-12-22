@@ -136,7 +136,14 @@ final class NativeCliControl: AgentSettings {
         return store.state
       }, text: Self.readControlText)
       agents?.update = { command, build in
-        AppUpdater.shared.terminalUpdate(command, build: build).reduce(into: JSONObject()) { $0[$1.key] = .string($1.value) }
+        AppUpdater.shared.terminalUpdate(command, build: build).reduce(into: JSONObject()) { result, field in
+          switch field.value {
+          case let text as String: result[field.key] = .string(text)
+          case let list as [String]: result[field.key] = .array(list.map(JSONValue.string))
+          case let number as NSNumber: result[field.key] = .number(number.doubleValue)
+          default: break
+          }
+        }
       }
       agents?.interruptions = { [weak store] done in
         guard let store else { return done([:]) }

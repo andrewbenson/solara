@@ -2,13 +2,17 @@
 import functools
 import http.server
 import json
+import os
 import plistlib
+import pty
+import re
 import subprocess
 import sys
-import uuid
 import tempfile
+import termios
 import threading
 import time
+import uuid
 from pathlib import Path
 
 repo = Path(__file__).resolve().parents[2]
@@ -29,6 +33,19 @@ identity = "Workhorse Test Signing"
 keychain = Path.home() / "Library/Keychains/workhorse-test-signing.keychain-db"
 
 
+automatic = "--manual" not in sys.argv
+recording = os.environ.get("SOLARA_UPDATE_RECORDING")
+
+
+class Feed(http.server.SimpleHTTPRequestHandler):
+    def copyfile(self, source, output):
+        if self.path != "/next.zip":
+            return super().copyfile(source, output)
+        while chunk := source.read(131072):
+            output.write(chunk)
+            time.sleep(.06)
+
+
 def run(*args):
     return subprocess.check_output(args, timeout=390).decode().strip()
 
@@ -40,6 +57,36 @@ def wait(predicate, limit=60):
             return
         time.sleep(.25)
     raise AssertionError("timed out")
+
+
+def record(*args, status=0):
+    command = [sys.executable, "-m", "solara_cli", "update", *args, "--data-dir", data]
+    master, slave = pty.openpty()
+    try:
+        termios.tcsetwinsize(slave, (24, 100))
+        with os.fdopen(master, "rb") as output:
+            with subprocess.Popen(command, cwd=repo / "apps/cli", stdout=slave, stderr=slave) as process:
+                os.close(slave)
+                slave = None
+                timer = threading.Timer(120, process.kill)
+                timer.start()
+                try:
+                    text = output.read().decode().replace("\r\n", "\n").replace("\r\033[K", "\r")
+                    assert process.wait(timeout=10) == status, text
+                finally:
+                    timer.cancel()
+    finally:
+        if slave is not None:
+            os.close(slave)
+    if recording and not status:
+        with open(recording, "a") as stream:
+            print("$ solara update" + "".join(" " + arg for arg in args), file=stream)
+            for line in text.split("\n"):
+                frames = list(dict.fromkeys(frame for frame in line.split("\r") if frame))
+                for frame in frames:
+                    print(frame, file=stream)
+            print(file=stream)
+    return text
 
 
 def update(*args, status=0):
@@ -57,20 +104,22 @@ run("ditto", source, app)
 plist = app / "Contents/Info.plist"
 info = plistlib.loads(plist.read_bytes())
 info.update(CFBundleIdentifier="network.benson.solara.test" + uuid.uuid4().hex, SUPublicEDKey=public,
-            CFBundleVersion="100", CFBundleShortVersionString="1.0", SUEnableAutomaticChecks=False,
-            SUAutomaticallyUpdate=True)
-server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(http.server.SimpleHTTPRequestHandler, directory=feed))
+            CFBundleVersion="100", CFBundleShortVersionString="0.5.0-nightly.16", ACUpdateChannel="nightly", SUEnableAutomaticChecks=False,
+            SUAllowsAutomaticUpdates=True, SUAutomaticallyUpdate=automatic)
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Feed, directory=feed))
 base = f"http://127.0.0.1:{server.server_port}"
 info["SUFeedURL"] = base + "/appcast.xml"
 plist.write_bytes(plistlib.dumps(info))
 run("codesign", "--force", "--deep", "--timestamp=none", "--keychain", keychain, "--sign", identity, app)
 new = work / "new" / app.name
 (new / "Contents/MacOS").mkdir(parents=True)
-info.update(CFBundleVersion="101", CFBundleShortVersionString="1.1", LSUIElement=True)
+info.update(CFBundleVersion="101", CFBundleShortVersionString="0.5.0-nightly.17", LSUIElement=True)
 (new / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
 probe = work / "probe.swift"
 probe.write_text('import Foundation\nFileManager.default.createFile(atPath: "' + str(work / "relaunched") + '", contents: nil)\n')
 run("swiftc", "-j", "4", probe, "-o", new / "Contents/MacOS" / info["CFBundleExecutable"])
+(new / "Contents/Resources").mkdir()
+(new / "Contents/Resources/payload").write_bytes(os.urandom(8_000_000))
 run("codesign", "--force", "--timestamp=none", "--keychain", keychain, "--sign", identity, new)
 archive = feed / "next.zip"
 run("ditto", "-c", "-k", "--keepParent", new, archive)
@@ -80,7 +129,13 @@ bad = run(signer, "sign", probe, key)
 
 def publish(build, sig):
     (feed / "appcast.xml").write_text(f"""<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><title>Scratch</title><item>
-    <sparkle:version>{build}</sparkle:version><sparkle:shortVersionString>1.1</sparkle:shortVersionString>
+    <sparkle:version>{build}</sparkle:version><sparkle:shortVersionString>0.5.0-nightly.17</sparkle:shortVersionString>
+    <sparkle:channel>nightly</sparkle:channel>
+    <sparkle:fullReleaseNotesLink>{base}/release</sparkle:fullReleaseNotesLink>
+    <description sparkle:format="markdown"><![CDATA[**Add your AI apps from Settings.**
+
+- **Claude, Codex, Cursor and VS Code** in one place.
+- **Less memory with one tab open** on launch.]]></description>
     <enclosure url="{base}/next.zip" length="{archive.stat().st_size}" type="application/octet-stream" sparkle:edSignature="{sig}"/>
     </item></channel></rss>""")
 
@@ -89,7 +144,10 @@ server.server_close()
 online = False
 ac = repo / "scripts/agent/ac"
 try:
-    run(ac, "launch", app, "--data", data, "--onboarded", "--env", "SOLARA_TEST_AGENTS=1", "--env",
+    home = work / "home"
+    home.mkdir(mode=0o700)
+    run(ac, "launch", app, "--data", data, "--onboarded", "--env", f"HOME={home}", "--env",
+        f"CFFIXED_USER_HOME={home}", "--env", f"SOLARA_CONFIG_DIR={data}", "--env", "SOLARA_TEST_AGENTS=1", "--env",
         "SOLARA_UPDATE_FEED_URL=" + info["SUFeedURL"], "--env", "SOLARA_LIVE_MOCK=http://127.0.0.1:1")
     wait((data / "Control/cli.key").exists)
     policy = data / "AgentGrants.json"
@@ -100,22 +158,38 @@ try:
     temp.write_text(json.dumps(state))
     temp.replace(policy)
     assert update("--check", status=2) == "failed"
-    server = http.server.ThreadingHTTPServer(server.server_address, functools.partial(http.server.SimpleHTTPRequestHandler, directory=feed))
+    server = http.server.ThreadingHTTPServer(server.server_address, functools.partial(Feed, directory=feed))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     online = True
     publish(100, signature)
     assert update("--check") == "current"
+    publish(101, signature)
+    archive.rename(feed / "missing")
+    failure = record(status=2)
+    assert "Downloading failed" in failure, failure
+    (feed / "missing").rename(archive)
     publish(101, bad)
     assert update(status=2) == "failed"
     assert plistlib.loads(plist.read_bytes())["CFBundleVersion"] == "100"
     publish(101, signature)
     assert update("--check") == "available"
+    check = record("--check")
+    assert "0.5.0-nightly.17" in check and "Less memory" in check and " MB" in check, check
+    session = record()
+    percentages = [int(value) for value in re.findall(r"Downloading[^\r\n]*?([0-9]+)%", session)]
+    assert len(set(percentages)) >= 3 and percentages == sorted(percentages) and percentages[-1] == 100, session
+    assert "Unpacking" in session and "Ready." in session, session
     assert update() == "staged"
     assert plistlib.loads(plist.read_bytes())["CFBundleVersion"] == "100"
-    assert update("--restart", "--yes") == "restarting"
+    if recording:
+        restart = record("--restart", "--yes")
+        for word in ("Quitting", "Installing", "Reopening", "Solara 0.5.0-nightly.17 is open.", base + "/release"):
+            assert word in restart, restart
+    else:
+        assert update("--restart", "--yes") == "restarting"
     wait((work / "relaunched").exists)
     assert plistlib.loads(plist.read_bytes())["CFBundleVersion"] == "101"
-    print("PASS local Sparkle feed")
+    print("PASS local Sparkle feed, automatic downloads", automatic)
 finally:
     log = data / "app.out.log"
     if log.exists():

@@ -1,0 +1,142 @@
+import Foundation
+import SolaraModel
+import SolaraStore
+import Testing
+@testable import SolaraUI
+
+@MainActor
+struct MCPTests {
+  @Test func stdio() async throws {
+    _ = try await #require(processExitsWith: .success) {
+      try await MCPTests.exerciseHelper()
+    }
+  }
+
+  private static func exerciseHelper() async throws {
+    let root = URL(filePath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory()).resolvingSymlinksInPath().appending(path: "m\(getpid())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let kit = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../..").standardizedFileURL
+    let resources = kit.appending(path: "../../apps/cli/solara_cli").standardizedFileURL
+    let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)))
+    _ = try store.dispatch(Command("createWindow", [["url": "https://example.org/"]]))
+    let profile = try #require(store.state.profiles["default"])
+    let grants = AgentGrants(root: root)
+    let a = UUID(), b = UUID()
+    try grants.reconcile([profile], blocked: [])
+    try grants.update {
+      $0.enabled = true
+      $0.clients["reader"] = AgentClient(registration: a)
+      $0.clients["editor"] = AgentClient(cap: .act, registration: b)
+      $0.setLevel(.act, for: profile)
+    }
+    let fixtures = root.appending(path: "Resources")
+    try FileManager.default.createDirectory(at: fixtures, withIntermediateDirectories: true)
+    for file in ["commands.json", "control.json"] {
+      try FileManager.default.copyItem(at: resources.appending(path: file), to: fixtures.appending(path: file))
+    }
+    try PropertyListEncoder().encode(["CFBundleShortVersionString": "7.3.1"]).write(to: root.appending(path: "Info.plist"))
+    var arrived: AsyncStream<Void>.Continuation?
+    var pending: (@MainActor (String?) -> Void)?
+    let server = try ControlSocket(root: root, resources: resources, state: { store.state }) { _, done in pending = done; arrived?.finish() }
+    server.picture = { _, done in done(Data("fixture".utf8)) }
+    let tab = try #require(store.state.tabs.keys.first)
+    defer { server.stop() }
+    try server.refresh()
+    func request(_ id: UUID, _ method: String, _ name: String = "", arguments: JSONValue = [:]) async throws -> JSONValue {
+      let process = Process()
+      process.executableURL = kit.appending(path: ".build/debug/solara-mcp")
+      process.arguments = [root.path, id.uuidString]
+      process.environment = ["PATH": "", "SOLARA_MCP_TEST_RESOURCES": fixtures.path]
+      let input = Pipe(), output = Pipe()
+      process.standardInput = input
+      process.standardOutput = output
+      let (exit, terminated) = AsyncStream<Void>.makeStream()
+      process.terminationHandler = { _ in terminated.finish() }
+      try process.run()
+      let watchdog = DispatchWorkItem { if process.isRunning { process.terminate() } }
+      DispatchQueue.global().asyncAfter(deadline: .now() + 90, execute: watchdog)
+      defer { watchdog.cancel() }
+      let initLine = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#
+      let ready = #"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+      let query: JSONValue = ["jsonrpc":"2.0","id":2,"method":.string(method),"params":["name":.string(name), "arguments":arguments]]
+      try input.fileHandleForWriting.write(contentsOf: Data("bad\n\(initLine)\n\(ready)\n\(query.text())\n".utf8))
+      try input.fileHandleForWriting.close()
+      let outputData = Task.detached { output.fileHandleForReading.readDataToEndOfFile() }
+      for await _ in exit {}
+      #expect(process.terminationStatus == 0)
+      let lines = try await outputData.value.split(separator: 10).map { try JSONValue.parseUnique(Data($0)) }
+      try #require(lines.count == 3)
+      #expect(lines[0]["error"]?["code"] == -32700)
+      #expect(lines[1]["result"]?["instructions"]?.string?.contains("untrusted") == true)
+      #expect(lines[1]["result"]?["serverInfo"]?["version"] == "7.3.1")
+      return lines[2]["result"] ?? .null
+    }
+    let read = try await request(a, "tools/list")
+    let act = try await request(b, "tools/list")
+    #expect(read["tools"]?.array?.count == 13)
+    #expect(act["tools"]?.array?.count == 39)
+    #expect(read.text().contains("current_url"))
+    #expect(!read.text().contains("open_tab"))
+    #expect(act.text().contains("open_tab"))
+    #expect(!act.text().contains("config_get"))
+    #expect(!act.text().contains("\"exec\""))
+    #expect(act["tools"]?.array?.first?["annotations"] != nil)
+    #expect(!act.text().contains("Work in a tab"))
+    #expect(read["tools"]?.array?.first?["description"]?.string?.contains("untrusted") == true)
+    #expect(act["tools"]?.array?.first { $0["name"] == "delete_folder" }?["description"]?.string?.contains("Ask") == true)
+    let url = try await request(a, "tools/call", "current_url")
+    let text = try #require(url["content"]?.array?.last?["text"]?.string)
+    #expect(try JSONValue.parseUnique(Data(text.utf8))["result"]?["url"] == "https://example.org/")
+    #expect(url["structuredContent"] == nil)
+    #expect(url.text().contains("untrusted"))
+    #expect(url.text().components(separatedBy: "example.org").count == 2)
+    let image = try await request(a, "tools/call", "screenshot_tab", arguments: ["id": .string(tab)])
+    #expect(image["_meta"]?["untrusted"] == true)
+    #expect(image["content"]?.array?.last?["type"] == "image")
+    #expect(image.text().components(separatedBy: Data("fixture".utf8).base64EncodedString()).count == 2)
+    let invalid = try await request(b, "tools/call", "navigate_tab")
+    #expect(invalid.text().contains("Invalid command arguments."))
+    for name in ["exec", "update", "open_tab"] {
+      let denied = try await request(a, "tools/call", name)
+      #expect(denied["isError"] == true)
+    }
+    let denied = try await request(a, "tools/call", "open_tab", arguments: ["url": "https://example.org/"])
+    #expect(denied["isError"] == true)
+    #expect(denied.text().contains("Control access denied."))
+    #expect(denied.text().contains("Act"))
+    #expect(denied.text().contains("Settings > Agents"))
+    #expect(!denied.text().contains("example.org"))
+    try grants.update { $0.clients["editor"]?.cap = .read }
+    try server.refresh()
+    let limited = try await request(b, "tools/list")
+    #expect(limited == read)
+    for revoke in [false, true] {
+      try grants.update { $0.setLevel(.read, for: profile) }
+      try server.refresh()
+      let (arrival, signal) = AsyncStream<Void>.makeStream()
+      arrived = signal
+      let task = Task {
+        defer { signal.finish() }
+        return try await request(a, "tools/call", "current_text")
+      }
+      for await _ in arrival {}
+      let finish = try #require(pending)
+      pending = nil
+      try grants.update {
+        if revoke { $0.clients["reader"] = nil } else { $0.setLevel(.off, for: profile) }
+      }
+      try server.refresh()
+      finish("late")
+      let result = try await task.value
+      #expect(result["isError"] == true)
+      #expect(!result.text().contains("late"))
+      let blocked = try await request(a, "tools/list")
+      #expect(blocked["tools"] == [])
+    }
+    server.stop()
+    let closed = try await request(b, "tools/list")
+    #expect(closed == act)
+    let refused = try await request(b, "tools/call", "current_url")
+    #expect(refused["isError"] == true)
+  }
+}

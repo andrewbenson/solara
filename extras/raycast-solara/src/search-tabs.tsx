@@ -1,33 +1,42 @@
 import { Action, ActionPanel, closeMainWindow, Icon, Keyboard, List, showToast, Toast } from "@raycast/api";
-import { getFavicon, showFailureToast } from "@raycast/utils";
-import { closeTab, focusTab, useTabs, type Tab } from "./solara";
+import { showFailureToast } from "@raycast/utils";
+import { closeTab, focusTab, reloadTab, useTabs, type Tab } from "./solara";
 import { hostOf } from "./scripts";
 
 export default function Command() {
-  const { isLoading, data, error, revalidate, mutate } = useTabs();
-  const windowCount = new Set(data?.map((tab) => tab.windowId)).size;
+  const { isLoading, data: result, error, revalidate } = useTabs();
+  const data = error ? undefined : result;
+  const windowCount = new Set(data?.tabs.map((tab) => tab.windowId)).size;
 
   return (
-    <List isLoading={isLoading} searchBarPlaceholder="Search tabs…">
+    <List
+      navigationTitle={
+        data?.blockedProfiles
+          ? `${data.blockedProfiles} blocked profile${data.blockedProfiles === 1 ? "" : "s"}`
+          : undefined
+      }
+      isLoading={isLoading}
+      searchBarPlaceholder="Search tabs…"
+    >
       {error ? (
         <List.EmptyView
           icon={Icon.Warning}
           title="Couldn't read Solara's tabs"
-          description="Is Solara running, and may Raycast control it (System Settings › Privacy & Security › Automation)?"
+          description="Check Solara Settings › Agents and the installed command."
         />
       ) : (
         <List.EmptyView icon={Icon.AppWindowList} title="No open tabs" />
       )}
-      {data?.map((tab) => (
+      {data?.tabs.map((tab) => (
         <List.Item
           key={`${tab.windowId}-${tab.tabId}`}
           title={tab.title || (tab.url ? hostOf(tab.url) : "New Tab")}
           subtitle={tab.url ? hostOf(tab.url) : undefined}
           keywords={tab.url ? [tab.url] : undefined}
-          icon={tab.url ? getFavicon(tab.url, { fallback: Icon.Globe }) : Icon.Plus}
+          icon={tab.url ? Icon.Globe : Icon.Plus}
           accessories={[
             ...(tab.isPinned ? [{ icon: Icon.Pin, tooltip: "Pinned" }] : []),
-            ...(tab.isFocused && tab.windowIndex === 1 ? [{ tag: "Current" }] : []),
+            ...(tab.isFocused ? [{ tag: "Active" }] : []),
             ...(windowCount > 1 ? [{ text: `Window ${tab.windowIndex}` }] : []),
           ]}
           actions={
@@ -55,7 +64,19 @@ export default function Command() {
                 onAction={() => void close(tab)}
               />
               <Action
-                title="Reload Tabs"
+                title="Reload Tab"
+                icon={Icon.ArrowClockwise}
+                onAction={async () => {
+                  try {
+                    await reloadTab(tab);
+                    await revalidate();
+                  } catch (e) {
+                    await showFailureToast(e, { title: "Couldn't reload the tab" });
+                  }
+                }}
+              />
+              <Action
+                title="Refresh List"
                 icon={Icon.ArrowClockwise}
                 shortcut={Keyboard.Shortcut.Common.Refresh}
                 onAction={revalidate}
@@ -69,9 +90,8 @@ export default function Command() {
 
   async function close(tab: Tab) {
     try {
-      await mutate(closeTab(tab), {
-        optimisticUpdate: (tabs) => tabs?.filter((t) => !(t.windowId === tab.windowId && t.tabId === tab.tabId)),
-      });
+      await closeTab(tab);
+      await revalidate();
       await showToast({ style: Toast.Style.Success, title: "Closed tab" });
     } catch (e) {
       await showFailureToast(e, { title: "Couldn't close the tab" });

@@ -272,7 +272,7 @@
     "outputPaths": [],
     "runOnlyForDeploymentPostprocessing": "0",
     "shellPath": "/bin/sh",
-    "shellScript": "set -e\nif [ \"$SOLARA_COMPILE_ONLY\" = 1 ]; then exit 0; fi\nif [ \"$CONFIGURATION\" = Release ]; then\n  assets=\"$PROJECT_DIR/../assets\"\n  destination=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/assets/assets\"\n  mkdir -p \"$destination\"\n  cp -R \"$assets/solara\" \"$assets/site-icons\" \"$assets/app-icon-solara.png\" \"$assets\"/developer-stripes-*.png \"$destination/\"\nfi\n\"$PROJECT_DIR/../../../packages/shell/docktile/build.sh\" && \"$PROJECT_DIR/../../../packages/solaracore/scripts/embed.sh\" && \"$PROJECT_DIR/../../../packages/shell/scripts/bundle-cli-installer.sh\"\n"
+    "shellScript": "set -e\n\"$PROJECT_DIR/../../../packages/shell/scripts/bundle-cli-installer.sh\"\nif [ \"$SOLARA_COMPILE_ONLY\" = 1 ]; then exit 0; fi\nif [ \"$CONFIGURATION\" = Release ]; then\n  assets=\"$PROJECT_DIR/../assets\"\n  destination=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/assets/assets\"\n  mkdir -p \"$destination\"\n  cp -R \"$assets/solara\" \"$assets/site-icons\" \"$assets/app-icon-solara.png\" \"$assets\"/developer-stripes-*.png \"$destination/\"\nfi\n\"$PROJECT_DIR/../../../packages/shell/docktile/build.sh\" && \"$PROJECT_DIR/../../../packages/solaracore/scripts/embed.sh\"\n"
   },
   "pins": [
     {

@@ -31,14 +31,14 @@
       "name": "new-tab",
       "title": "New Tab",
       "subtitle": "Solara",
-      "description": "Open a new tab in Solara's front window, with a URL or a search read as its command bar reads it",
+      "description": "Open an HTTP or HTTPS URL in a background tab",
       "mode": "no-view",
       "arguments": [
         {
           "name": "query",
-          "placeholder": "URL or search",
+          "placeholder": "https://example.com",
           "type": "text",
-          "required": false
+          "required": true
         }
       ]
     },
@@ -46,7 +46,7 @@
       "name": "new-window",
       "title": "New Window",
       "subtitle": "Solara",
-      "description": "Open a new Solara window in the profile you name, or in the default profile",
+      "description": "Open a new Solara window in the profile you name, or in the focused window’s profile if available",
       "mode": "no-view",
       "arguments": [
         {
@@ -56,13 +56,6 @@
           "required": false
         }
       ]
-    },
-    {
-      "name": "new-incognito-window",
-      "title": "New Incognito Window",
-      "subtitle": "Solara",
-      "description": "Open a new incognito window in Solara",
-      "mode": "no-view"
     }
   ],
   "dependencies": {
@@ -83,6 +76,6 @@
     "lint": "ray lint",
     "fix-lint": "ray lint --fix",
     "typecheck": "tsc -p .",
-    "test": "node --test src/scripts.test.ts"
+    "test": "node --test src/scripts.test.ts tests/control.test.js"
   }
 }

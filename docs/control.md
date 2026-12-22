@@ -4,7 +4,11 @@ The Swift listener handles the enabled socket rows in commands.json. The Agents 
 
 Only the owner terminal can use `update_check` and `update_status` (Read), `update` and `update_restart` (Act). These are app-wide operations. Poll status to join work without replaying a mutation. Restart requires the exact staged build, and the app follows its normal quit path. The command waits for Sparkle to install that build before reopening the bundle.
 
-The listener admits eight connections at a time. It reads the focused Chromium HTTP(S) page without waking a sleeping tab. Text is capped at 524288 UTF-8 bytes on a Unicode scalar boundary. The terminal grant uses the reserved client name `terminal`. Credentials last for the listener lifetime and can be rotated individually. The terminal credential is published in `cli.key`. Other credentials are returned to the native caller only.
+The listener admits eight connections at a time. It reads the focused Chromium HTTP(S) page without waking a sleeping tab. Text is capped at 524288 UTF-8 bytes on a Unicode scalar boundary. The terminal grant uses the reserved client name `terminal`. Credentials last for the listener lifetime and can be rotated individually. The terminal credential is published in `cli.key`. Settings registers each MCP app with a fresh UUID. The UUID selects a mode-0600 file named UUID.key in Control. Only the data root and UUID go in the client configuration. Keys rotate at listener startup. Removal closes pending calls and deletes the credential. Adding the same app again uses a different UUID.
+
+Raycast uses the reserved client name `raycast` without an MCP registration. Its separate `Control/raycast.key` follows the same private-file and rotation rules as `cli.key`. Installing Raycast grants nothing. Add it in Settings > Agents > Apps to start at Read. Removal deletes the key and ends pending calls. Owner commands and execution are unavailable.
+
+The bundled helper asks for `_mcp_tools` with empty arguments on every tools/list. Only a registered app can use this internal request. Solara returns the names of implemented non-owner handlers allowed on at least one normal profile in scope. Every tools/call still goes through the ordinary handler and its target and delivery checks.
 
 For a hidden Debug fixture, run `scripts/agent/agents-listener <Debug app>`. Its opt-in requires `SOLARA_TEST_AGENTS=1`, background mode, an explicit data root and the scratch marker. It exercises the bundled resources, socket and Python command against local pages.
 

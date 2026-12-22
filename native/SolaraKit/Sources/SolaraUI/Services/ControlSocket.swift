@@ -11,7 +11,12 @@ public final class ControlSocket {
   private let wire: ControlWire
   private let directory: URL
   private var path: String { directory.appending(path: "v1.sock").path }
-  private var terminal: String { directory.appending(path: "cli.key").path }
+  private let reserved = ["terminal": "cli.key", "raycast": "raycast.key"]
+
+  private func reservedPath(_ client: String) -> String? {
+    reserved[client].map { directory.appending(path: $0).path }
+  }
+
   private let state: @MainActor () -> BrowserState?
   private let text: TextReader
   public var workspace: () -> Store? = { nil }
@@ -25,6 +30,12 @@ public final class ControlSocket {
   public var download: ((DownloadAction, String) -> Void)?
   public var reload: (String, Bool) -> Bool = { _, _ in false }
   private var keys = [String: String]()
+  private var registrations = [String: UUID]()
+
+  private func credential(_ id: UUID) -> String {
+    directory.appending(path: id.uuidString + ".key").path
+  }
+
   private var listener: DispatchSourceRead?
   private var monitor: DispatchSourceFileSystemObject?
   private var connections = [Int32: Connection]()
@@ -47,11 +58,17 @@ public final class ControlSocket {
       let live = grants.read()
       guard live.enabled else { stop(); return }
       setAgentsEnabled(true)
-      for client in keys.keys where live.clients[client] == nil {
+      let ids = live.clients.values.compactMap(\.registration)
+      guard Set(ids).count == ids.count, reserved.keys.allSatisfy({ live.clients[$0]?.registration == nil }) else { throw ControlRefusal.denied }
+      for client in keys.keys where live.clients[client] == nil || registrations[client] != live.clients[client]?.registration {
+        if let id = registrations.removeValue(forKey: client) { unlink(credential(id)) }
         keys[client] = nil
-        if client == "terminal" { unlink(terminal) }
+        for connection in connections.values where connection.client == client { closeConnection(connection) }
+        if let path = reservedPath(client) { unlink(path) }
       }
-      if live.clients["terminal"] != nil && keys["terminal"] == nil { _ = try rotate("terminal") }
+      for (client, grant) in live.clients where keys[client] == nil && (reserved[client] != nil || grant.registration != nil) {
+        _ = try rotate(client)
+      }
       for connection in connections.values where !connection.allowed() { closeConnection(connection) }
     } catch {
       stop()
@@ -88,7 +105,11 @@ public final class ControlSocket {
     for connection in connections.values { closeConnection(connection) }
     if let inode, info(path)?.st_ino == inode { unlink(path) }
     inode = nil
-    if keys["terminal"] != nil { unlink(terminal) }
+    for client in keys.keys {
+      if let path = reservedPath(client) { unlink(path) }
+    }
+    for id in registrations.values { unlink(credential(id)) }
+    registrations.removeAll()
     keys.removeAll()
   }
 
@@ -98,18 +119,22 @@ public final class ControlSocket {
   }
 
   public func rotate(_ client: String) throws -> String {
-    guard listener != nil, !client.isEmpty, grants.read().clients[client] != nil else { throw ControlRefusal.denied }
+    let policy = grants.read()
+    guard listener != nil, policy.enabled, !client.isEmpty, let grant = policy.clients[client],
+      reserved[client] == nil || grant.registration == nil else { throw ControlRefusal.denied }
     let key = Data((0..<32).map { _ in UInt8.random(in: 0...255) }).base64EncodedString()
-    if client == "terminal" {
-      if let old = info(terminal) {
+    let registration = grant.registration
+    if let destination = registration.map(credential) ?? reservedPath(client) {
+      if let old = info(destination) {
         guard old.st_uid == getuid(), old.st_mode == S_IFREG | 0o600, old.st_nlink == 1 else { throw ControlRefusal.denied }
       }
       let temp = directory.appending(path: UUID().uuidString).path
       let fd = open(temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
       guard fd >= 0 else { throw ControlRefusal.denied }
       defer { close(fd); unlink(temp) }
-      guard key.withCString({ write(fd, $0, key.utf8.count) }) == key.utf8.count, rename(temp, terminal) == 0 else { throw ControlRefusal.denied }
+      guard key.withCString({ write(fd, $0, key.utf8.count) }) == key.utf8.count, rename(temp, destination) == 0 else { throw ControlRefusal.denied }
     }
+    registrations[client] = registration
     keys[client] = key
     for connection in connections.values where connection.client == client { closeConnection(connection) }
     return key
@@ -231,9 +256,16 @@ public final class ControlSocket {
     guard let client = client(for: request.key) else { fail(.unauthorized); return }
     c.client = client
     let policy = grants.read()
-    guard policy.enabled, policy.clients[client] != nil else { fail(.unauthorized); return }
+    guard policy.enabled, let grant = policy.clients[client], grant.registration == registrations[client] else { fail(.unauthorized); return }
     if let reason = request.refusal { fail(reason); return }
     guard let snapshot = state() else { fail(.denied); return }
+    if request.command == "_mcp_tools" {
+      guard grant.registration != nil else { fail(.denied); return }
+      let level = snapshot.profiles.values.map { policy.level(client: client, profile: $0, incognito: false) }.max() ?? .off
+      let tools = ControlHandler.allCases.filter { !$0.ownerOnly && $0.minimum <= level }
+      reply(request.id, c, result: ["tools": JSONValue(tools.map(\.rawValue))])
+      return
+    }
     if ControlWire.updates[request.command] != nil {
       guard let grant = policy.clients[client], request.arguments["preview"] != true || grant.cap >= .act,
         ControlWire.allowsUpdate(request.command, client: client, cap: grant.cap)
@@ -261,6 +293,7 @@ public final class ControlSocket {
     let available = Set(snapshot.profiles.values.filter {
       policy.level(client: client, profile: $0, incognito: false) >= request.access
     }.map(\.id))
+    if grant.registration != nil && available.isEmpty { fail(.denied); return }
     var plan = ControlPlan(handler: handler, args: request.arguments, state: snapshot, available: available, owner: client == "terminal")
     do {
       let work = try plan.resolve()
@@ -278,7 +311,7 @@ public final class ControlSocket {
         guard let self, let c, self.connections[c.fd] === c, self.keys[client] == request.key,
           DispatchTime.now() < c.deadline, let state = self.state() else { return false }
         let live = self.grants.read()
-        guard live.enabled, let grant = live.clients[client], grant.cap >= request.access else { return false }
+        guard live.enabled, let grant = live.clients[client], grant.registration == self.registrations[client], grant.cap >= request.access else { return false }
         if case .page(let page) = work {
           guard let current = try? ControlPage(state, tabID: request.arguments["id"]?.string), page.matches(current) else { return false }
         }

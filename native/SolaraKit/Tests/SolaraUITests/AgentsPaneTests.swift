@@ -11,7 +11,8 @@ private final class AgentFixture: AgentSettings {
     Profile(id: "default", name: "Personal", color: "blue", icon: nil, createdAt: 0),
     Profile(id: "p-work-1", name: "Work", color: "green", icon: nil, createdAt: 1),
   ]
-  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  let root = URL(filePath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory()).resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+  var agentRoot: URL? { root }
   var grants: AgentGrants { AgentGrants(root: root) }
   var agentPolicy: AgentPolicy? { try? grants.load() }
   var writes = 0
@@ -29,10 +30,32 @@ private final class AgentFixture: AgentSettings {
 
 @MainActor
 struct AgentsPaneTests {
+  @Test func raycastRequiresOptInAndHasItsOwnLevel() throws {
+    let service = try AgentFixture()
+    defer { service.clean() }
+    let model = AgentsPaneModel(service, home: service.root)
+    try FileManager.default.createDirectory(at: service.root.appending(path: "Applications/Raycast.app"), withIntermediateDirectories: true)
+    #expect(model.raycastInstalled)
+    model.addRaycast()
+    #expect(service.writes == 0)
+    model.enable(true)
+    model.terminal(true)
+    #expect(model.policy.clients["raycast"] == nil)
+    model.addRaycast()
+    #expect(model.policy.clients["raycast"]?.cap == .read)
+    #expect(model.policy.clients["raycast"]?.registration == nil)
+    model.choose(.act, for: .client("raycast"))
+    #expect(model.policy.clients["raycast"]?.cap == .act)
+    #expect(model.policy.clients["terminal"]?.cap == .read)
+    model.remove("raycast")
+    #expect(model.policy.clients["raycast"] == nil)
+    #expect(model.policy.clients["terminal"]?.cap == .read)
+  }
+
   @Test func terminalAndExecRequireSeparateChoices() throws {
     let service = try AgentFixture()
     defer { service.clean() }
-    let model = AgentsPaneModel(service)
+    let model = AgentsPaneModel(service, home: service.root)
     #expect(!model.policy.enabled)
     model.terminal(true)
     model.exec(true)
@@ -52,7 +75,7 @@ struct AgentsPaneTests {
   @Test func developerWaitsForConsentAndScopeCanBeEmpty() throws {
     let service = try AgentFixture()
     defer { service.clean() }
-    let model = AgentsPaneModel(service)
+    let model = AgentsPaneModel(service, home: service.root)
     let profile = service.agentProfiles[0]
     try service.updateAgentGrants {
       $0.enabled = true
@@ -85,7 +108,7 @@ struct AgentsPaneTests {
   @Test func unreadableRequiresExplicitReset() throws {
     let service = try AgentFixture()
     defer { service.clean() }
-    let model = AgentsPaneModel(service)
+    let model = AgentsPaneModel(service, home: service.root)
     model.enable(true)
     try Data("broken".utf8).write(to: service.grants.file)
     #expect(model.unavailable)
@@ -98,12 +121,49 @@ struct AgentsPaneTests {
     #expect(model.policy.clients.isEmpty)
   }
 
+  @Test func aFailedSaveLeavesNoAccessAndOffersTheSnippet() throws {
+    let service = try AgentFixture()
+    defer { service.clean() }
+    let model = AgentsPaneModel(service, home: service.root)
+    model.enable(true)
+    model.prepareApp(.codex)
+    let review = try #require(model.review)
+    let file = try #require(review.edit?.file)
+    try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data("model = \"x\"\n".utf8).write(to: file)
+    model.add(review)
+    #expect(model.policy.clients.isEmpty)
+    #expect(try Data(contentsOf: file) == Data("model = \"x\"\n".utf8))
+    #expect(model.review?.edit == nil)
+    #expect(model.review?.snippet.contains("[mcp_servers.solara]") == true)
+  }
+
+  @Test func appReviewAndRemoval() throws {
+    let service = try AgentFixture()
+    defer { service.clean() }
+    let model = AgentsPaneModel(service, home: service.root)
+    model.enable(true)
+    model.prepareApp(.cursor)
+    let review = try #require(model.review)
+    let file = try #require(review.edit?.file)
+    #expect(!FileManager.default.fileExists(atPath: file.path))
+    #expect(model.policy.clients.isEmpty)
+    model.add(review)
+    #expect(model.policy.clients["Cursor"]?.cap == .read)
+    #expect(model.policy.clients["Cursor"]?.registration == review.id)
+    #expect(model.policy.clients["terminal"] == nil)
+    try Data("changed".utf8).write(to: file)
+    model.remove("Cursor")
+    #expect(model.policy.clients.isEmpty)
+    #expect(try Data(contentsOf: file) == Data("changed".utf8))
+  }
+
   @Test(.enabled(if: Snapshot.directory != nil))
   func rendersAgents() async throws {
     let service = try AgentFixture()
     defer { service.clean() }
     let (context, _) = await SettingsFixture.loaded()
-    context.panes[.agents] = AgentsPaneModel(service)
+    context.panes[.agents] = AgentsPaneModel(service, home: service.root)
     try await Self.render(context, .advanced, "advanced")
     try await Self.render(context, .tabs, "tabs")
     try await Self.render(context, .agents, "agents-off")
@@ -112,6 +172,11 @@ struct AgentsPaneTests {
       $0.setLevel(.act, for: service.agentProfiles[0])
       $0.clients["Editor"] = AgentClient(cap: .read, scope: .only(["default"]))
       $0.clients["terminal"] = AgentClient(cap: .act)
+    }
+    for app in AgentApp.allCases {
+      let file = service.root.appending(path: app.relativePath)
+      try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try Data((app == .codex ? "" : "{}").utf8).write(to: file)
     }
     try await Self.render(context, .agents, "agents")
   }
@@ -162,7 +227,7 @@ extension AgentsPaneTests {
     let service = try AgentFixture()
     defer { service.clean() }
     let (context, _) = await SettingsFixture.loaded()
-    context.panes[.agents] = AgentsPaneModel(service)
+    context.panes[.agents] = AgentsPaneModel(service, home: service.root)
     context.navigation.go(.agents)
     context.syncShown()
     await configurePairingTestApplication()
@@ -201,3 +266,46 @@ extension AgentsPaneTests {
   }
 }
 #endif
+
+extension AgentsPaneTests {
+  @Test(arguments: AgentApp.allCases)
+  func linkedConfigOffersNamedSnippet(app: AgentApp) throws {
+    let service = try AgentFixture()
+    defer { service.clean() }
+    let model = AgentsPaneModel(service, home: service.root)
+    model.enable(true)
+    let file = service.root.appending(path: app.relativePath)
+    let target = service.root.appending(path: "dotfile")
+    try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data("untouched".utf8).write(to: target)
+    try FileManager.default.createSymbolicLink(at: file, withDestinationURL: target)
+    model.prepareApp(app)
+    let item = try #require(model.review)
+    #expect(item.name == app.rawValue)
+    #expect(item.edit == nil)
+    #expect(item.snippet.contains(item.id.uuidString))
+    #expect(item.snippet.contains(app == .codex ? "[mcp_servers.solara]" : app.section))
+    #expect(model.policy.clients.isEmpty)
+    #expect(try Data(contentsOf: target) == Data("untouched".utf8))
+  }
+}
+
+extension AgentsPaneTests {
+  @Test func changedDuringReviewOffersCopyWithoutWriting() throws {
+    let service = try AgentFixture()
+    defer { service.clean() }
+    let model = AgentsPaneModel(service, home: service.root)
+    model.enable(true)
+    model.prepareApp(.code)
+    let original = try #require(model.review)
+    let file = try #require(original.edit?.file)
+    let changed = Data("{\"other\":true}".utf8)
+    try changed.write(to: file)
+    model.add(original)
+    let copy = try #require(model.review)
+    #expect(copy.edit == nil)
+    #expect(copy.snippet == original.snippet)
+    #expect(model.policy.clients.isEmpty)
+    #expect(try Data(contentsOf: file) == changed)
+  }
+}

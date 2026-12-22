@@ -1,63 +1,21 @@
-import { runAppleScript, useCachedPromise } from "@raycast/utils";
-import {
-  activateScript,
-  closeTabScript,
-  focusTabScript,
-  listProfilesScript,
-  listTabsScript,
-  newTabScript,
-  newWindowScript,
-  parseProfiles,
-  parseTabs,
-  profileNamed,
-  showProfileScript,
-  type NewWindowOptions,
-  type Profile,
-  type Tab,
-} from "./scripts";
+import { usePromise } from "@raycast/utils";
+import { createControl } from "./control.js";
+import { profileNamed, type Profile as ListedProfile, type Tab } from "./scripts";
 
-export type { Profile, Tab } from "./scripts";
-
-export async function getTabs(): Promise<Tab[]> {
-  return parseTabs(await runAppleScript(listTabsScript(), { timeout: 10_000 }));
-}
+export type Profile = Pick<ListedProfile, "id" | "name">;
+export type { Tab };
+const client = createControl();
 
 export function useTabs() {
-  return useCachedPromise(getTabs, [], { keepPreviousData: true });
-}
-
-export async function focusTab(tab: Tab) {
-  await runAppleScript(focusTabScript(tab));
-  await runAppleScript(activateScript());
-}
-
-export async function closeTab(tab: Tab) {
-  await runAppleScript(closeTabScript(tab));
-}
-
-export async function getProfiles(): Promise<Profile[]> {
-  return parseProfiles(await runAppleScript(listProfilesScript(), { timeout: 10_000 }));
+  return usePromise(async (): Promise<{ tabs: Tab[]; blockedProfiles: number }> => client.tabs(), []);
 }
 
 export function useProfiles() {
-  return useCachedPromise(getProfiles, [], { keepPreviousData: true });
+  return usePromise(async (): Promise<{ profiles: Profile[]; blockedProfiles: number }> => client.profiles(), []);
 }
 
 export async function profileIdNamed(name: string) {
-  return profileNamed(await getProfiles(), name).id;
+  return profileNamed((await client.profiles()).profiles, name).id;
 }
 
-export async function showProfile(profile: Profile) {
-  await runAppleScript(showProfileScript(profile));
-  await runAppleScript(activateScript());
-}
-
-export async function newWindow(options?: NewWindowOptions) {
-  await runAppleScript(newWindowScript(options));
-  await runAppleScript(activateScript());
-}
-
-export async function newTab(input: string) {
-  await runAppleScript(newTabScript(input));
-  await runAppleScript(activateScript());
-}
+export const { focusTab, closeTab, reloadTab, showProfile, newTab, newWindow } = client;

@@ -18,6 +18,7 @@ let package = Package(
     .library(name: "SolaraSignposts", targets: ["SolaraSignposts"]),
     .library(name: "SolaraLive", targets: ["SolaraLive"]),
     .library(name: "SolaraProbes", targets: ["SolaraProbes"]),
+    .executable(name: "solara-mcp", targets: ["SolaraMCP"]),
     .executable(name: "solara-store", targets: ["SolaraStoreCLI"]),
   ],
   dependencies: [
@@ -38,6 +39,7 @@ let package = Package(
     .target(name: "SolaraSignposts"),
     .target(name: "SolaraLive", dependencies: ["SolaraModel"]),
     .target(name: "SolaraProbes"),
+    .executableTarget(name: "SolaraMCP", dependencies: ["SolaraModel"]),
     .executableTarget(name: "SolaraStoreCLI", dependencies: ["SolaraModel", "SolaraStore", "SolaraPersistence", "SolaraBridgeCore", "SolaraSync"]),
     .testTarget(name: "SolaraEngineTests", dependencies: ["SolaraEngine", "SolaraSync"]),
     .target(name: "PictureInPictureGeometrySupport", path: "Tests/PictureInPictureGeometrySupport"),

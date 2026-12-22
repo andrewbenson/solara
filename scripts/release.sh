@@ -456,6 +456,7 @@ sign --options restrict,library,kill,runtime "$fwv/Helpers/app_mode_loader"
 [ -e "$fwv/Helpers/web_app_shortcut_copier" ] && sign --options restrict,library,kill,runtime \
   --identifier "$bundle_id.web_app_shortcut_copier" "$fwv/Helpers/web_app_shortcut_copier"
 sign "$fw"
+sign --options restrict,library,kill,runtime "$app/Contents/Helpers/solara-mcp"
 "$solaracore/scripts/write-engine-pair.sh" "$app" "" "" "" finalize
 cp "$app/Contents/Resources/solara-engine-pair.plist" "$dist/solara-engine-pair.plist"
 if [ "$unsigned" = 1 ]; then

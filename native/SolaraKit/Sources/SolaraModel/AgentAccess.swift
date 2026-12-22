@@ -1,3 +1,5 @@
+import Foundation
+
 public enum AgentAccess: String, Codable, Comparable, Sendable {
   case off, read, act, developer
 
@@ -17,8 +19,10 @@ public struct AgentClient: Codable, Sendable {
 
   public var cap: AgentAccess
   public var scope: Scope
+  public let registration: UUID?
 
-  public init(cap: AgentAccess = .read, scope: Scope = .all) {
+  public init(cap: AgentAccess = .read, scope: Scope = .all, registration: UUID? = nil) {
+    self.registration = registration
     self.cap = cap
     self.scope = scope
   }

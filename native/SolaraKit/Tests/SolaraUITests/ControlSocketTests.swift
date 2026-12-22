@@ -41,7 +41,7 @@ struct ControlSocketTests {
     let path = root.appending(path: "Control/v1.sock").path
     for client in ["agent", "raycast"] {
       let key = try server.rotate(client)
-      for name in Array(ControlWire.updates.keys) + ["config_get", "config_set", "config_list", "bug"] {
+      for name in Array(ControlWire.updates.keys) + ["config_get", "config_set", "config_list", "bug", "_mcp_tools"] {
         let arguments: JSONValue = switch name {
         case "update_restart": ["build": "2"]
         case "config_get": ["key": "appearance"]
@@ -240,6 +240,46 @@ struct ControlSocketTests {
     try grants.reset([profile])
     try grants.update { $0.enabled = true }
     #expect(grants.read().clients.isEmpty)
+  }
+
+  @Test func raycastKeyIsPrivateAndIndependentlyRevocable() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: "r\(getpid())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let grants = AgentGrants(root: root)
+    try grants.reconcile([profile], blocked: [])
+    try grants.update {
+      $0.enabled = true
+      $0.clients["terminal"] = AgentClient()
+    }
+    let server = try ControlSocket(root: root, resources: resources, state: { nil }, text: { _, done in done(nil) })
+    defer { server.stop() }
+    let file = root.appending(path: "Control/raycast.key")
+    try server.refresh()
+    #expect(!FileManager.default.fileExists(atPath: file.path))
+    let owner = try String(contentsOf: root.appending(path: "Control/cli.key"), encoding: .utf8)
+    try grants.update { $0.clients["raycast"] = AgentClient() }
+    try server.refresh()
+    var info = stat()
+    #expect(lstat(file.path, &info) == 0)
+    #expect(info.st_mode == (S_IFREG | 0o600))
+    #expect(info.st_uid == getuid())
+    #expect(info.st_nlink == 1)
+    let first = try String(contentsOf: file, encoding: .utf8)
+    #expect(server.client(for: first) == "raycast")
+    let second = try server.rotate("raycast")
+    #expect(server.client(for: first) == nil)
+    #expect(server.client(for: second) == "raycast")
+    try grants.update { $0.clients["raycast"] = nil }
+    try server.refresh()
+    #expect(!FileManager.default.fileExists(atPath: file.path))
+    #expect(server.client(for: second) == nil)
+    #expect(server.client(for: owner) == "terminal")
+    try grants.update { $0.clients["raycast"] = AgentClient(registration: UUID()) }
+    #expect(throws: ControlRefusal.denied) { try server.refresh() }
+    #expect(!FileManager.default.fileExists(atPath: file.path))
+    let wire = try ControlWire(resources)
+    let body: JSONValue = ["version": 1, "id": "a", "command": "exec", "arguments": [:], "key": "fixture"]
+    #expect(wire.request(Data(body.text().utf8))?.refusal == .unsupported)
   }
 
   @Test func independentRotationAndStop() throws {

@@ -1,74 +1,36 @@
 # Solara for Raycast
 
-Search your open Solara tabs and profiles from Raycast and switch to one, and open new tabs and
-windows, like Dia's Raycast extension.
+Install the Solara command in Settings > Agents > Terminal. In Settings > Agents, enable agent access and choose Add beside Raycast in Apps. Leave Terminal access and Legacy access off if you only use Raycast.
 
-**Search Tabs** lists every window's tabs (sidebar order, front window first), with the page's
-favicon, its host, a pin for pinned tabs, "Current" for the tab the front window shows and the
-window number when more than one is open. Type to filter by title or URL.
+Raycast starts at Read. For changes, set both Raycast and the intended profile to Act. Remove revokes the key and ends pending calls. Reopen the list after changing permissions.
 
-| Action | Shortcut |
+| Command | Actions |
 |---|---|
-| Switch to Tab (selects it, brings its window forward, activates Solara) | ↵ |
-| Copy URL | ⇧⌘C |
-| Close Tab | ⌃X |
-| Reload Tabs | ⌘R |
+| Search Tabs | Filter by title or URL. Return switches to the tab. ⇧⌘C copies its URL. ⌃X closes it. Reload Tab reloads the selected page. ⌘R refreshes the list. |
+| Search Profiles | Filter by name. Return switches profiles. ⌘↵ opens a window for that profile. ⌘R refreshes the list. |
+| New Tab | Open an HTTP or HTTPS URL in the background. The command requires a URL, so blank tabs and free-text searches are unavailable. |
+| New Window | Open a normal window in the focused window’s profile (otherwise the default), or specify a profile name or unique prefix. |
 
-**Search Profiles** lists your profiles in Solara's order, with how many tabs each has open and
-"Current" for the one the front window shows.
+Only Switch to Tab and Switch to Profile request focus. The lists show a count for blocked profiles. Private windows are excluded. Switch, close and reload use the Solara tab ID from the listing. Active marks the selected tab in each window.
 
-| Action | Shortcut |
-|---|---|
-| Switch to Profile (shows it in the front window, or in a new window when the front one is incognito or there's none; activates Solara) | ↵ |
-| Open in New Window | ⌘↵ |
-| Reload Profiles | ⌘R |
+## Development
 
-**New Tab** opens a tab in the front window. Give it a URL or a search and Solara reads it the way
-its command bar does, with your search engine; give it nothing and you get a blank tab. Add it to
-Raycast's fallback commands and text typed in Raycast's root search can go straight to it.
+Use Raycast on macOS, Node, Bun and the matching command installed by Solara Settings.
 
-**New Window** opens a window in your default profile, or in the profile you name (case doesn't
-matter, and the start of a name is enough when no other profile starts the same way; when several
-do, it names them and opens nothing). **New Incognito Window** opens an incognito one.
+From the repo root, run the following commands.
 
-It talks to Solara through its AppleScript dictionary (`Solara.sdef` in the app), so
-Solara has to be running. The first time, macOS asks whether Raycast may control Solara
-(System Settings › Privacy & Security › Automation); allow it.
-
-## Install (development)
-
-Needs [Raycast](https://raycast.com), Node and Bun. Start in the repo root.
-
-```bash
+```sh
 bun install --frozen-lockfile
 cd extras/raycast-solara
-bun run dev     # ray develop: adds the extension to Raycast and rebuilds on save
+bun run test
+bun run typecheck
+bun run dev
 ```
 
-Stop `bun run dev` when you're done: the extension stays in Raycast. `bun run build` checks that it
-compiles, `bun run lint` runs Raycast's linter, and `bun run test` checks the AppleScript it sends
-and how it reads the answer.
+The tests use Python 3.10+ and a fake Unix peer. They exercise the current command catalog. The original AppleScript construction tests remain as regression fixtures. Running the extension uses no AppleScript, browser scripts or Python execution command.
 
-## How it works
+## Transport
 
-`src/scripts.ts` builds the AppleScript (no Raycast imports, so it can be tested on its own):
+The extension spawns `~/.local/bin/solara --raycast … --json` with separate arguments. The CLI selects `Control/raycast.key` under the app data directory with the same private-file checks as the terminal grant. The key never travels in process arguments. A missing grant, denial or disabled handler stops the request without retrying through terminal credentials or legacy routes.
 
-- the list reads `id`, `title`, `URL`, `isPinned` and `isFocused` of every tab of each window,
-  one Apple event per property and window, joined with ASCII separators;
-- Switch runs `focus (tab id "…" of window id "…")`, then `activate`;
-- Close runs `close (tab id "…" of window id "…")`;
-- the profile list reads `id` and `name` of every profile, counts each one's tabs, and marks the
-  `active profile` of window 1 (none when it's incognito);
-- Switch to Profile runs `focus (profile id "…")`, or `make new window with properties
-  {active profile:(profile id "…")}` when that fails, then `activate`;
-- New Tab runs `make new tab with properties {URL:"…"}`, or `make new tab` when empty, then
-  `activate`; Solara resolves the text with the same parser as its command bar (`resolveInput`
-  in `SolaraOmnibox`);
-- New Window runs `make new window`, with `{active profile:(profile id "…")}` for a profile or
-  `{incognito:true}`, then `activate`.
-
-The scripts address the app by bundle id (`network.benson.solara`, the `AC_BUNDLE_ID` in `apps/browser/macos/Identity.xcconfig`). Search Tabs' scripts were checked
-against a running build with the app's DEV AppleScript runner (`ac.shell.devRunAppleScript`, the
-same text with `tell current application`), which avoids macOS's Automation prompt.
-
-Based on the Raycast extension by Mantra Patel and ridemountainpig in the code Solara began from. It isn't published to the Raycast Store.
+Based on the Raycast extension by Mantra Patel and ridemountainpig in the code Solara began from.

@@ -47,6 +47,8 @@ final class NativeCliControl: AgentSettings {
   private(set) var agentPolicyUnavailable = false
   private var grantRevision = 0
 
+  var agentRoot: URL? { agentGrants?.file.deletingLastPathComponent() }
+
   var agentPolicy: AgentPolicy? {
     _ = grantRevision
     guard !agentPolicyUnavailable, agents != nil else { return nil }

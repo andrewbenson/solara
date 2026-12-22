@@ -4,6 +4,7 @@ import SwiftUI
 
 @MainActor
 public protocol AgentSettings: AnyObject {
+  var agentRoot: URL? { get }
   var agentPolicy: AgentPolicy? { get }
   var agentProfiles: [Profile] { get }
   func updateAgentGrants(_ change: (inout AgentPolicy) -> Void) throws
@@ -20,7 +21,9 @@ public final class AgentsPaneModel: SettingsPaneProvider {
     var name: String {
       switch self {
       case .profile(let profile): profile.name
-      case .client(let id): id == "terminal" ? "Terminal" : id
+      case .client("terminal"): "Terminal"
+      case .client("raycast"): "Raycast"
+      case .client(let id): id
       }
     }
 
@@ -35,8 +38,15 @@ public final class AgentsPaneModel: SettingsPaneProvider {
   let service: AgentSettings
   var pending: Target?
   var saveFailed = false
+  var review: AgentReview?
+  var appNote: String?
+  let home: URL
+  let helper = Bundle.main.bundleURL.appending(path: "Contents/Helpers/solara-mcp").path
 
-  public init(_ service: AgentSettings) { self.service = service }
+  public init(_ service: AgentSettings, home: URL = FileManager.default.homeDirectoryForCurrentUser) {
+    self.service = service
+    self.home = home
+  }
 
   public func isLoaded(_ place: SettingsPlace) -> Bool { true }
   public func prepare(_ place: SettingsPlace) async {}
@@ -75,13 +85,85 @@ public final class AgentsPaneModel: SettingsPaneProvider {
     }
   }
 
+  var raycastInstalled: Bool {
+    [home.path, ""].contains { FileManager.default.fileExists(atPath: $0 + "/Applications/Raycast.app") }
+  }
+
+  func addRaycast() {
+    guard raycastInstalled else { return }
+    update {
+      if $0.clients["raycast"] == nil { $0.clients["raycast"] = AgentClient() }
+    }
+  }
+
   func exec(_ on: Bool) {
     update {
       if $0.clients["terminal"] != nil { $0.ownerExecEnabled = on }
     }
   }
 
-  func remove(_ id: String) { update { $0.clients[id] = nil } }
+  func remove(_ id: String) {
+    let registration = policy.clients[id]?.registration
+    update(master: true) { $0.clients[id] = nil }
+    guard !saveFailed, let registration else { return }
+    guard let app = AgentApp(rawValue: id), let editor = editor(app) else {
+      appNote = "Access removed. Delete the snippet from your app."
+      return
+    }
+    do {
+      try editor.remove(registration)
+      appNote = "Restart \(id) to finish removing Solara."
+    } catch {
+      appNote = "Access removed. Check \(id)’s configuration and remove the Solara entry there."
+    }
+  }
+
+  private func editor(_ app: AgentApp) -> AgentEditor? {
+    guard let root = service.agentRoot else { return nil }
+    return AgentEditor(file: home.appending(path: app.relativePath), app: app, helper: helper, root: root.path)
+  }
+
+  func prepareApp(_ app: AgentApp?) {
+    guard let editor = editor(app ?? .desktop) else { return }
+    let id = UUID()
+    var name = app?.rawValue ?? "Other app"
+    var index = 1
+    while app == nil && policy.clients[name] != nil { index += 1; name = "Other app \(index)" }
+    appNote = nil
+    do {
+      let edit = try app.map { _ in try editor.preview(id) }
+      review = AgentReview(id: id, name: name, snippet: editor.snippet(id), edit: edit)
+    } catch {
+      review = AgentReview(id: id, name: name, snippet: editor.snippet(id), edit: nil)
+    }
+  }
+
+  func add(_ item: AgentReview) {
+    review = nil
+    guard policy.enabled, policy.clients[item.name] == nil else { return }
+    do {
+      try service.updateAgentGrants {
+        if $0.enabled && $0.clients[item.name] == nil { $0.clients[item.name] = AgentClient(registration: item.id) }
+      }
+      guard policy.clients[item.name]?.registration == item.id else { throw CocoaError(.fileWriteUnknown) }
+    } catch {
+      appNote = "Couldn’t add \(item.name). Try again."
+      return
+    }
+    guard let edit = item.edit else {
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.setString(item.snippet, forType: .string)
+      appNote = "Snippet copied. Paste it into your app’s MCP settings and restart the app."
+      return
+    }
+    do {
+      try edit.apply()
+      appNote = "Restart \(item.name) to use Solara."
+    } catch {
+      update { $0.clients[item.name] = nil }
+      review = AgentReview(id: item.id, name: item.name, snippet: item.snippet, edit: nil)
+    }
+  }
 
   func restrict(_ id: String, to ids: Set<String>?) {
     update { $0.clients[id]?.scope = ids.map(AgentClient.Scope.only) ?? .all }
@@ -147,10 +229,38 @@ private struct AgentsPane: View {
       }
       .disabled(!policy.enabled)
 
-      ForEach(policy.clients.keys.filter { $0 != "terminal" }.sorted(), id: \.self) { id in
+      SettingsSection("Apps", description: "New apps start at Read. Restart the app after changing its access level or a profile’s level.") {
+        ForEach(AgentApp.allCases.filter { policy.clients[$0.rawValue] == nil && $0.detected(model.home) }, id: \.self) { app in
+          SettingRow(title: app.rawValue) {
+            Button("Add…") { model.prepareApp(app) }
+              .accessibilityLabel("Add \(app.rawValue)")
+              .disabled(!policy.enabled)
+          }
+        }
+        if policy.clients["raycast"] != nil || model.raycastInstalled {
+          SettingRow(title: "Raycast", description: .text("Uses the installed Solara command with separate access.")) {
+            if policy.clients["raycast"] != nil {
+              HStack {
+                picker(.client("raycast"), policy).disabled(!policy.enabled)
+                Button("Remove", role: .destructive) { model.remove("raycast") }
+                  .accessibilityLabel("Remove Raycast")
+              }
+            } else {
+              Button("Add") { model.addRaycast() }
+                .accessibilityLabel("Add Raycast")
+                .disabled(!policy.enabled)
+            }
+          }
+        }
+        SettingRow(title: "Other app", description: .text("Use a separate snippet for each app.")) {
+          Button("Copy Snippet…") { model.prepareApp(nil) }.disabled(!policy.enabled)
+        }
+        if let note = model.appNote { Text(note).foregroundStyle(.secondary).textSelection(.enabled) }
+      }
+
+      ForEach(policy.clients.keys.filter { $0 != "terminal" && $0 != "raycast" }.sorted(), id: \.self) { id in
         if let client = policy.clients[id] {
           app(id, client, policy, profiles)
-            .disabled(!policy.enabled)
         }
       }
 
@@ -199,7 +309,29 @@ private struct AgentsPane: View {
     } message: { _ in
       Text("Agents could inspect network requests and run JavaScript on pages. This can reveal private information and change page content.")
     }
-    .onDisappear { model.pending = nil }
+    .sheet(item: Binding(get: { model.review }, set: { model.review = $0 })) { item in
+      VStack(alignment: .leading, spacing: 14) {
+        Text(item.edit == nil ? "Connect \(item.name)" : "Add Solara to \(item.name)?").font(.headline)
+        if let edit = item.edit {
+          Text(edit.file.path).textSelection(.enabled)
+          if edit.replacing { Text("Replace the existing solara mcp command with this entry.") }
+          if edit.backup != nil { Text("Solara will back up the file before saving.") }
+        }
+        if item.edit == nil, let app = AgentApp(rawValue: item.name) {
+          Text("Solara couldn’t safely edit this file. Check for an existing Solara entry before merging the snippet by hand.")
+          Text(model.home.appending(path: app.relativePath).path).textSelection(.enabled)
+        }
+        Text(item.snippet).font(.system(.body, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        Text("Restart the app to use Solara. Access starts at Read.").foregroundStyle(.secondary)
+        HStack {
+          Spacer()
+          Button("Cancel") { model.review = nil }.keyboardShortcut(.cancelAction)
+          Button(item.edit == nil ? "Copy Snippet" : item.edit?.replacing == true ? "Replace" : "Add") { model.add(item) }
+            .keyboardShortcut(.defaultAction)
+        }
+      }.padding(24).frame(width: 480)
+    }
+    .onDisappear { model.pending = nil; model.review = nil }
   }
 
   private func accessSwitch(_ anchor: String, id: String, on: Bool, set: @escaping (Bool) -> Void) -> some View {
@@ -233,12 +365,13 @@ private struct AgentsPane: View {
         .accessibilityLabel("Remove \(id)")
     } content: {
       SettingRow(title: "Access limit", description: .text(effective(id, policy, profiles))) {
-        picker(.client(id), policy)
+        picker(.client(id), policy).disabled(!policy.enabled)
       }
       SettingRow(title: "Only selected profiles") {
         Toggle("", isOn: Binding(get: { selected != nil }, set: { model.restrict(id, to: $0 ? [] : nil) }))
           .labelsHidden()
           .toggleStyle(.settingsSwitch)
+          .disabled(!policy.enabled)
           .accessibilityLabel("Limit \(id) to selected profiles")
       }
       if let selected {
@@ -247,6 +380,7 @@ private struct AgentsPane: View {
             model.restrict(id, to: on ? selected.union([profile.id]) : selected.subtracting([profile.id]))
           }))
           .toggleStyle(.checkbox)
+          .disabled(!policy.enabled)
           .accessibilityLabel("Allow \(id) to use \(profile.name)")
         }
       }

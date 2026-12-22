@@ -142,7 +142,11 @@ struct ControlWire {
     let row = handlers[command]
     if Set(body.keys) != fields || arguments.object == nil || body["command"]?.string == nil || body["key"]?.string == nil {
       refusal = .invalid_arguments
-    } else if body["version"] != 1 || !integerVersion(data) || row == nil {
+    } else if body["version"] != 1 || !integerVersion(data) {
+      refusal = .unsupported
+    } else if command == "_mcp_tools" {
+      refusal = arguments.object?.isEmpty == true ? nil : .invalid_arguments
+    } else if row == nil {
       refusal = .unsupported
     } else if !valid(arguments, row?["inputSchema"] ?? .null) {
       refusal = .invalid_arguments

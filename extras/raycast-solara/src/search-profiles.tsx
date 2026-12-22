@@ -3,28 +3,33 @@ import { showFailureToast } from "@raycast/utils";
 import { newWindow, showProfile, useProfiles } from "./solara";
 
 export default function Command() {
-  const { isLoading, data, error, revalidate } = useProfiles();
+  const { isLoading, data: result, error, revalidate } = useProfiles();
+  const data = error ? undefined : result;
 
   return (
-    <List isLoading={isLoading} searchBarPlaceholder="Search profiles…">
+    <List
+      navigationTitle={
+        data?.blockedProfiles
+          ? `${data.blockedProfiles} blocked profile${data.blockedProfiles === 1 ? "" : "s"}`
+          : undefined
+      }
+      isLoading={isLoading}
+      searchBarPlaceholder="Search profiles…"
+    >
       {error ? (
         <List.EmptyView
           icon={Icon.Warning}
           title="Couldn't read Solara's profiles"
-          description="Is Solara running, and may Raycast control it (System Settings › Privacy & Security › Automation)?"
+          description="Check Solara Settings › Agents and the installed command."
         />
       ) : (
         <List.EmptyView icon={Icon.PersonCircle} title="No profiles" />
       )}
-      {data?.map((profile) => (
+      {data?.profiles.map((profile) => (
         <List.Item
           key={profile.id}
           title={profile.name}
           icon={Icon.PersonCircle}
-          accessories={[
-            ...(profile.isCurrent ? [{ tag: "Current" }] : []),
-            { text: `${profile.tabCount} ${profile.tabCount === 1 ? "tab" : "tabs"}` },
-          ]}
           actions={
             <ActionPanel>
               <Action

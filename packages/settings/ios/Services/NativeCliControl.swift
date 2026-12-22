@@ -167,6 +167,8 @@ final class NativeCliControl: AgentSettings {
       }
       agents?.memory = { ids, done in NativeHeavyTabs.sample(ids, true) { done($0?.memoryBytes ?? [:]) } }
       agents?.picture = Self.readControlPicture
+      agents?.bugURL = { NativeBugReport.shared.url(windowId: $0) }
+      agents?.download = { action, id in NativeDownloadEngine.command(action.rawValue, id: id) }
       agents?.reload = { id, bypass in
         guard let issuer = PageIssuer.shared, issuer.store === WorkspaceWrites.store else { return false }
         return issuer.store.sequence {

@@ -256,9 +256,9 @@ class Backend:
             rows = await browsing.run_bounded(history_rows, self.root, profiles, days=args.get("days", 1), limit=args.get("limit", 200), profile=args.get("profile"), domains=args.get("domains", False))
             require_control(self.root)
             return rows
-        if name in ("sidebar_edit", "delete_group"):
-            if name == "delete_group":
-                args = {**args, "operation": "group.delete"}
+        if name in ("sidebar_edit", "delete_group", "delete_folder"):
+            if name in ("delete_group", "delete_folder"):
+                args = {**args, "operation": "group.delete" if name == "delete_group" else "folder.delete"}
             state = await self._sidebar(endpoint)
             request = self._edit_request(state, args)
             connection = BoundedCdp(endpoint.ws)

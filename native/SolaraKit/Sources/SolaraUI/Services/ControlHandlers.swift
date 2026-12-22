@@ -5,12 +5,17 @@ import SolaraStore
 enum ControlHandler: String, CaseIterable {
   case current_url, current_text, list_tabs, list_windows, list_profiles, list_sidebar, list_pins, search_history, find
   case read_tab, screenshot_tab, open_tab, navigate_tab, activate_tab, close_tab, reload_tab, duplicate_tab, mute_tab, sleep_tab
-  case pin_tab, unpin_tab, close_duplicates, sleep_idle, new_window, close_window, move_tab, switch_profile, sidebar_edit, delete_group
+  case pin_tab, unpin_tab, close_duplicates, sleep_idle, new_window, close_window, move_tab, switch_profile, sidebar_edit, delete_group, delete_folder
+  case list_bookmarks, add_bookmark, move_bookmark, rename_bookmark, remove_bookmark
+  case list_downloads, pause_download, resume_download, cancel_download
+  case config_get, config_list, config_set, bug
+
+  var ownerOnly: Bool { self == .config_get || self == .config_list || self == .config_set || self == .bug }
 
   var minimum: AgentAccess {
     switch self {
     case .current_url, .current_text, .list_tabs, .list_windows, .list_profiles, .list_sidebar, .list_pins, .search_history, .find,
-      .read_tab, .screenshot_tab: .read
+      .read_tab, .screenshot_tab, .list_bookmarks, .list_downloads, .config_get, .config_list, .bug: .read
     default: .act
     }
   }
@@ -24,6 +29,10 @@ struct ControlPlan {
     case sidebar(JSONValue)
     case reload(String)
     case sleep([String])
+    case bug(String)
+    case bookmarks
+    case downloads
+    case download(DownloadAction, Download)
     case preview
   }
 
@@ -57,6 +66,7 @@ struct ControlPlan {
   }
 
   mutating func resolve() throws -> Work {
+    guard owner || !handler.ownerOnly else { throw ControlRefusal.denied }
     let id = args["id"]?.string ?? ""
     let wantsFocus = args["focus"]?.bool == true
     let destination = args["window"]?.string
@@ -77,14 +87,40 @@ struct ControlPlan {
     case .list_tabs, .list_windows, .list_profiles, .list_sidebar, .list_pins, .search_history, .find:
       guard args["awake"] != true || args["asleep"] != true else { throw ControlRefusal.invalid_arguments }
       profiles = try selector().map { [$0] } ?? available
-      let hidden = Set(state.profiles.keys).union(state.windows.values.filter(\.incognito).map(\.profileId)).subtracting(available)
-      return .listing(profiles, hidden.count)
+      return .listing(profiles, blockedCount)
+    case .bug:
+      let target = try window(state.ui.focusedWindowId)
+      profiles = [target.profileId]
+      return .bug(target.id)
+    case .config_get, .config_list, .config_set:
+      let profile = try implicitProfile()
+      guard available.contains(profile) else { throw ControlRefusal.denied }
+      profiles = [profile]
+      return try config()
+    case .list_bookmarks, .add_bookmark, .rename_bookmark, .move_bookmark, .remove_bookmark, .list_downloads:
+      let selected = try selector()
+      let targets: Set<String>
+      if handler == .add_bookmark { targets = [try selected ?? implicitProfile()] }
+      else { targets = selected.map { [$0] } ?? available }
+      profiles = targets.filter { accessibleEngine(state.engineProfile($0)) }
+      guard targets == profiles || (selected == nil && handler != .add_bookmark) else { throw ControlRefusal.not_found }
+      return handler == .list_downloads ? .downloads : .bookmarks
+    case .pause_download, .resume_download, .cancel_download:
+      let matches = state.downloads.filter { $0.id == id }
+      guard matches.count == 1, let item = matches.first, !item.isPrivate, let engine = item.profile,
+        accessibleEngine(engine) else { throw ControlRefusal.not_found }
+      profiles = available.filter { state.engineProfile($0) == engine }
+      let action: DownloadAction = handler == .pause_download ? .pause : handler == .resume_download ? .resume : .cancel
+      guard item.isChromiumDownload || item.id.hasPrefix("wk-download-") else { throw ControlRefusal.not_found }
+      guard item.allows(action) else { throw ControlRefusal.denied }
+      return .download(action, item)
     case .close_duplicates, .sleep_idle:
       return try bulk()
-    case .sidebar_edit, .delete_group, .move_tab, .pin_tab, .unpin_tab:
+    case .sidebar_edit, .delete_group, .delete_folder, .move_tab, .pin_tab, .unpin_tab:
       var values = args
       values["dry_run"] = nil
       switch handler {
+      case .delete_folder: values["operation"] = "folder.delete"
       case .delete_group: values["operation"] = "group.delete"
       case .move_tab:
         values["operation"] = "tab.move"
@@ -94,7 +130,8 @@ struct ControlPlan {
       case .unpin_tab: values["operation"] = "tab.unpin"
       default: break
       }
-      guard values["operation"] != "group.delete" || handler == .delete_group else { throw ControlRefusal.invalid_arguments }
+      guard values["operation"] != "group.delete" || handler == .delete_group,
+        values["operation"] != "folder.delete" || handler == .delete_folder else { throw ControlRefusal.invalid_arguments }
       let direct = handler == .pin_tab || handler == .unpin_tab
       values["dryRun"] = .bool(args["dry_run"]?.bool ?? (!owner && !direct))
       let request = JSONValue.object(values)

@@ -19,6 +19,13 @@ def register(commands):
     parser.add_argument("--data-dir", metavar="DIR")
 
 
+def clear(progress):
+    if progress and sys.stderr.isatty():
+        print("\r\033[K", end="", file=sys.stderr, flush=True)
+        return ""
+    return progress
+
+
 def reopen(result):
     bundle = Path(result["bundle"])
     if not bundle.is_absolute() or bundle.suffix != ".app":
@@ -63,12 +70,13 @@ def run(args):
             message = result["status"].capitalize() + "…"
             if message != progress:
                 if sys.stderr.isatty():
-                    print("\r" + message, end="", file=sys.stderr, flush=True)
+                    print("\r\033[K" + message, end="", file=sys.stderr, flush=True)
                 elif not progress:
                     print(message, end="", file=sys.stderr, flush=True)
                 progress = message
             time.sleep(.4)
             result = control.call("update_status", options, root)
+        progress = clear(progress)
         if args.restart and result.get("status") == "staged":
             counts = result["interruptions"]
             summary = ", ".join(f"{name}: {count}" for name, count in counts.items()) or "none known"
@@ -100,6 +108,8 @@ def run(args):
             terminal.emit(f"Solara {result['version']} ({result['channel']}). {message}")
         return 2 if failed else 0
     except (control.ControlError, KeyError, TypeError, AttributeError) as error:
+        if progress != "prompt":
+            progress = clear(progress)
         message = str(error if isinstance(error, control.ControlError) else control.ControlError("protocol"))
         print((" " if progress else "") + message, file=sys.stderr)
         progress = ""

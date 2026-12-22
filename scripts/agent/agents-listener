@@ -29,6 +29,19 @@ held = threading.Event()
 
 class Page(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/transfer":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", 'attachment; filename="sample.txt"')
+            self.send_header("Content-Length", str(65536 * 1200))
+            self.end_headers()
+            try:
+                for _ in range(1200):
+                    self.wfile.write(b"x" * 65536)
+                    time.sleep(.05)
+            except OSError:
+                pass
+            return
         body = b"<body>Example page</body>"
         if self.path == "/large":
             body = b"<body>" + b"x" * 600000 + b"</body>"
@@ -99,12 +112,15 @@ class Listener(unittest.TestCase):
         with socket.socket(socket.AF_UNIX) as stale:
             stale.bind(str(endpoint))
         endpoint.chmod(0o600)
+        (root / "downloads").mkdir()
+        (root / "config.json").write_text('{"settings":{"showTabNumberHints":false}}')
         fixture = root / "fixture.json"
         with fixture.open("w") as stream:
             subprocess.run(["node", "--input-type=module", "-e",
                             "import {session} from './scripts/lib/instance.mjs'; console.log(JSON.stringify(session({tabs:[{id:'a',url:process.argv[1]}]})))", cls.url],
                            cwd=repo, check=True, stdout=stream)
         subprocess.run([ac, "launch", app, "--session", fixture, "--data", root, "--onboarded", "--env", "SOLARA_TEST_AGENTS=1",
+                        "--env", f"SOLARA_CONFIG_DIR={root}", "--env", f"SOLARA_DOWNLOADS_DIR={root / 'downloads'}",
                         "--env", "SOLARA_LIVE_MOCK=http://127.0.0.1:1"], check=True, timeout=540)
         cls.addClassCleanup(subprocess.run, [ac, "quit", root], check=True, timeout=60)
 
@@ -245,6 +261,36 @@ class Listener(unittest.TestCase):
         finally:
             update()
 
+    def test_04_settings(self):
+        call = self.invoke
+        update("read")
+        self.assertIn("github.com/andrewbenson/solara/issues/new", call("bug", "--no-open")["url"])
+        call("config", "set", "appearance", '"dark"', error="denied")
+        update("act")
+        try:
+            for key in ("agents", "cliControl", "hooks", "exec", "syncKeys", "passwords", "safeStorage", "allowJavaScriptFromAppleEvents"):
+                call("config", "get", key, error="denied")
+                call("config", "set", key, "true", error="denied")
+                self.assertNotIn(key, call("config", "list")["settings"])
+            call("config", "set", "appearance", '"dark"')
+            call("config", "set", "appearance", '"invalid"', error="invalid_arguments")
+            self.assertEqual(call("config", "get", "appearance")["value"], "dark")
+            self.assertEqual(call("config", "get", "showTabNumberHints")["source"], "config.json")
+            result = call("config", "set", "showTabNumberHints", "true")
+            self.assertEqual(result, {"success": False, "source": "config.json"})
+            listing = call("config", "list")
+            self.assertFalse(listing["settings"]["showTabNumberHints"])
+            self.assertIn("showTabNumberHints", listing["overridden"])
+            source = root / "config.json"
+            self.assertEqual(source.read_text(), '{"settings":{"showTabNumberHints":false}}')
+            source.write_text('{"settings":{"showTabNumberHints":true}}')
+            wait(lambda: call("config", "get", "showTabNumberHints")["value"] is True)
+            command("updateSettings", {"showFullUrl": True})
+            call("config", "set", "sidebarWidth", "236")
+            self.assertTrue(call("config", "get", "showFullUrl")["value"])
+        finally:
+            update()
+
     def test_04_vectors(self):
         examples = protocol["examples"]
         def call(**patch):
@@ -367,6 +413,86 @@ class Listener(unittest.TestCase):
         self.read("url", denied=True)
         self.read("text", denied=True)
 
+    def test_08_private_commands(self):
+        call = self.invoke
+        other = json.loads(command("createProfile", {"name": "Blocked data"}))
+        wait(lambda: other in json.loads(policy.read_bytes())["profiles"])
+        update("act", profiles={other: "act"})
+        hidden = call("bookmark", "add", self.url + "hidden", "--profile", other)["id"]
+        update("act", profiles={other: "off"})
+        try:
+            call("config", "list", error="not_found")
+            call("bug", error="not_found")
+            command("setFocusedWindow", "w1")
+            self.assertEqual(call("config", "get", "appearance")["value"], "dark")
+            self.assertTrue(call("config", "set", "showFullUrl", "true")["success"])
+            self.assertTrue(call("config", "list")["settings"]["showFullUrl"])
+            self.assertIn("issues/new", call("bug")["url"])
+            for name in ("bookmarks", "downloads"):
+                result = call(name)
+                self.assertGreaterEqual(result["blockedProfiles"], 2)
+                for secret in (other, "incognito:", hidden):
+                    self.assertNotIn(secret, json.dumps(result))
+                call(name, "--profile", other, error="not_found")
+            call("bookmark", "remove", hidden, error="not_found")
+            call("bookmark", "add", self.url, "--profile", other, error="not_found")
+            item = call("bookmark", "add", self.url, "--profile", "default")["id"]
+            def bookmarks():
+                return {row["id"]: row for row in call("bookmarks")["bookmarks"]}
+            rows = bookmarks()
+            folder = next(k for k, v in rows.items() if v["kind"] == "folder" and k != rows[item]["parentId"])
+            call("bookmark", "remove", folder, error="not_found")
+            call("bookmark", "move", item, hidden, error="not_found")
+            self.assertEqual(bookmarks(), rows)
+            call("bookmark", "move", item, folder)
+            call("bookmark", "rename", item, "Example")
+            self.assertEqual(bookmarks()[item]["parentId"], folder)
+            self.assertEqual(bookmarks()[item]["title"], "Example")
+            call("bookmark", "remove", item)
+            self.assertNotIn(item, bookmarks())
+            call("bookmark", "remove", item, error="not_found")
+            tabs = [call("open", self.url, "--window", "w1")["id"] for _ in range(2)]
+            call("tab", "pin", tabs[0])
+            self.assertIn(tabs[0], [row["id"] for row in call("pins")["pins"]])
+            call("tab", "unpin", tabs[0])
+            second = call("window", "new", "--profile", "default")["id"]
+            call("profile", "switch", other, "--window", second, error="not_found")
+            call("window", "move", tabs[0], second)
+            call("window", "move", tabs[0], "w1")
+            call("window", "close", second)
+            folder = call("folder", "create", "Example", "--tabs", *tabs)["id"]
+            call("folder", "rename", folder, "Changed")
+            call("folder", "delete", folder, "--dry-run")
+            self.assertEqual(call("sidebar")["folders"][0]["name"], "Changed")
+            call("folder", "delete", folder)
+            self.assertEqual(call("sidebar")["folders"], [])
+            call("bookmark", "add", self.url + "persist", "--title", "Saved")
+            command("newTab", "w1", {"url": self.url + "transfer"})
+            def downloads():
+                return call("downloads", "--profile", "default")["downloads"]
+            wait(lambda: any(d["filename"] == "sample.txt" for d in downloads()))
+            row = next(d for d in downloads() if d["filename"] == "sample.txt")
+            self.assertFalse({"path", "url", "destination", "staging"} & row.keys())
+            self.assertNotIn(str(root), json.dumps(row))
+            target = row["id"]
+            update("off", profiles={other: "act"})
+            self.assertEqual(call("downloads")["downloads"], [])
+            call("download", "cancel", target, error="not_found")
+            update("act", profiles={other: "off"})
+            for action, paused in (("pause", True), ("resume", False)):
+                call("download", action, target)
+                wait(lambda: any(d["id"] == target and d["paused"] == paused for d in downloads()))
+            call("download", "cancel", target)
+            wait(lambda: not any(d["id"] == target and d["state"] == "downloading" for d in downloads()))
+            call("download", "cancel", "missing", error="not_found")
+            command("upsertDownload", {"id": "stale", "profile": "", "state": "downloading", "filename": "/secret/name.txt"})
+            self.assertEqual(next(d for d in downloads() if d["id"] == "stale")["filename"], "name.txt")
+            call("download", "pause", "stale", error="not_found")
+            command("upsertDownload", {"id": "stale", "profile": "", "state": "cancelled"})
+        finally:
+            update()
+            command("deleteProfile", other)
+
     def test_08_quit(self):
         subprocess.run([ac, "quit", root], check=True, timeout=60)
         self.assertFalse(endpoint.exists())
@@ -374,6 +500,15 @@ class Listener(unittest.TestCase):
         subprocess.run([ac, "launch", app, "--data", root, "--onboarded"], check=True, timeout=540)
         wait(terminal.exists)
         self.assertTrue(endpoint.is_socket())
+        def restored():
+            result = subprocess.run([sys.executable, "-m", "solara_cli", "bookmarks", "--json", "--data-dir", root],
+                                    cwd=cli, capture_output=True, text=True, timeout=5)
+            if result.returncode == 2 and result.stderr.strip() == protocol["errors"]["denied"]:
+                return False
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return any(row.get("url") == self.url + "persist" for row in json.loads(result.stdout)["bookmarks"])
+        wait(restored)
+        self.assertEqual(self.invoke("config", "get", "appearance")["value"], "dark")
 
     def test_09_off(self):
         update(enabled=False)

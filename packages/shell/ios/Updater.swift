@@ -318,7 +318,7 @@ public final class AppUpdater: NSObject {
   #if canImport(Sparkle)
   private func beginTerminalStage() {
     stageAfterProbe = false
-    terminalStatus = "downloading"
+    terminalStatus = "checking"
     userDriver.terminalStage = true
     updater.checkForUpdatesInBackground()
   }

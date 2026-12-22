@@ -13,9 +13,17 @@ PROTOCOL = json.loads(files("solara_cli").joinpath("control.json").read_text(enc
 
 
 class ControlError(Exception):
-    def __init__(self, code):
+    def __init__(self, code, message=None):
         self.code = code
-        super().__init__(PROTOCOL["errors"][code])
+        super().__init__(message or PROTOCOL["errors"][code])
+
+
+def refusal(name, arguments, client):
+    level = "Act" if arguments.get("preview") is True else TABLE[name]["access"].title()
+    if TABLE[name].get("result") == "update":
+        return f"Solara refused this. It needs {level}: set Settings > Agents > Terminal > Access limit to {level}."
+    return (f"Solara refused this. It needs {level} for both {client} and the profile in Settings > Agents. "
+            "If both allow it, this item is off limits or just changed.")
 
 
 def check_private(info, kind):
@@ -113,7 +121,13 @@ def call(name, arguments, root, *, raycast=False, timeout=PROTOCOL["timeoutSecon
             size, = struct.unpack(">I", receive(conn, 4, deadline))
             if not 0 < size <= PROTOCOL["maxResponseBytes"]:
                 raise ControlError("protocol")
-            result = decode(receive(conn, size, deadline), request_id)
+            try:
+                result = decode(receive(conn, size, deadline), request_id)
+            except ControlError as error:
+                if error.code != "denied":
+                    raise
+                message = refusal(name, arguments, "Raycast" if raycast else "Terminal")
+                raise ControlError("denied", message) from None
             if "outputSchema" in TABLE[name]:
                 try:
                     validate(result, TABLE[name]["outputSchema"])

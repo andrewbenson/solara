@@ -21,6 +21,8 @@ public final class ControlSocket {
   public var memory: ([String], @escaping @MainActor ([String: Double]) -> Void) -> Void = { _, done in done([:]) }
   public var update: (String, String?) -> JSONObject = { _, _ in ["status": "unavailable"] }
   public var interruptions: (@escaping @MainActor (JSONObject) -> Void) -> Void = { $0([:]) }
+  public var bugURL: (String) -> String? = { _ in nil }
+  public var download: ((DownloadAction, String) -> Void)?
   public var reload: (String, Bool) -> Bool = { _, _ in false }
   private var keys = [String: String]()
   private var listener: DispatchSourceRead?
@@ -270,7 +272,8 @@ public final class ControlSocket {
         fail(handler == .current_url || handler == .current_text || readable ? .denied : .not_found)
         return
       }
-      let profiles = plan.profiles
+      let profiles = plan.authorizedProfiles
+      let shared = plan.usesEngineProfiles
       c.allowed = { [weak self, weak c] in
         guard let self, let c, self.connections[c.fd] === c, self.keys[client] == request.key,
           DispatchTime.now() < c.deadline, let state = self.state() else { return false }
@@ -278,6 +281,12 @@ public final class ControlSocket {
         guard live.enabled, let grant = live.clients[client], grant.cap >= request.access else { return false }
         if case .page(let page) = work {
           guard let current = try? ControlPage(state, tabID: request.arguments["id"]?.string), page.matches(current) else { return false }
+        }
+        if shared {
+          let engines = Set(profiles.map(snapshot.engineProfile))
+          guard state.profiles.keys.allSatisfy({ id in
+            !engines.contains(state.engineProfile(id)) || profiles.contains(id)
+          }), profiles.allSatisfy({ state.engineProfile($0) == snapshot.engineProfile($0) }) else { return false }
         }
         return profiles.allSatisfy { id in
           guard let profile = state.profiles[id], profile.createdAt == snapshot.profiles[id]?.createdAt else { return false }
@@ -302,6 +311,22 @@ public final class ControlSocket {
           }
           self.reply(request.id, c, result: ["tabs": .array(rows), "blockedProfiles": JSONValue(blocked)])
         }
+      case .bug(let window):
+        guard let url = bugURL(window) else { throw ControlRefusal.denied }
+        reply(request.id, c, result: ["url": .string(url)])
+      case .bookmarks:
+        guard workspace()?.state == snapshot else { throw ControlRefusal.denied }
+        let result = try plan.bookmarks(allowed: c.allowed)
+        reply(request.id, c, result: result)
+      case .downloads:
+        reply(request.id, c, result: plan.downloads())
+      case .download(let action, let item):
+        guard let download, let store = workspace() else { throw ControlRefusal.denied }
+        try store.sequence {
+          guard store.state == snapshot, c.allowed() else { throw ControlRefusal.denied }
+          download(action, item.id)
+        }
+        confirmDownload(item, action, request.id, c)
       case .preview: reply(request.id, c, result: .object(plan.receipt))
       case .sleep(let ids):
         guard let sleep = HeavyTabs.controlSleep else { fail(.denied); return }
@@ -323,20 +348,51 @@ public final class ControlSocket {
         reply(request.id, c, result: ["success": true, "id": .string(id)])
       case .sidebar(let args):
         guard let store = workspace(), store.state == snapshot else { fail(.denied); return }
-        var result = try store.cliSidebar(args).object ?? [:]
+        var result = try store.sequence {
+          guard store.state == snapshot, c.allowed() else { throw ControlRefusal.denied }
+          return try store.cliSidebar(args).object ?? [:]
+        }
         result["success"] = true
-        changed(snapshot, store.state, nil)
+        if result["dryRun"] != true { changed(snapshot, store.state, nil) }
         reply(request.id, c, result: .object(result))
       case .commands(let commands, let knownID):
         guard let store = workspace(), store.state == snapshot else { fail(.denied); return }
-        let commit = try store.dispatch(commands)
+        if handler == .config_set, SettingsWrites.directStore !== store { throw ControlRefusal.denied }
+        let commit = try store.sequence {
+          guard store.state == snapshot, c.allowed() else { throw ControlRefusal.denied }
+          return try store.dispatch(commands)
+        }
         var result = plan.receipt
         let id = knownID ?? commit.result?.string
         if let id { result["id"] = .string(id) }
-        changed(snapshot, store.state, handler == .new_window && request.arguments["focus"] == true ? id : plan.focus)
+        if handler != .config_set {
+          changed(snapshot, store.state, handler == .new_window && request.arguments["focus"] == true ? id : plan.focus)
+        }
         reply(request.id, c, result: .object(result))
       }
     } catch { fail(error as? ControlRefusal ?? .not_found) }
+  }
+
+  private func confirmDownload(_ item: Download, _ action: DownloadAction, _ requestID: String, _ c: Connection) {
+    Task { @MainActor [weak self, weak c] in
+      for _ in 0..<100 {
+        guard let self, let c, c.allowed() else { return }
+        guard let current = self.state()?.downloads.first(where: { $0.id == item.id }),
+          !current.isPrivate, current.profile == item.profile, current.startTime == item.startTime else {
+          self.reply(requestID, c, error: .not_found)
+          return
+        }
+        let confirmed = action == .cancel ? current.state == "cancelled" :
+          current.isDownloading && current.paused == (action == .pause)
+        if confirmed {
+          self.reply(requestID, c, result: ["success": true, "id": .string(item.id)])
+          return
+        }
+        if !current.isDownloading { break }
+        try? await Task.sleep(for: .milliseconds(50))
+      }
+      if let c { self?.reply(requestID, c, error: .denied) }
+    }
   }
 
   private func serve(_ page: ControlPage, _ request: ControlWire.Request, _ c: Connection) {

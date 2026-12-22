@@ -54,7 +54,7 @@ class Socket:
 
 class Sidebar(unittest.TestCase):
     def setUp(self):
-        legacy_routes(self, "list_sidebar", "pin_tab", "unpin_tab", "sidebar_edit", "delete_group")
+        legacy_routes(self, "list_sidebar", "pin_tab", "unpin_tab", "sidebar_edit", "delete_group", "delete_folder")
         self.root = Path(tempfile.mkdtemp(prefix="solara-sidebar-")).resolve()
         self.addCleanup(shutil.rmtree, self.root, True)
         self.control = self.root / "Chromium" / endpoint.CONTROL_FILE

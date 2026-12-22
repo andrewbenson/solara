@@ -41,8 +41,13 @@ struct ControlSocketTests {
     let path = root.appending(path: "Control/v1.sock").path
     for client in ["agent", "raycast"] {
       let key = try server.rotate(client)
-      for name in ControlWire.updates.keys {
-        let arguments: JSONValue = name == "update_restart" ? ["build": "2"] : [:]
+      for name in Array(ControlWire.updates.keys) + ["config_get", "config_set", "config_list", "bug"] {
+        let arguments: JSONValue = switch name {
+        case "update_restart": ["build": "2"]
+        case "config_get": ["key": "appearance"]
+        case "config_set": ["key": "showFullUrl", "value": "true"]
+        default: [:]
+        }
         let body: JSONValue = ["version": 1, "id": "a", "command": .string(name), "arguments": arguments, "key": .string(key)]
         let data = Data(body.text().utf8)
         let reply = try await Task.detached {
@@ -77,7 +82,7 @@ struct ControlSocketTests {
     let rows = try JSONValue.parse(Data(contentsOf: resources.appending(path: "commands.json"))).array ?? []
     for row in rows {
       let name = row["name"]!.string!
-      if ["bug", "exec"].contains(name) || name.contains("bookmark") || name.contains("download") || name.contains("config") { continue }
+      if name == "exec" { continue }
       var args: JSONObject = [:]
       for key in row["inputSchema"]!["required"]!.array!.compactMap(\.string) {
         args[key] = .string(key == "operation" ? "tab.pin" : key == "url" ? "https://example.test/" : "a")
@@ -129,6 +134,75 @@ struct ControlSocketTests {
     var create = ControlPlan(handler: .new_window, args: [:], state: before, available: ["default"], owner: true)
     #expect(throws: ControlRefusal.not_found) { try create.resolve() }
     #expect(store.state == before)
+  }
+
+  @Test func restrictedSettingsAndDownloads() throws {
+    let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)))
+    try store.dispatch(Command("createWindow", []))
+    var state = store.state
+    for handler in [ControlHandler.config_get, .config_list, .config_set, .bug] {
+      var plan = ControlPlan(handler: handler, args: ["key": "appearance"], state: state, available: ["default"], owner: false)
+      #expect(throws: ControlRefusal.denied) { try plan.resolve() }
+    }
+    state.downloads = [
+      Download(json: ["id": "A", "profile": "", "filename": "/secret/file.txt", "state": "downloading"]),
+      Download(json: ["id": "B", "profile": "", "offTheRecord": true, "filename": "secret"]),
+      Download(json: ["id": "C", "profile": "unknown", "filename": "secret"]),
+    ]
+    var plan = ControlPlan(handler: .list_downloads, args: [:], state: state, available: ["default"], owner: false)
+    _ = try plan.resolve()
+    let result = plan.downloads()
+    #expect(result["downloads"]?.array?.count == 1)
+    #expect(result["downloads"]?.array?.first?["filename"] == "file.txt")
+    #expect(!result.text().contains("secret"))
+    for id in ["B", "C", "missing"] {
+      var cancel = ControlPlan(handler: .cancel_download, args: ["id": .string(id)], state: state, available: ["default"], owner: true)
+      #expect(throws: ControlRefusal.not_found) { try cancel.resolve() }
+    }
+  }
+
+  @Test func sharedCollectionsRequireEveryAlias() throws {
+    let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)))
+    var state = store.state
+    state.profiles["shared"] = Profile(id: "shared", name: "Shared", color: "blue", icon: nil, createdAt: 2, dataId: "default")
+    state.profileOrder.append("shared")
+    state.downloads = [Download(json: ["id": "A", "profile": "", "state": "downloading"])]
+    for handler in [ControlHandler.list_bookmarks, .list_downloads] {
+      var read = ControlPlan(handler: handler, args: [:], state: state, available: ["default"], owner: true)
+      _ = try read.resolve()
+      #expect(read.profiles.isEmpty)
+    }
+    for handler in [ControlHandler.pause_download, .cancel_download, .resume_download] {
+      var edit = ControlPlan(handler: handler, args: ["id": "A"], state: state, available: ["default"], owner: true)
+      #expect(throws: ControlRefusal.not_found) { try edit.resolve() }
+    }
+    var add = ControlPlan(handler: .add_bookmark, args: ["profile": "default", "url": "https://example.test/"],
+      state: state, available: ["default"], owner: true)
+    #expect(throws: ControlRefusal.not_found) { try add.resolve() }
+    var allowed = ControlPlan(handler: .list_bookmarks, args: ["profile": "default"], state: state,
+      available: ["default", "shared"], owner: true)
+    _ = try allowed.resolve()
+    #expect(allowed.authorizedProfiles == ["default", "shared"])
+  }
+
+  @Test func fileSettingsAndSensitiveKeys() throws {
+    var state = BrowserState(settings: Settings.hydrated(from: nil))
+    state.settings = state.settings.applyingFile(SettingsFileLayer(source: "/secret/config.json", values: ["appearance": "light"]))
+    let before = state.settings.ownValues
+    for key in ["agents", "hooks.command", "exec", "cliControl", "sync", "passwords", "safeStorage", "unknown"] {
+      for handler in [ControlHandler.config_get, .config_set] {
+        var plan = ControlPlan(handler: handler, args: ["key": .string(key), "value": "true"], state: state, available: ["default"], owner: true)
+        #expect(throws: ControlRefusal.denied) { try plan.resolve() }
+      }
+    }
+    var set = ControlPlan(handler: .config_set, args: ["key": "appearance", "value": "\"dark\""], state: state, available: ["default"], owner: true)
+    guard case .preview = try set.resolve() else { Issue.record("File override would write"); return }
+    #expect(set.receipt == ["success": false, "source": "config.json"])
+    #expect(state.settings.ownValues == before)
+    for invalid in ["139", "601", "null", "true", "{}", "200 201"] {
+      var plan = ControlPlan(handler: .config_set, args: ["key": "sidebarWidth", "value": .string(invalid)], state: state, available: ["default"], owner: true)
+      #expect(throws: ControlRefusal.invalid_arguments) { try plan.resolve() }
+    }
   }
 
   @Test func strictWire() throws {

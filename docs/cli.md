@@ -66,7 +66,7 @@ Explicit test endpoints are separate. Socket commands never retry through DevToo
 
 ### Socket commands and rollout
 
-Tab, window, profile, sidebar and history commands use the [local control service](control.md).
+Tab, window, profile, sidebar, history, bookmark, download and config commands use the [local control service](control.md).
 They need agent access on and a grant for the terminal.
 Use `solara current url` or `solara current text` for piping. Truncated text warns on stderr.
 Each [catalog row](../apps/cli/solara_cli/commands.json) has a `socket` flag. Enable it when the app
@@ -88,13 +88,13 @@ your installed version supports.
 | Page | `tab read ID` prints page text. `tab screenshot ID` prints base64 PNG data. `tab navigate ID URL` and `tab close ID` use the same Solara ID as every other tab command. Reading a sleeping tab reports that it is asleep. |
 | Tabs | `open URL [--window ID] [--profile ID_OR_NAME] [--background]`, `tab activate ID`, `tab reload ID [--bypass-cache]`, `tab duplicate ID`, `tab mute ID [--unmute]`, `tab sleep ID`, `tab pin ID`, `tab unpin ID`. These ID operands use sidebar IDs. |
 | Bulk | `tab close-duplicates` and `tab sleep-idle [--minutes N]` accept `--window ID` and `--profile ID_OR_NAME`. The idle threshold defaults to 30 minutes. |
-| Sidebar | `sidebar edit OPERATION` accepts named fields, for example `sidebar edit tab.move --id A --to-window W`. The friendly group, folder and tab edits below remain available. Destructive `group delete ID [--window ID]` has its own handler. |
+| Sidebar | `sidebar edit OPERATION` accepts named fields, for example `sidebar edit tab.move --id A --to-window W`. The friendly group, folder and tab edits below remain available. Use the separate destructive commands `group delete ID [--window ID]` and `folder delete ID [--window ID]`. Dissolving a folder keeps its pins. |
 | Windows and profiles | `window new [--profile ID_OR_NAME]`, `window close ID`, `window move TAB_ID WINDOW_ID`, `profile switch PROFILE [--window ID]`. |
-| Bookmarks and downloads | `bookmark add URL [--title TITLE] [--profile ID_OR_NAME]`, `bookmark remove ID`, `download cancel ID`. |
-| Settings | `config list`, `config get KEY`, owner-only `config set KEY JSON_VALUE`. Quote strings as JSON, for example `solara config set theme '"dark"'`. The app validates settings and file overrides still win. |
+| Bookmarks and downloads | `bookmark add URL [--title TITLE] [--profile ID_OR_NAME]`, `bookmark rename ID TITLE`, `bookmark move ID PARENT_FOLDER_ID`, `bookmark remove ID`. Use folder IDs from `bookmarks` in the same bookmark catalog. Downloads show file names only. Use `download pause ID`, `download resume ID` or `download cancel ID`. |
+| Settings | Owner terminal only. Use `config list`, `config get KEY` or `config set KEY JSON_VALUE`. Quote strings as JSON, for example `solara config set appearance '"dark"'`. Only approved preferences are exposed. A file override reports `config.json` and leaves both the file and the underlying preference unchanged. |
 | Reports | Owner-only `bug` prints the app-built link without opening it. `--no-open` remains accepted. |
 
-Bulk actions preview for everyone. Moves, sidebar edits and group deletion apply immediately for the owner terminal and preview for other clients. Use `--apply` to commit
+Bulk actions preview for everyone. Tab moves, sidebar edits and group or folder deletion apply immediately for the owner terminal and preview for other clients. Use `--apply` to commit
 or `--dry-run` to request a preview explicitly. Only `open`, `tab activate`, `window new` and
 `profile switch` accept `--focus` (alias `--activate`). Open defaults to the background.
 Web URLs must use HTTP or HTTPS without credentials.
@@ -164,11 +164,8 @@ the exact text.
   project trust and MCP approval rules. Existing customized entries are left for the user to edit. An existing
   Codex inline `mcp_servers` table is refused when adding a subtable would require rewriting unrelated settings.
 - `solara scripts new|test|install|uninstall|list` writes, tests and installs userscripts (see Userscripts).
-- `solara bug [--no-open] [--json]` prints a link to a new GitHub issue on the release repository, with the bug
-  form's `version` (the installed app's version and build, from its Info.plist), `macos` and `mac` (`hw.model`)
-  filled in, and opens it in Solara (`open -b <bundle id>`), or in the default browser when Solara isn't installed.
-  Over ssh, or with `--no-open`, it only prints. Same field ids and 7,500-character cap as the app's Report a Bug;
-  it never talks to the app and sends nothing.
+- `solara bug [--no-open] [--json]` prints the running app’s issue link with the version, build, macOS,
+  Mac model and layout. It never opens a page or submits the form.
 - `solara --version`, `solara --help`, `solara exec --help`, `solara scripts <command> --help`.
 
 `exec` never quits Solara: it refuses `browser.stop()`, and every WebSocket it opens checks each outgoing message (and

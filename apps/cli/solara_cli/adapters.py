@@ -62,7 +62,7 @@ def register(actions, existing, groups):
         parser = existing.get(spelling) or generated_parser(actions, groups, existing, row)
         if spelling == "bug":
             parser.add_argument("--no-open", action="store_true", help="print only (the default)")
-        if spelling == "group delete":
+        if spelling in ("group delete", "folder delete"):
             parser.add_argument("--window", "--window-id", dest="windowId")
         bind(parser, row)
     edit = commands.TABLE["sidebar_edit"]
@@ -168,13 +168,16 @@ def format_result(kind, result, args):
             raise control.ControlError("protocol")
         return result["data"]
     if kind == "setting":
-        if result.keys() != {"key", "value"} or result["key"] != args.key:
+        source = result.get("source")
+        if result.keys() - {"source"} != {"key", "value"} or result["key"] != args.key or source not in (None, "config.json"):
             raise control.ControlError("protocol")
-        return json.dumps(result["value"], ensure_ascii=False)
+        return json.dumps(result["value"], ensure_ascii=False) + ("  (config.json)" if source else "")
     if kind == "settings":
-        if result.keys() != {"settings"} or not isinstance(result["settings"], dict):
+        overrides = result.get("overridden", [])
+        if (result.keys() - {"overridden"} != {"settings"} or not isinstance(result["settings"], dict)
+                or not isinstance(overrides, list) or not all(key in result["settings"] for key in overrides)):
             raise control.ControlError("protocol")
-        result = result["settings"]
+        result = {key: f"{value}  (config.json)" if key in overrides else value for key, value in result["settings"].items()}
     if kind == "receipt" and type(result.get("success")) is not bool:
         raise control.ControlError("protocol")
     lines = [f"{tab_memory.clean(key)}  {tab_memory.clean(str(value))}" for key, value in result.items()]

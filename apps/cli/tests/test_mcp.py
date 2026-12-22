@@ -113,6 +113,7 @@ class Tools(unittest.IsolatedAsyncioTestCase):
             "navigate_tab": (False, True, False, True),
             "close_tab": (False, True, True, False),
             "sidebar_edit": (False, False, False, False),
+            "delete_folder": (False, True, False, False),
             "delete_group": (False, True, False, False),
         }
         definitions = mcp_tools.tools(True)
@@ -288,7 +289,6 @@ class Tools(unittest.IsolatedAsyncioTestCase):
             {"operation": "folder.create", "name": "Research", "tabs": ["a", "b"]},
             {"operation": "group.rename", "id": "g1", "name": "New"},
             {"operation": "folder.rename", "id": "f1", "name": "New"},
-            {"operation": "folder.delete", "id": "f1"},
             {"operation": "tab.move", "id": "a", "toGroup": "g1"},
             {"operation": "tab.pin", "id": "a"},
             {"operation": "tab.unpin", "id": "a"},
@@ -299,6 +299,11 @@ class Tools(unittest.IsolatedAsyncioTestCase):
             with self.subTest(operation=args["operation"]):
                 value = await self.call("sidebar_edit", args, actions=True, profiles=["Personal"])
                 self.assertTrue(value["dryRun"])
+        with self.assertRaises(mcp_tools.ToolError):
+            await self.call("sidebar_edit", {"operation": "folder.delete", "id": "f1"}, actions=True)
+        value = await self.call("delete_folder", {"id": "f1"}, actions=True, profiles=["Personal"])
+        self.assertTrue(value["dryRun"])
+        self.assertEqual(value["operation"], "folder.delete")
         value = await self.call("sidebar_edit", {"operation": "tab.pin", "id": "a", "dry_run": False}, actions=True)
         self.assertFalse(value["dryRun"])
 
@@ -350,6 +355,8 @@ class Tools(unittest.IsolatedAsyncioTestCase):
         for operation, args in (("folder.rename", {"name": "Named"}), ("folder.delete", {})):
             with self.assertRaises(mcp_tools.ToolError):
                 await self.call("sidebar_edit", {"operation": operation, "id": "f1", **args}, actions=True)
+        with self.assertRaises(mcp_tools.ToolError):
+            await self.call("delete_folder", {"id": "f1"}, actions=True)
         state["folders"][0]["tabIds"].append("c")
         with self.assertRaises(mcp_tools.ToolError):
             await self.call("sidebar_edit", {"operation": "tab.move", "id": "a", "toFolder": "f1"}, actions=True, profiles=["Personal"])

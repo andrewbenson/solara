@@ -30,20 +30,22 @@ class Catalog(unittest.TestCase):
     def test_owner_requirements_are_separate_from_levels(self):
         rows = commands.TABLE
         self.assertEqual({name: row["access"] for name, row in rows.items() if row.get("ownerOnly")},
-                         {"config_set": "act", "bug": "read", "exec": "act", "update_check": "read", "update": "act", "update_restart": "act", "update_status": "read"})
+                         {"config_get": "read", "config_list": "read", "config_set": "act", "bug": "read", "exec": "act", "update_check": "read", "update": "act", "update_restart": "act", "update_status": "read"})
         self.assertEqual({name for name, row in rows.items() if row.get("requiresExec")}, {"exec"})
 
     def test_visibility(self):
         tools = {tool["name"]: tool for tool in commands.tools(True)}
         reads = {tool["name"] for tool in commands.tools(False)}
         self.assertTrue({"current_url", "current_text", "list_profiles"} <= reads)
-        self.assertFalse({"exec", "config_set", "bug"} & tools.keys())
+        self.assertFalse({"exec", "config_get", "config_list", "config_set", "bug"} & tools.keys())
         self.assertNotIn("open_tab", reads)
         self.assertFalse(tools["open_tab"]["annotations"]["destructiveHint"])
         self.assertTrue(tools["delete_group"]["annotations"]["destructiveHint"])
         self.assertNotIn("group.delete", tools["sidebar_edit"]["inputSchema"]["properties"]["operation"]["enum"])
         legacy = mcp_tools.tools(True)
-        self.assertEqual(len(legacy), 10)
+        self.assertEqual(len(legacy), 11)
+        self.assertTrue(tools["delete_folder"]["annotations"]["destructiveHint"])
+        self.assertNotIn("folder.delete", tools["sidebar_edit"]["inputSchema"]["properties"]["operation"]["enum"])
         for tool in legacy:
             full = tools[tool["name"]]
             self.assertEqual(tool["annotations"], full["annotations"])

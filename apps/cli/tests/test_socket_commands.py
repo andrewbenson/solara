@@ -43,6 +43,11 @@ CASES = {
     "move_tab": ("window move A W", dict(id="A", window="W")),
     "switch_profile": ("profile switch P", dict(profile="P", focus=False)),
     "add_bookmark": (f"bookmark add {URL} --title Cats", dict(url=URL, title="Cats")),
+    "delete_folder": ("folder delete F", dict(id="F")),
+    "move_bookmark": ("bookmark move B F", dict(id="B", parent="F")),
+    "rename_bookmark": ("bookmark rename B Cats", dict(id="B", title="Cats")),
+    "pause_download": ("download pause D", dict(id="D")),
+    "resume_download": ("download resume D", dict(id="D")),
     "remove_bookmark": ("bookmark remove B", dict(id="B")),
     "cancel_download": ("download cancel D", dict(id="D")),
     "config_get": ("config get theme", dict(key="theme")),
@@ -83,8 +88,11 @@ class SocketCommands(Peer):
         return status, out.getvalue(), err.getvalue()
 
     def test_gates(self):
-        self.assertEqual({n for n, row in commands.TABLE.items() if row["socket"]}, (set(CASES) | {"update", "update_check", "update_restart", "update_status"}) - {"list_bookmarks", "list_downloads", "add_bookmark", "remove_bookmark", "cancel_download", "config_get", "config_list", "config_set", "bug"})
+        self.assertEqual({n for n, row in commands.TABLE.items() if row["socket"]}, (set(CASES) | {"update", "update_check", "update_restart", "update_status"}))
         self.assertEqual(set(CASES), commands.TABLE.keys() - {"exec", "update", "update_check", "update_restart", "update_status"})
+        self.assertIn("bookmarks", cli.build_parser().format_help())
+        self.assertIn("downloads", cli.build_parser().format_help())
+        legacy_routes(self, "list_bookmarks", "list_downloads")
         self.assertNotIn("bookmarks", cli.build_parser().format_help())
         self.enable("list_bookmarks")
         self.assertIn("bookmarks", cli.build_parser().format_help())
@@ -165,6 +173,10 @@ class SocketCommands(Peer):
         self.enable("sidebar_edit")
         args = cli.build_parser().parse_args(["tab", "pin", "A"])
         self.assertIsNone(getattr(args, "control_command", None))
+
+    def test_file_override(self):
+        self.serve(lambda _: {"result": {"key": "appearance", "value": "dark", "source": "config.json"}})
+        self.assertEqual(self.invoke("config get appearance"), (0, '"dark"  (config.json)\n', ""))
 
     def test_malformed_results(self):
         self.enable("read_tab", "config_get", "bug", "screenshot_tab")

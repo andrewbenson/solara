@@ -71,6 +71,18 @@ class Update(unittest.TestCase):
         for switch in ("Allow agent access", "Allow access from Terminal"):
             self.assertIn(switch, err.getvalue())
 
+    def test_terminal_progress_is_cleared_before_the_result(self):
+        class Terminal(io.StringIO):
+            def isatty(self):
+                return True
+
+        screen = Terminal()
+        results = [dict(status="checking"), dict(status="current", version="1", channel="nightly")]
+        with redirect_stdout(screen), redirect_stderr(screen), patch("solara_cli.update.time.sleep"), \
+                patch("solara_cli.control.call", side_effect=results):
+            self.assertEqual(cli.main(["update", "--data-dir", "missing-test-dir"]), 0)
+        self.assertEqual(screen.getvalue(), "\r\033[KChecking…\r\033[KSolara 1 (nightly). Already current.\n")
+
     def test_refusal(self):
         with patch("sys.stdin", io.StringIO("y\n")), patch("solara_cli.control.call") as call:
             self.assertEqual(self.invoke("--restart")[0], 2)

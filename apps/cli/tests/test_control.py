@@ -58,6 +58,22 @@ class ControlTests(Peer):
         self.assertEqual(self.call(), example["success"]["result"])
         self.assertEqual(self.request | {"id": "fixture"}, example["request"])
 
+    def test_denial_names_the_level_and_where_to_set_it(self):
+        cases = [
+            ("update", {}, False, ("Act", "Terminal > Access limit")),
+            ("update_check", {}, False, ("Read", "Terminal > Access limit")),
+            ("update_status", {"preview": True}, False, ("Act", "Terminal > Access limit")),
+            ("current_text", {}, False, ("Read", "both Terminal and the profile")),
+        ]
+        for name, arguments, raycast, words in cases:
+            with self.subTest(name=name):
+                self.serve(lambda _: {"error": {"code": "denied"}})
+                with self.assertRaises(control.ControlError) as caught:
+                    control.call(name, arguments, self.root, raycast=raycast)
+                for word in words:
+                    self.assertIn(word, str(caught.exception))
+        self.assertIn("both Raycast and", control.refusal("current_text", {}, "Raycast"))
+
     def test_denial(self):
         self.serve(lambda _: {"error": {"code": "denied"}})
         with self.assertRaises(control.ControlError) as caught:

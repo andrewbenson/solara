@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from solara_cli import bug, cli, identity
+from solara_cli import bug, cli, commands, identity
 
 
 def fields(url):
@@ -85,6 +85,7 @@ class BugReportLink(unittest.TestCase):
     def run_command(self, argv, info, env=None):
         out = io.StringIO()
         with (
+            mock.patch.dict(commands.TABLE["bug"], socket=False),
             mock.patch.object(bug, "installed_info", return_value=info),
             mock.patch.object(bug, "macos_version", return_value="26.6.2"),
             mock.patch.object(bug, "mac_model", return_value="Mac15,3"),

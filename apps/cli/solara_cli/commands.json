@@ -162,6 +162,27 @@
     "legacy": true
   },
   {
+    "name": "delete_folder",
+    "cli": "folder delete",
+    "socket": true,
+    "access": "act",
+    "result": "receipt",
+    "title": "Delete folder",
+    "description": "Dissolve a sidebar folder and keep its pinned tabs. Preview by default except for the owner terminal; requires --allow-actions.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "minLength": 1, "maxLength": 256},
+        "windowId": {"type": "string", "minLength": 1, "maxLength": 256},
+        "dry_run": {"type": "boolean"}
+      },
+      "required": ["id"],
+      "additionalProperties": false
+    },
+    "annotations": {"title": "Delete folder", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false},
+    "legacy": true
+  },
+  {
     "name": "sidebar_edit",
     "cli": "sidebar edit",
     "socket": true,
@@ -172,7 +193,7 @@
     "inputSchema": {
       "type": "object",
       "properties": {
-        "operation": {"type": "string", "enum": ["group.create", "folder.create", "group.rename", "folder.rename", "folder.delete", "tab.move", "tab.pin", "tab.unpin", "tab.rename", "tab.reorder"]},
+        "operation": {"type": "string", "enum": ["group.create", "folder.create", "group.rename", "folder.rename", "tab.move", "tab.pin", "tab.unpin", "tab.rename", "tab.reorder"]},
         "dry_run": {"type": "boolean"},
         "tabs": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 256}, "minItems": 1, "maxItems": 500},
         "name": {"type": "string", "maxLength": 256},
@@ -229,7 +250,7 @@
   {
     "name": "list_bookmarks",
     "cli": "bookmarks",
-    "socket": false,
+    "socket": true,
     "access": "read",
     "result": "bookmarks",
     "title": "List bookmarks",
@@ -240,7 +261,7 @@
   {
     "name": "list_downloads",
     "cli": "downloads",
-    "socket": false,
+    "socket": true,
     "access": "read",
     "result": "downloads",
     "title": "List downloads",
@@ -511,7 +532,7 @@
   {
     "name": "add_bookmark",
     "cli": "bookmark add",
-    "socket": false,
+    "socket": true,
     "access": "act",
     "result": "receipt",
     "title": "Add bookmark",
@@ -529,9 +550,31 @@
     "annotations": {"title": "Add bookmark", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
   },
   {
+    "name": "move_bookmark",
+    "cli": "bookmark move",
+    "socket": true,
+    "access": "act",
+    "result": "receipt",
+    "title": "Move bookmark",
+    "description": "Move bookmark.",
+    "inputSchema": {"type": "object", "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 256}, "parent": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["id", "parent"], "additionalProperties": false},
+    "annotations": {"title": "Move bookmark", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
+  },
+  {
+    "name": "rename_bookmark",
+    "cli": "bookmark rename",
+    "socket": true,
+    "access": "act",
+    "result": "receipt",
+    "title": "Rename bookmark",
+    "description": "Rename bookmark.",
+    "inputSchema": {"type": "object", "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 256}, "title": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["id", "title"], "additionalProperties": false},
+    "annotations": {"title": "Rename bookmark", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
+  },
+  {
     "name": "remove_bookmark",
     "cli": "bookmark remove",
-    "socket": false,
+    "socket": true,
     "access": "act",
     "result": "receipt",
     "title": "Remove bookmark",
@@ -540,9 +583,31 @@
     "annotations": {"title": "Remove bookmark", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}
   },
   {
+    "name": "pause_download",
+    "cli": "download pause",
+    "socket": true,
+    "access": "act",
+    "result": "receipt",
+    "title": "Pause download",
+    "description": "Pause download.",
+    "inputSchema": {"type": "object", "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["id"], "additionalProperties": false},
+    "annotations": {"title": "Pause download", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true}
+  },
+  {
+    "name": "resume_download",
+    "cli": "download resume",
+    "socket": true,
+    "access": "act",
+    "result": "receipt",
+    "title": "Resume download",
+    "description": "Resume download.",
+    "inputSchema": {"type": "object", "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["id"], "additionalProperties": false},
+    "annotations": {"title": "Resume download", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true}
+  },
+  {
     "name": "cancel_download",
     "cli": "download cancel",
-    "socket": false,
+    "socket": true,
     "access": "act",
     "result": "receipt",
     "title": "Cancel download",
@@ -553,8 +618,9 @@
   {
     "name": "config_get",
     "cli": "config get",
-    "socket": false,
+    "socket": true,
     "access": "read",
+    "ownerOnly": true,
     "result": "setting",
     "title": "Config get",
     "description": "Config get.",
@@ -564,8 +630,9 @@
   {
     "name": "config_list",
     "cli": "config list",
-    "socket": false,
+    "socket": true,
     "access": "read",
+    "ownerOnly": true,
     "result": "settings",
     "title": "Config list",
     "description": "Config list.",
@@ -575,7 +642,7 @@
   {
     "name": "config_set",
     "cli": "config set",
-    "socket": false,
+    "socket": true,
     "access": "act",
     "ownerOnly": true,
     "result": "receipt",
@@ -595,7 +662,7 @@
   {
     "name": "bug",
     "cli": "bug",
-    "socket": false,
+    "socket": true,
     "access": "read",
     "ownerOnly": true,
     "result": "url",

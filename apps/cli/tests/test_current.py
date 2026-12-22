@@ -1,14 +1,22 @@
 import io
 import json
 from contextlib import redirect_stderr, redirect_stdout
+from unittest.mock import patch
 
 from solara_cli import cli
 from test_control import Peer
 
 
+class Output(io.StringIO):
+    terminal = False
+
+    def isatty(self):
+        return self.terminal
+
+
 class CurrentTests(Peer):
     def invoke(self, *args):
-        out, err = io.StringIO(), io.StringIO()
+        out, err = Output(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
             status = cli.main(["current", *args, "--data-dir", str(self.root)])
         return status, out.getvalue(), err.getvalue()
@@ -31,6 +39,20 @@ class CurrentTests(Peer):
         status, out, err = self.invoke("text")
         self.assertEqual((status, out), (0, "partial\n"))
         self.assertIn("truncated", err)
+
+    def test_terminal_output_drops_control_sequences_and_pipes_keep_them(self):
+        hostile = "a\x1b]52;c;eA==\x07b\x9b2J\u202ec\r\n\tcafé\n"
+        for terminal in (True, False):
+            for args in (("text",), ("text", "--json")):
+                self.serve(lambda _: {"result": {"text": hostile, "truncated": False}})
+                with patch.object(Output, "terminal", terminal):
+                    status, out, _ = self.invoke(*args)
+                self.assertEqual(status, 0)
+                if terminal:
+                    self.assertFalse(set(out) & set("\x1b\x07\x9b\u202e\r"))
+                    self.assertIn("café", out)
+                else:
+                    self.assertEqual(json.loads(out)["text"] if "--json" in args else out, hostile)
 
     def test_reject_unexpected_result_fields(self):
         self.serve(lambda _: {"result": {"url": "https://example.invalid", "profile": "hidden"}})

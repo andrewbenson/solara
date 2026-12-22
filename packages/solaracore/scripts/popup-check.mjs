@@ -2,7 +2,7 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
-import { devtools, launch, sleep } from "../../../scripts/lib/instance.mjs";
+import { devtools, launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
 const [appArg, scratchArg] = process.argv.slice(2);
 if (!appArg) {
@@ -40,18 +40,24 @@ const until = async (what, fn, ms = 10000) => {
 
 const app = await launch(appArg, {
   data: join(scratch, "data"), js: process.env.JS ?? "none", probe: true, onboarded: true,
+  session: session({ tabs: [{ id: "popup-page", url: pageUrl }] }),
   switches: [`--load-extension=${ext}`, "--disable-features=DisableLoadExtensionCommandLineSwitch"],
 });
 try {
   const browser = await app.browser();
-  await browser.send("Target.createTarget", { url: pageUrl });
   const worker = await until("the fixture's service worker", async () => {
     const t = (await app.targets()).find((x) => x.type === "service_worker" && x.url.endsWith("/sw.js"));
     return t ? devtools(t) : null;
   });
   const extensionId = (await worker.send("Runtime.evaluate", { expression: "chrome.runtime.id", returnByValue: true })).result.value;
-  await until("the page shown", async () => (await app.targets()).some((t) => t.type === "page" && t.url === pageUrl));
-  await sleep(1000);
+  await until("the restored page to be the active tab in the focused window", async () => {
+    const page = (await app.targets()).find((t) => t.type === "page" && t.url === pageUrl);
+    if (!page) return;
+    const { windowId } = await browser.send("Browser.getWindowForTarget", { targetId: page.id });
+    const focused = await worker.eval("chrome.windows.getLastFocused({ populate: true })");
+    return focused.id === windowId && focused.focused && focused.tabs.length === 1 &&
+      focused.tabs[0].active && focused.tabs[0].status === "complete";
+  });
   const openPopup = async () => (await worker.send("Runtime.evaluate", {
     expression: "chrome.action.openPopup().then(() => 'ok', (e) => e.message)", awaitPromise: true, returnByValue: true,
   }, { timeout: 15000 })).result.value;

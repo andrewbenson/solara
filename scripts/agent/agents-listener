@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+import http.server
+import json
+import os
+from pathlib import Path
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+repo = Path(__file__).resolve().parents[2]
+app = Path(sys.argv.pop(1)).resolve()
+cli = repo / "apps/cli"
+protocol = json.loads((cli / "solara_cli/control.json").read_bytes())
+ac = repo / "scripts/agent/ac"
+scratch = tempfile.TemporaryDirectory(prefix="ctl")
+root = Path(scratch.name)
+directory = root / "Control"
+endpoint = directory / "v1.sock"
+policy = root / "AgentGrants.json"
+terminal = directory / "cli.key"
+held = threading.Event()
+
+
+class Page(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b"<body>Example page</body>"
+        if self.path == "/large":
+            body = b"<body>" + b"x" * 600000 + b"</body>"
+        if self.path == "/slow":
+            body += b"""<script>Object.defineProperty(document.body,'innerText',{get(){
+            fetch('/held');const until=Date.now()+2500;while(Date.now()<until){};return 'late'}})</script>"""
+        if self.path == "/held":
+            held.set()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def wait(check):
+    end = time.monotonic() + 12
+    while time.monotonic() < end:
+        if check():
+            return
+        time.sleep(.1)
+    raise AssertionError("condition timed out")
+
+
+def command(name, *args):
+    data = json.dumps(dict(action="commandFixture", windowId="w1", name=name, arguments=args))
+    response = subprocess.check_output([ac, "probe", root, "driver.b", data], timeout=25)
+    return json.loads(response).get("json")
+
+
+def current(field, *flags):
+    return subprocess.Popen([sys.executable, "-m", "solara_cli", "current", field, "--data-dir", root, *flags],
+                            cwd=cli, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+def update(level="read", enabled=True):
+    data = json.loads(policy.read_bytes())
+    data["enabled"] = enabled
+    data["profiles"]["default"]["level"] = level
+    temp = root / "next"
+    temp.touch(mode=0o600)
+    temp.write_text(json.dumps(data))
+    temp.replace(policy)
+
+
+def connect():
+    sock = socket.socket(socket.AF_UNIX)
+    sock.settimeout(4)
+    sock.connect(str(endpoint))
+    return sock
+
+
+class Listener(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page)
+        cls.url = f"http://127.0.0.1:{server.server_port}/"
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        cls.addClassCleanup(server.server_close)
+        cls.addClassCleanup(server.shutdown)
+        (root / ".solara-probe-scratch").touch(mode=0o600)
+        directory.mkdir(mode=0o700)
+        with socket.socket(socket.AF_UNIX) as stale:
+            stale.bind(str(endpoint))
+        endpoint.chmod(0o600)
+        fixture = root / "fixture.json"
+        with fixture.open("w") as stream:
+            subprocess.run(["node", "--input-type=module", "-e",
+                            "import {session} from './scripts/lib/instance.mjs'; console.log(JSON.stringify(session({tabs:[{id:'a',url:process.argv[1]}]})))", cls.url],
+                           cwd=repo, check=True, stdout=stream)
+        subprocess.run([ac, "launch", app, "--session", fixture, "--data", root, "--onboarded", "--env", "SOLARA_TEST_AGENTS=1"], check=True, timeout=540)
+        cls.addClassCleanup(subprocess.run, [ac, "quit", root], check=True, timeout=60)
+
+    def read(self, field, *flags, denied=False):
+        process = current(field, *flags)
+        out, err = process.communicate(timeout=35)
+        self.assertEqual(process.returncode, 2 if denied else 0, field + " " + err)
+        if denied:
+            self.assertEqual(out, "")
+            self.assertTrue(err)
+            if endpoint.exists():
+                self.assertEqual(err.strip(), protocol["errors"]["denied"])
+        return out
+
+    def open(self, path):
+        tab = json.loads(command("newTab", "w1", {"url": self.url + path})) if path else "a"
+        args = json.dumps(dict(action="pageOwner", windowId="w1", tabId=tab))
+        wait(lambda: json.loads(subprocess.check_output([ac, "probe", root, "driver.b", args], timeout=10))["placed"])
+        wait(lambda: subprocess.check_output([ac, "page", root, self.url + path, "document.readyState"], timeout=10).strip() == b"complete")
+        wait(lambda: current("url").communicate(timeout=5)[0].strip() == self.url + path)
+
+    def test_01_resources(self):
+        for name in ["commands.json", "control.json"]:
+            self.assertTrue((cli / "solara_cli" / name).read_bytes() == (app / "Contents/Resources" / name).read_bytes())
+
+    def test_02_modes(self):
+        wait(terminal.exists)
+        for path, mode in [(directory, 0o700), (endpoint, 0o600), (terminal, 0o600)]:
+            self.assertEqual(stat.S_IMODE(path.lstat().st_mode), mode)
+        self.assertEqual(terminal.stat().st_nlink, 1)
+
+    def test_03_current(self):
+        self.open("")
+        for field, expected in [("url", self.url), ("text", "Example page")]:
+            self.assertEqual(self.read(field), expected + "\n")
+            self.assertEqual(json.loads(self.read(field, "--json"))[field], expected)
+
+    def test_04_vectors(self):
+        examples = protocol["examples"]
+        def call(**patch):
+            body = json.dumps({**examples["request"], "key": terminal.read_text(), **patch}).encode()
+            with connect() as sock:
+                for byte in struct.pack(">I", len(body)) + body:
+                    sock.sendall(bytes([byte]))
+                size, = struct.unpack(">I", sock.recv(4, socket.MSG_WAITALL))
+                return json.loads(sock.recv(size, socket.MSG_WAITALL))
+        self.assertEqual(call(), examples["success"])
+        self.assertEqual(call(key=examples["request"]["key"])["error"]["code"], "unauthorized")
+        self.assertEqual(call(command="tabs")["error"]["code"], "unsupported")
+        self.assertEqual(call(arguments={"extra": True})["error"]["code"], "invalid_arguments")
+        update("off")
+        try:
+            self.assertTrue(call() == examples["failure"])
+            self.read("url", denied=True)
+            self.read("text", denied=True)
+        finally:
+            update()
+
+    def test_05_bounds(self):
+        for size in [0, protocol["maxRequestBytes"] + 1, 20]:
+            with connect() as sock:
+                sock.sendall(struct.pack(">I", size))
+                sock.shutdown(socket.SHUT_WR)
+                self.assertEqual(sock.recv(1), b"")
+        sockets = []
+        try:
+            for _ in range(8):
+                sockets.append(connect())
+            time.sleep(.2)
+            sockets.append(connect())
+            self.assertEqual(sockets[-1].recv(1), b"")
+        finally:
+            for sock in sockets:
+                sock.close()
+
+    def test_05_deadline(self):
+        with connect() as sock:
+            start = time.monotonic()
+            sock.sendall(b"\x00")
+            time.sleep(5)
+            sock.sendall(b"\x00")
+            sock.settimeout(protocol["timeoutSeconds"])
+            self.assertEqual(sock.recv(1), b"")
+            elapsed = time.monotonic() - start
+            self.assertLess(abs(elapsed - protocol["timeoutSeconds"]), 2)
+
+    def test_05_profiles(self):
+        created = json.loads(command("createProfile", {"name": "Local"}))
+        def profiles():
+            return json.loads(policy.read_bytes())["profiles"]
+        wait(lambda: created in profiles())
+        self.assertEqual(profiles()[created]["level"], "read")
+        command("deleteProfile", created)
+        wait(lambda: created not in profiles())
+
+    def test_06_cap(self):
+        self.open("large")
+        result = json.loads(self.read("text", "--json"))
+        self.assertTrue(result["truncated"])
+        self.assertEqual(result["text"], "x" * 524288)
+
+    def test_07_revoke(self):
+        self.open("slow")
+        process = current("text")
+        try:
+            self.assertTrue(held.wait(5))
+            update("off")
+            self.assertEqual(process.communicate(timeout=1)[0], "")
+            self.assertEqual(process.returncode, 2)
+        finally:
+            update()
+            process.communicate(timeout=5)
+
+    def test_08_private(self):
+        self.read("url")
+        command("createWindow", {"incognito": True, "url": self.url})
+        time.sleep(.6)
+        self.read("url", denied=True)
+        self.read("text", denied=True)
+
+    def test_08_quit(self):
+        subprocess.run([ac, "quit", root], check=True, timeout=60)
+        self.assertFalse(endpoint.exists())
+        self.assertFalse(terminal.exists())
+        subprocess.run([ac, "launch", app, "--data", root, "--onboarded"], check=True, timeout=540)
+        wait(terminal.exists)
+        self.assertTrue(endpoint.is_socket())
+
+    def test_09_off(self):
+        update(enabled=False)
+        wait(lambda: not endpoint.exists())
+        self.read("url", denied=True)
+        self.read("text", denied=True)
+
+
+unittest.main(verbosity=2)

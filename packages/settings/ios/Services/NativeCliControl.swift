@@ -42,6 +42,9 @@ final class NativeCliControl {
     return out
   }
 
+  @ObservationIgnored private var agents: ControlSocket?
+  @ObservationIgnored private var agentGrants: AgentGrants?
+  private(set) var agentPolicyUnavailable = false
   @ObservationIgnored private var sync = CliControlSync()
   @ObservationIgnored private var activeTabSync = CliActiveTabSync()
   @ObservationIgnored private var activeBrowsers = CliActiveTabBrowsers()
@@ -66,10 +69,12 @@ final class NativeCliControl {
     self.store = store
     let owner = UUID()
     ownership = owner
+    bindAgents(store, isCurrent: isCurrent)
     subscription = store.subscribe { [weak self] commit in
       let changed = commit.changes.settingsChanged.contains("cliControl") || commit.changes.settingsRemoved.contains("cliControl")
       DispatchQueue.main.async {
         guard let self, isCurrent(), self.ownership == owner else { return }
+        if !commit.changes.profiles.isEmpty { self.reconcileAgents(commit.state.profiles.values) }
         if changed { self.settingChanged() }
         self.pushActiveTab()
       }
@@ -83,6 +88,9 @@ final class NativeCliControl {
 
   func unbind() {
     guard ownership != nil else { return }
+    agents?.stop()
+    agents = nil
+    agentGrants = nil
     ownership = nil
     if let subscription { store?.unsubscribe(subscription) }
     SolaraCoreServices.call("ac_cli_control", profile: "", args: ["on": false]) { @Sendable _ in }
@@ -96,9 +104,99 @@ final class NativeCliControl {
     updateIndicator()
   }
 
+  private func bindAgents(_ store: Store, isCurrent: @escaping OwnedStoreStartup.IsCurrent) {
+    agents?.stop()
+    agents = nil
+    agentGrants = nil
+    guard !SolaraCoreHost.safeMode, let resources = Bundle.main.resourceURL else { return }
+    let root = URL(fileURLWithPath: SolaraCoreHost.dataDirectory, isDirectory: true).deletingLastPathComponent()
+    let grants = AgentGrants(root: root)
+    agentGrants = grants
+    do {
+      agents = try ControlSocket(root: root, resources: resources, state: { [weak store] in
+        guard isCurrent(), let store, WorkspaceWrites.store === store else { return nil }
+        return store.state
+      }, text: Self.readControlText)
+      try grants.reconcile(store.state.profiles.values, blocked: [])
+      #if DEBUG
+      let env = ProcessInfo.processInfo.environment
+      if env["SOLARA_TEST_AGENTS"] == "1", env["SOLARA_BACKGROUND"] == "1",
+        env["SOLARA_DATA_DIR"] == root.path, FileManager.default.fileExists(atPath: root.appending(path: ".solara-probe-scratch").path) {
+        try grants.update {
+          $0.enabled = true
+          $0.clients["terminal"] = AgentClient()
+        }
+      }
+      #endif
+      try agents?.refresh()
+      agentPolicyUnavailable = false
+    } catch {
+      agentPolicyUnavailable = true
+    }
+  }
+
+  private func reconcileAgents(_ profiles: [Profile]) {
+    guard let agentGrants, !agentPolicyUnavailable else { return }
+    do {
+      try agentGrants.reconcile(profiles, blocked: [])
+      try agents?.refresh()
+    } catch {
+      agents?.stop()
+      agentPolicyUnavailable = true
+    }
+  }
+
+  func resetAgentGrants() throws {
+    guard let agentGrants, let store, WorkspaceWrites.store === store else { throw CocoaError(.fileWriteNoPermission) }
+    agents?.stop()
+    try agentGrants.reset(store.state.profiles.values)
+    agentPolicyUnavailable = false
+  }
+
+  func updateAgentGrants(_ change: (inout AgentPolicy) -> Void) throws {
+    guard let agentGrants, let store, WorkspaceWrites.store === store, !agentPolicyUnavailable, let agents else {
+      throw CocoaError(.fileWriteNoPermission)
+    }
+    do {
+      try agentGrants.update(change)
+      try agents.refresh()
+    } catch {
+      agents.stop()
+      agentPolicyUnavailable = true
+      throw error
+    }
+  }
+
+  func rotateAgentCredential(_ client: String) throws -> String {
+    guard let agents else { throw CocoaError(.fileWriteNoPermission) }
+    return try agents.rotate(client)
+  }
+
+  private static func readControlText(_ id: String, done: @escaping @MainActor (String?) -> Void) {
+    guard let issuer = PageIssuer.shared, issuer.store === WorkspaceWrites.store else { done(nil); return }
+    issuer.store.sequence {
+      guard let binding = issuer.binding(tabId: id), binding.engine == .chromium, issuer.isCurrent(binding) else { done(nil); return }
+      let identity = binding.identity
+      let revision = binding.documentRevision
+      let script = """
+      (() => { const s = document.body?.innerText ?? ""; let n = \(ControlSocket.textLimit + 1);
+      if (s.charCodeAt(n - 1) >= 0xd800 && s.charCodeAt(n - 1) <= 0xdbff) n++;
+      post("result", JSON.stringify(s.slice(0, n))); })()
+      """
+      issuer.issueInScope(tabId: id, identity: identity, command: .evaluate(script)) { [weak issuer, weak binding] result in
+        guard let issuer, let binding, issuer.isCurrent(binding), binding.identity == identity, binding.documentRevision == revision,
+          case .success(let value) = result, case .string(let text)? = CopyLinkCommand.posted(value) else { done(nil); return }
+        done(text)
+      }
+    }
+  }
+
   private func installObservers() {
     guard !installed else { return }
     installed = true
+    _ = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+      MainActor.assumeIsolated { NativeCliControl.shared.agents?.stop() }
+    }
     CliPillIndicator.shared.onStop = { NativeCliControl.shared.stop() }
     showPill()
     SolaraCoreCliSidebar.setHandler { request in

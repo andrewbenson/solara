@@ -25,6 +25,12 @@ public struct AgentGrants {
     try save(policy)
   }
 
+  public func reset(_ profiles: [Profile]) throws {
+    var policy = AgentPolicy()
+    policy.reconcile(profiles.filter { ProfileDataCleanup.validProfileId($0.id) }, blocked: [])
+    try save(policy)
+  }
+
   public func update(_ change: (inout AgentPolicy) -> Void) throws {
     var policy = try load()
     change(&policy)

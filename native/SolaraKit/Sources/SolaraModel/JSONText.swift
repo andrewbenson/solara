@@ -23,6 +23,17 @@ public extension JSONValue {
     }
   }
 
+  package static func parseUnique(_ data: Data) throws -> JSONValue {
+    try data.withUnsafeBytes { raw in
+      var parser = JSONParser(bytes: raw.bindMemory(to: UInt8.self), strictSyntax: true)
+      parser.uniqueMembers = true
+      let value = try parser.value()
+      parser.skipSpace()
+      guard parser.at == raw.count else { throw parser.error("trailing characters") }
+      return value
+    }
+  }
+
   static func parse(bytes: UnsafeBufferPointer<UInt8>) throws -> JSONValue {
     try parse(bytes: bytes, strictSyntax: false)
   }
@@ -251,6 +262,7 @@ enum JSONWriter {
 struct JSONParser {
   let bytes: UnsafeBufferPointer<UInt8>
   var at = 0
+  var uniqueMembers = false
   let bookmarkStrings: Bool
   let strictSyntax: Bool
   let preserveOpaqueUTF16: Bool
@@ -323,6 +335,7 @@ struct JSONParser {
         skipSpace()
         switch consume container {
         case .object(var object, let key):
+          if uniqueMembers && object[key] != nil { throw error("duplicate member") }
           object[key] = item
           if take(UInt8(ascii: ",")) {
             containers.append(.object(object, key: try propertyName()))
@@ -406,7 +419,7 @@ struct JSONParser {
 
   private func number(startingAt start: Int) throws -> Double {
     let text = String(decoding: UnsafeBufferPointer(rebasing: bytes[start..<at]), as: UTF8.self)
-    guard let value = Double(text) else { throw error("bad number") }
+    guard let value = Double(text), !uniqueMembers || value.isFinite else { throw error("bad number") }
     return value
   }
 

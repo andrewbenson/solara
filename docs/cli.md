@@ -46,6 +46,7 @@ MCP in the long term. Both talk to the app through a local control socket built 
 ### Socket commands and rollout
 
 Only `solara current url` and `solara current text` use the [local control service](control.md) today.
+They need agent access on and a grant for the terminal.
 They print the current URL or untrusted page text for piping. Truncated text warns on stderr.
 Each [catalog row](../apps/cli/solara_cli/commands.json) has a `socket` flag. Enable it when the app
 handler is ready. Until then existing commands keep the routes described below, and new commands stay

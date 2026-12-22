@@ -45,6 +45,19 @@ import Testing
 
   private var browsers: [String: Int] { ["a": 11, "b": 22, "c": 33, "peek": 44] }
 
+  @Test func controlNeverFallsBackOrWakes() throws {
+    var state = fixture()
+    #expect(try ControlPage(state).id == "a")
+    state.windows["w"]?.incognito = true
+    #expect(throws: ControlRefusal.denied) { try ControlPage(state) }
+    state.windows["w"]?.incognito = false
+    state.live["a"] = PageLiveFacts(discarded: true)
+    #expect(throws: ControlRefusal.no_page) { try ControlPage(state) }
+    state.live["a"] = nil
+    state.tabs["a"]?.navigation = nil
+    #expect(throws: ControlRefusal.no_page) { try ControlPage(state) }
+  }
+
   @Test func followsTheFocusedWindow() {
     var state = fixture()
     #expect(cliActiveBrowserId(state, browsers: browsers) == 11)

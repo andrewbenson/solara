@@ -1,6 +1,10 @@
 # Local control v1
 
-Wave 1 defines the wire contract. The Swift listener and enforcement are pending. Only the new current-tab commands use this transport so far. Existing commands still require their documented legacy services.
+The Swift listener handles only `current_url` and `current_text`. Existing commands still require their documented legacy services. The Agents master switch and terminal grant are independent of the legacy `cliControl` setting. Both start off. No Settings pane ships in this slice.
+
+The listener admits eight connections at a time. It reads the focused Chromium HTTP(S) page without waking a sleeping tab. Text is capped at 524288 UTF-8 bytes on a Unicode scalar boundary. The terminal grant uses the reserved client name `terminal`. Credentials last for the listener lifetime and can be rotated individually. The terminal credential is published in `cli.key`. Other credentials are returned to the native caller only.
+
+For a hidden Debug fixture, run `scripts/agent/agents-listener <Debug app>`. Its opt-in requires `SOLARA_TEST_AGENTS=1`, background mode, an explicit data root and the scratch marker. It exercises the bundled resources, socket and Python command against local pages.
 
 ## Resources
 

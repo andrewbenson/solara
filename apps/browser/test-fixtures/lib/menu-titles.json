@@ -11,6 +11,7 @@
   "closeAllTabs": "Close All Tabs",
   "print": "Print…",
   "copyUrl": "Copy URL",
+  "copyTabId": "Copy Tab ID",
   "copyUrlAsMarkdown": "Copy URL as Markdown",
   "findInPage": "Find…",
   "findNext": "Find Next",

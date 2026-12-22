@@ -1,0 +1,201 @@
+import io
+import json
+import shlex
+from contextlib import redirect_stderr, redirect_stdout
+from unittest.mock import patch
+
+from solara_cli import cli, commands
+from test_control import Peer
+
+
+URL = "https://example.invalid/"
+CASES = {
+    "list_tabs": ("tabs --window W --profile P --group G --asleep", dict(window="W", profile="P", group="G", asleep=True, awake=False, memory=False)),
+    "list_sidebar": ("sidebar", {}),
+    "read_tab": ("tab read T", dict(target_id="T")),
+    "screenshot_tab": ("tab screenshot T", dict(target_id="T")),
+    "search_history": ("history cats --domains", dict(query="cats", domains=True, days=1, limit=200)),
+    "open_tab": (f"open {URL} --profile P --window W --background", dict(url=URL, profile="P", window="W", background=True, focus=False)),
+    "navigate_tab": (f"tab navigate T {URL}", dict(target_id="T", url=URL)),
+    "close_tab": ("tab close T", dict(target_id="T")),
+    "delete_group": ("group delete G", dict(id="G", dry_run=True)),
+    "sidebar_edit": ("sidebar edit tab.move --id A --to-window W", dict(operation="tab.move", id="A", toWindow="W", dry_run=True)),
+    "list_windows": ("windows --profile P", dict(profile="P")),
+    "list_profiles": ("profiles", {}),
+    "list_pins": ("pins", {}),
+    "list_bookmarks": ("bookmarks", {}),
+    "list_downloads": ("downloads", {}),
+    "find": ("find cats --pins", dict(query="cats", tabs=False, history=False, pins=True, days=7, limit=200)),
+    "current_url": ("current url", {}),
+    "current_text": ("current text", {}),
+    "activate_tab": ("tab activate A", dict(id="A", focus=False)),
+    "reload_tab": ("tab reload A --bypass-cache", dict(id="A", bypass_cache=True)),
+    "duplicate_tab": ("tab duplicate A", dict(id="A")),
+    "mute_tab": ("tab mute A --unmute", dict(id="A", unmute=True)),
+    "sleep_tab": ("tab sleep A", dict(id="A")),
+    "pin_tab": ("tab pin A", dict(id="A")),
+    "unpin_tab": ("tab unpin A", dict(id="A")),
+    "close_duplicates": ("tab close-duplicates", dict(dry_run=True)),
+    "sleep_idle": ("tab sleep-idle", dict(minutes=30, dry_run=True)),
+    "new_window": ("window new", dict(focus=False)),
+    "close_window": ("window close W", dict(id="W")),
+    "move_tab": ("window move A W", dict(id="A", window="W")),
+    "switch_profile": ("profile switch P", dict(profile="P", focus=False)),
+    "add_bookmark": (f"bookmark add {URL} --title Cats", dict(url=URL, title="Cats")),
+    "remove_bookmark": ("bookmark remove B", dict(id="B")),
+    "cancel_download": ("download cancel D", dict(id="D")),
+    "config_get": ("config get theme", dict(key="theme")),
+    "config_list": ("config list", {}),
+    "config_set": ("config set compact true", dict(key="compact", value="true")),
+    "bug": ("bug --no-open", {}),
+}
+
+
+def fixture(kind):
+    results = {
+        "receipt": {"success": True},
+        "url": {"url": URL},
+        "text": {"text": "cats"},
+        "page": dict(title="Cats", url=URL, text="cats", truncated=False),
+        "image": dict(mimeType="image/png", data="Y2F0cw=="),
+        "setting": dict(key="theme", value="dark"),
+        "settings": dict(settings={"theme": "dark"}),
+        "sidebar": dict(profiles=[], windows=[], groups=[], folders=[], tabs=[], blockedProfiles=2),
+    }
+    return results.get(kind, {kind: [{"id": "A", "title": "Cats"}], "blockedProfiles": 2})
+
+
+class SocketCommands(Peer):
+    def enable(self, *names):
+        for name in names:
+            gate = patch.dict(commands.TABLE[name], socket=True)
+            gate.start()
+            self.addCleanup(gate.stop)
+
+    def invoke(self, command):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            try:
+                status = cli.main([*shlex.split(command), "--data-dir", str(self.root)])
+            except SystemExit as error:
+                status = error.code
+        return status, out.getvalue(), err.getvalue()
+
+    def test_gates(self):
+        self.assertEqual({n for n, row in commands.TABLE.items() if row["socket"]}, {"current_url", "current_text"})
+        self.assertEqual(set(CASES), commands.TABLE.keys() - {"exec"})
+        self.assertNotIn("bookmarks", cli.build_parser().format_help())
+        self.enable("list_bookmarks")
+        self.assertIn("bookmarks", cli.build_parser().format_help())
+        self.assertNotIn("downloads", cli.build_parser().format_help())
+
+    def test_catalog(self):
+        self.enable(*CASES)
+        self.assertIn("bookmarks", cli.build_parser().format_help())
+        for name, (command, arguments) in CASES.items():
+            result = fixture(commands.TABLE[name]["result"])
+            for option in (" --json", ""):
+                with self.subTest(command=command + option):
+                    self.serve(lambda _: {"result": result})
+                    status, out, err = self.invoke(command + option)
+                    self.assertEqual((status, err), (0, ""))
+                    self.assertEqual((self.request["command"], self.request["arguments"]), (name, arguments))
+                    if option:
+                        self.assertEqual(json.loads(out), result)
+                    else:
+                        plain = {
+                            "url": URL,
+                            "text": "cats",
+                            "page": "cats",
+                            "image": "Y2F0cw==",
+                            "setting": '"dark"',
+                            "settings": "theme  dark",
+                            "receipt": ("Dry run:\n" if arguments.get("dry_run") else "") + "success  True",
+                            "sidebar": "Profiles\n(none)\nWindows\n(none)\nTabs\n(none)\nGroups\n(none)\nFolders\n(none)\n2 blocked profiles",
+                            "downloads": "A\n2 blocked profiles",
+                        }
+                        expected = plain.get(commands.TABLE[name]["result"], "A  Cats\n2 blocked profiles")
+                        self.assertEqual(out, expected + "\n")
+                        if "blockedProfiles" in result:
+                            self.assertEqual(out.splitlines().count("2 blocked profiles"), 1)
+                        if name == "bug":
+                            self.assertEqual(out, URL + "\n")
+
+    def test_aliases(self):
+        self.enable("sidebar_edit", "open_tab")
+        self.assertIn("edit", self.invoke("sidebar --help")[1])
+        for command, arguments in [
+            ("group create Cats --tabs A B", dict(operation="group.create", name="Cats", tabs=["A", "B"], dry_run=True)),
+            ("tab move A --to-profile P --apply", dict(operation="tab.move", id="A", toProfile="P", dry_run=False)),
+            (f"open {URL} --activate", dict(url=URL, focus=True, background=False)),
+        ]:
+            self.serve(lambda _: {"result": {"success": True}})
+            self.assertEqual(self.invoke(command)[0], 0)
+            self.assertEqual(self.request["arguments"], arguments)
+
+    def test_private_and_malformed_listing(self):
+        self.enable("list_pins")
+        self.assertIn("List pins", cli.build_parser().format_help())
+        for extra in ({"blockedProfiles": True}, {"blockedNames": ["secret"]}, {"pins": [{"private": True, "name": "secret"}]}):
+            self.serve(lambda _: {"result": fixture("pins") | extra})
+            status, out, err = self.invoke("pins --json")
+            self.assertEqual((status, out), (2, ""))
+            self.assertNotIn("secret", err)
+
+    def test_invalid_before_connect(self):
+        self.enable(*CASES)
+        self.assertIn("config", cli.build_parser().format_help())
+        with patch("solara_cli.control.call") as call:
+            for command in ("config set x NaN", "tab sleep-idle --minutes -1", "tab close-duplicates --apply --dry-run",
+                            "open file:///tmp", f"open {URL} --focus --background", "tabs --awake --asleep",
+                            "sidebar edit tab.move --id A", "bookmark add https://user@example.invalid/"):
+                self.assertEqual(self.invoke(command)[0], 2, command)
+            call.assert_not_called()
+
+    def test_raycast_never_uses_legacy(self):
+        with patch("solara_cli.inventory.run") as legacy:
+            self.assertEqual(self.invoke("--raycast tabs --json")[0], 2)
+            legacy.assert_not_called()
+        self.enable("list_tabs")
+        self.assertIn("Cannot reach Solara", self.invoke("--raycast tabs --json")[2])
+
+    def test_independent_pin_gate(self):
+        self.enable("sidebar_edit")
+        args = cli.build_parser().parse_args(["tab", "pin", "A"])
+        self.assertIsNone(getattr(args, "control_command", None))
+
+    def test_malformed_results(self):
+        self.enable("read_tab", "config_get", "bug", "screenshot_tab")
+        for command, result in [
+            ("tab read T", {"text": "secret"}),
+            ("config get theme", {"value": 1, "blockedName": "secret"}),
+            ("bug --no-open", {"url": "javascript:secret"}),
+            ("tab screenshot T", {"mimeType": "text/html", "data": "secret"}),
+        ]:
+            with self.subTest(command=command):
+                self.serve(lambda _: {"result": result})
+                status, out, err = self.invoke(command + " --json")
+                self.assertEqual((status, out), (2, ""))
+                self.assertNotIn("secret", err)
+
+    def test_preview_and_download_text(self):
+        self.enable("sleep_idle", "list_downloads")
+        self.serve(lambda _: {"result": {"success": True, "ids": ["A"]}})
+        self.assertIn("Dry run", self.invoke("tab sleep-idle")[1])
+        self.serve(lambda _: {"result": {"downloads": [{"id": "D", "filename": "cats.pdf", "state": "running"}], "blockedProfiles": 1}})
+        self.assertEqual(self.invoke("downloads")[1], "D  cats.pdf  running\n1 blocked profile\n")
+
+    def test_socket_help_explains_destination_and_close_identifier(self):
+        self.enable("open_tab", "close_tab", "bug")
+        self.assertNotIn("requires an app change", self.invoke("open --help")[1])
+        self.assertIn("TARGET_ID", self.invoke("tab close --help")[1])
+        self.assertNotIn("Open a new GitHub issue", self.invoke("bug --help")[1])
+
+    def test_raycast_cannot_request_owner_session(self):
+        with patch("solara_cli.cli.run_exec") as execute:
+            self.assertEqual(self.invoke("--raycast exec --json")[0], 2)
+            execute.assert_not_called()
+        self.enable("bug")
+        with patch("solara_cli.control.call") as call:
+            self.assertEqual(self.invoke("--raycast bug --json")[0], 2)
+            call.assert_not_called()

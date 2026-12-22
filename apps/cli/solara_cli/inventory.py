@@ -5,7 +5,7 @@ import math
 import sys
 import time
 
-from solara_cli import browsing, identity, mcp_tools, redact, sidebar, tab_memory
+from solara_cli import browsing, identity, mcp_tools, redact, sidebar, tab_memory, terminal
 from solara_cli.cdp import CdpError, ConnectionLost
 from solara_cli.endpoint import EndpointError, data_root, require_control
 
@@ -38,8 +38,10 @@ def add_tab_options(parser):
 
 
 def add_parser(commands):
+    parsers = {}
     for name in ("profiles", "windows"):
         parser = commands.add_parser(name, help=f"list normal sidebar {name} by canonical ID")
+        parsers[name] = parser
         sidebar.add_options(parser, mutation=False)
         parser.add_argument("--profile", metavar="ID_OR_NAME", help="limit to one normal profile")
     find = commands.add_parser("find", help="find literal text in tabs, pins and recent history")
@@ -57,6 +59,7 @@ def add_parser(commands):
     history.add_argument("--days", type=positive_float, default=1, metavar="N")
     history.add_argument("--limit", type=positive_limit, default=200, metavar="N")
     history.add_argument("--domains", action="store_true", help="combine pages by domain")
+    return dict(parsers, history=history, find=find)
 
 
 def complete(state):
@@ -250,7 +253,7 @@ def run(args):
         try:
             rows = asyncio.run(execute(args))
             text = json.dumps(rows, ensure_ascii=False, indent=2) if args.json else format_text(rows)
-            sys.stdout.write(text + "\n")
+            terminal.emit(text)
             sys.stdout.flush()
             return 0
         except (EndpointError, ConnectionLost) as error:

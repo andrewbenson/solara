@@ -3,7 +3,7 @@ import json
 import os
 import sys
 
-from solara_cli import identity, redact, sidebar
+from solara_cli import identity, redact, sidebar, terminal
 from solara_cli.cdp import CdpError, ConnectionLost
 from solara_cli.endpoint import EndpointError, NOT_REACHABLE, data_root, require_control
 from solara_cli.inventory import complete, read_inventory, target_for_tab
@@ -27,6 +27,9 @@ def add_parser(commands):
 
 
 def add_tab_parsers(actions):
+    from solara_cli.commands import TABLE
+
+    enabled = {row["cli"] for row in TABLE.values() if row["socket"]}
     descriptions = {
         "activate": "activate a tab; --focus explicitly permits bringing Solara forward",
         "close": "close a tab by its sidebar id",
@@ -38,6 +41,8 @@ def add_tab_parsers(actions):
         "sleep-idle": "sleep idle tabs (requires an app change)",
     }
     for action, help_text in descriptions.items():
+        if f"tab {action}" in enabled:
+            continue
         parser = actions.add_parser(action, help=help_text)
         parser.set_defaults(tab_action=action)
         if action not in ("close-duplicates", "sleep-idle"):
@@ -193,7 +198,7 @@ def run(args):
         else:
             prefix = "Dry run: " if value["dryRun"] else ""
             text = prefix + clean(json.dumps(value, ensure_ascii=False))
-        sys.stdout.write(text + "\n")
+        terminal.emit(text)
         sys.stdout.flush()
         return 0
     finally:

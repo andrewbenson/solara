@@ -10,7 +10,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlsplit, urlunsplit
 
-from solara_cli import browsing, identity, redact
+from solara_cli import browsing, identity, redact, terminal
 from solara_cli.endpoint import EndpointError, NOT_REACHABLE, resolve
 
 REQUEST_TIMEOUT = 10
@@ -171,7 +171,7 @@ def run(args):
             return 130
         try:
             text = json.dumps(rows, ensure_ascii=False, indent=2) if args.json else table(rows, args.full)
-            sys.stdout.write(text + "\n")
+            terminal.emit(text)
             sys.stdout.flush()
         except (TypeError, ValueError, OverflowError, OSError) as error:
             sys.stderr.write(f"{identity.COMMAND} tabs: can't print the result ({error})\n")

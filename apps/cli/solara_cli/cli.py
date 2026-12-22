@@ -1,6 +1,6 @@
 import sys
 
-from solara_cli import __version__, identity
+from solara_cli import __version__, identity, terminal
 
 DESCRIPTION = f"Control a running {identity.PRODUCT} from the terminal."
 EXEC_DESCRIPTION = f"""\
@@ -54,6 +54,7 @@ def build_parser():
     import argparse
 
     parser = argparse.ArgumentParser(prog=identity.COMMAND, description=DESCRIPTION)
+    parser.add_argument("--raycast", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--version", action="version", version=f"{identity.COMMAND} {__version__}")
     commands = parser.add_subparsers(dest="command", metavar="<command>")
 
@@ -80,9 +81,9 @@ def build_parser():
     tabs.add_argument("--data-dir", metavar="DIR", help=f"the {identity.PRODUCT} data dir (default: $SOLARA_DATA_DIR, else the installed app's)")
     tabs.add_argument("--json", action="store_true", help="print the listing as JSON")
     tabs.add_argument("--memory", action="store_true", help="show the legacy memory inventory with DevTools target IDs")
-    from solara_cli import current, inventory, tab_actions
+    from solara_cli import adapters, inventory, tab_actions
+    from solara_cli.commands import TABLE
 
-    current.add_parser(commands)
     inventory.add_tab_options(tabs)
     tabs.add_argument("--full", action="store_true", help="show whole URLs without shortening")
     tabs.add_argument("--port", type=int, metavar="N", help="unsupported: tab memory requires SolaraControl.json")
@@ -115,11 +116,15 @@ def build_parser():
 
     from solara_cli import bug, scripts_cli, sidebar
 
-    sidebar.add_parser(commands)
-    inventory.add_parser(commands)
-    tab_actions.add_parser(commands)
+    existing = {"tabs": tabs}
+    if not TABLE["open_tab"]["socket"]:
+        tab_actions.add_parser(commands)
+    if not TABLE["bug"]["socket"]:
+        bug.add_parser(commands)
+    existing.update(inventory.add_parser(commands))
+    groups = sidebar.add_parser(commands, existing)
     scripts_cli.add_parser(commands, argparse.RawDescriptionHelpFormatter)
-    bug.add_parser(commands)
+    adapters.register(commands, existing, groups)
     return parser
 
 
@@ -130,10 +135,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.command == "current":
-        from solara_cli import current
+    if args.raycast or getattr(args, "control_command", None):
+        from solara_cli import adapters
 
-        return current.run(args)
+        return adapters.run(args)
     if args.command == "exec":
         return run_exec(args, parser)
     if args.command == "tabs" and args.memory:
@@ -253,6 +258,6 @@ def _run_exec(args) -> int:
         runner.print_err(f"{identity.COMMAND} exec: can't print the result as JSON ({error})")
         return 1
     if text is not None:
-        sys.stdout.write(text + "\n")
+        terminal.emit(text + "\n")
     sys.stdout.flush()
     return 0

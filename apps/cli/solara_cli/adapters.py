@@ -1,0 +1,207 @@
+import base64
+import json
+import re
+import sys
+
+from solara_cli import commands, control, inventory, mcp_tools, sidebar, tab_memory, terminal
+from solara_cli.endpoint import data_root
+
+RAYCAST = {"list_tabs", "list_profiles", "activate_tab", "close_tab", "reload_tab", "switch_profile", "open_tab", "new_window"}
+COLLECTIONS = {"tabs", "windows", "profiles", "history", "pins", "matches", "bookmarks", "downloads"}
+
+
+def generated_parser(actions, groups, existing, row):
+    words = row["cli"].split()
+    if len(words) == 2:
+        group = words[0]
+        if group not in groups:
+            parent = existing.get(group) or actions.add_parser(group, help=f"{group} commands")
+            groups[group] = parent.add_subparsers(required=group not in existing)
+        actions = groups[group]
+    parser = actions.add_parser(words[-1], help=row["title"], description=row["description"], allow_abbrev=False)
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--data-dir", metavar="DIR")
+    schema = row["inputSchema"]
+    for key, field in schema["properties"].items():
+        if key == "dry_run":
+            parser.add_argument("--dry-run", action="store_true")
+            continue
+        positional = key in schema["required"]
+        names = [key] if positional else ["--" + re.sub("([A-Z])", r"-\1", key).lower().replace("_", "-")]
+        options = {"metavar": key.upper()} if positional else {"dest": key}
+        if "default" in field and field["type"] != "boolean":
+            options["default"] = field["default"]
+        if key == "focus":
+            names.append("--activate")
+        if key == "windowId":
+            names.append("--window")
+        if field["type"] == "boolean":
+            options["action"] = "store_true"
+        elif field["type"] == "array":
+            options["nargs"] = "+"
+        elif field["type"] in ("integer", "number"):
+            options["type"] = int if field["type"] == "integer" else float
+        if "enum" in field:
+            options["choices"] = field["enum"]
+        parser.add_argument(*names, **options)
+    return parser
+
+
+def bind(parser, row):
+    parser.allow_abbrev = False
+    parser.set_defaults(control_command=row["name"])
+    if "dry_run" in row["inputSchema"]["properties"]:
+        parser.add_argument("--apply", action="store_true", help="apply the change instead of previewing it")
+
+
+def register(actions, existing, groups):
+    for row in commands.TABLE.values():
+        if not row["socket"] or row.get("requiresExec"):
+            continue
+        spelling = row["cli"]
+        parser = existing.get(spelling) or generated_parser(actions, groups, existing, row)
+        if spelling == "bug":
+            parser.add_argument("--no-open", action="store_true", help="print only (the default)")
+        if spelling == "group delete":
+            parser.add_argument("--window", "--window-id", dest="windowId")
+        bind(parser, row)
+    edit = commands.TABLE["sidebar_edit"]
+    if edit["socket"]:
+        canonical = {row["cli"] for row in commands.TABLE.values()}
+        for operation in edit["inputSchema"]["properties"]["operation"]["enum"]:
+            spelling = operation.replace(".", " ")
+            if spelling in canonical:
+                continue
+            parser = existing[spelling]
+            bind(parser, edit)
+            parser.set_defaults(operation=operation)
+
+
+def arguments_for(row, args):
+    schema = row["inputSchema"]
+    fields = schema["properties"]
+    values = vars(args).copy()
+    if values.get("ws") is not None or values.get("port") is not None:
+        raise ValueError()
+    if values.get("focus") and ("focus" not in fields or values.get("background")):
+        raise ValueError()
+    if "background" in fields:
+        values["background"] = not args.focus
+    if "dry_run" in fields:
+        if args.apply and args.dry_run:
+            raise ValueError()
+        values["dry_run"] = not args.apply
+    elif values.get("dry_run"):
+        raise ValueError()
+    result = {key: values[key] for key in fields if values.get(key) is not None}
+    commands.validate(result, schema)
+    if "url" in result:
+        mcp_tools.web_url(result["url"])
+    if row["name"] == "config_set":
+        parsed = json.loads(result["value"], object_pairs_hook=control.unique_object)
+        json.dumps(parsed, allow_nan=False, ensure_ascii=False).encode()
+    if "operation" in result:
+        operation = result["operation"]
+        allowed, required = mcp_tools.OPERATIONS[operation]
+        supplied = result.keys() - {"operation", "dry_run"}
+        if supplied - allowed or required - supplied - {"tabs"}:
+            raise ValueError()
+        if operation == "tab.move" and len(supplied & {"toGroup", "toFolder", "toWindow", "toProfile"}) != 1:
+            raise ValueError()
+        if operation == "tab.reorder" and len(supplied & {"before", "after"}) != 1:
+            raise ValueError()
+    return result
+
+
+def check_listing(result, sections):
+    count = result.get("blockedProfiles")
+    if type(count) is not int or count < 0 or result.keys() != set(sections) | {"blockedProfiles"}:
+        raise control.ControlError("protocol")
+    for section in sections:
+        if not isinstance(result[section], list):
+            raise control.ControlError("protocol")
+        for item in result[section]:
+            if not isinstance(item, dict) or any(item.get(k) for k in ("private", "isPrivate", "incognito", "isIncognito", "blocked")):
+                raise control.ControlError("protocol")
+            for field in ("profileId", "id"):
+                if field in item and not mcp_tools.normal_profile({"id": item[field]}):
+                    raise control.ControlError("protocol")
+    return count
+
+
+def format_result(kind, result, args):
+    if kind in COLLECTIONS or kind == "sidebar":
+        sections = mcp_tools.SECTIONS if kind == "sidebar" else (kind,)
+        count = check_listing(result, sections)
+        if kind == "sidebar":
+            text = sidebar.format_text(dict(result, operation="sidebar.list"))
+        elif kind == "tabs" and args.memory and all(map(tab_memory.valid_row, result[kind])):
+            text = tab_memory.table(result[kind], args.full)
+        elif kind == "downloads":
+            text = "\n".join("  ".join(tab_memory.clean(str(cell)) for cell in (
+                item["id"], item.get("filename") or item.get("name"), item.get("state") or item.get("status"),
+                item.get("url")) if cell) for item in result[kind]) or "(none)"
+        else:
+            text = inventory.format_text(result[kind])
+        if count:
+            text += f"\n{count} blocked profile" + ("s" if count != 1 else "")
+        return text
+    if kind in ("url", "text"):
+        if args.command == "bug":
+            if result.keys() != {"url"} or not isinstance(result["url"], str):
+                raise control.ControlError("protocol")
+            mcp_tools.web_url(result["url"])
+        return result[kind]
+    if kind == "page":
+        if result.keys() != {"title", "url", "text", "truncated"} or type(result["truncated"]) is not bool:
+            raise control.ControlError("protocol")
+        if not all(isinstance(result[key], str) for key in ("title", "url", "text")):
+            raise control.ControlError("protocol")
+        return result["text"]
+    if kind == "image":
+        if result.keys() != {"mimeType", "data"} or result["mimeType"] != "image/png" or not isinstance(result["data"], str):
+            raise control.ControlError("protocol")
+        if not base64.b64decode(result["data"], validate=True):
+            raise control.ControlError("protocol")
+        return result["data"]
+    if kind == "setting":
+        if result.keys() != {"key", "value"} or result["key"] != args.key:
+            raise control.ControlError("protocol")
+        return json.dumps(result["value"], ensure_ascii=False)
+    if kind == "settings":
+        if result.keys() != {"settings"} or not isinstance(result["settings"], dict):
+            raise control.ControlError("protocol")
+        result = result["settings"]
+    if kind == "receipt" and type(result.get("success")) is not bool:
+        raise control.ControlError("protocol")
+    lines = [f"{tab_memory.clean(key)}  {tab_memory.clean(str(value))}" for key, value in result.items()]
+    if kind == "receipt" and getattr(args, "apply", None) is False:
+        lines.insert(0, "Dry run:")
+    return "\n".join(lines) or "(none)"
+
+
+def run(args):
+    name = getattr(args, "control_command", None)
+    try:
+        if args.raycast and (name not in RAYCAST or not args.json):
+            raise control.ControlError("denied")
+        row = commands.TABLE[name]
+        try:
+            arguments = arguments_for(row, args)
+        except (ValueError, RecursionError, mcp_tools.ToolError, control.ControlError):
+            raise control.ControlError("invalid_arguments") from None
+        result = control.call(name, arguments, data_root(args.data_dir), raycast=args.raycast)
+        try:
+            text = format_result(row["result"], result, args)
+        except (KeyError, TypeError, AttributeError, ValueError, mcp_tools.ToolError):
+            raise control.ControlError("protocol") from None
+        if args.json:
+            terminal.emit(json.dumps(result, ensure_ascii=False))
+        else:
+            terminal.emit(text)
+            if result.get("truncated"):
+                print("Page text was truncated.", file=sys.stderr)
+        return 0
+    except control.ControlError as error:
+        print(str(error), file=sys.stderr)
+        return 2

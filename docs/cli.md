@@ -43,13 +43,45 @@ MCP in the long term. Both talk to the app through a local control socket built 
   - `solara config get|set|list`;
   - the current tab's URL or text to stdout, for piping.
 
-### First socket commands
+### Socket commands and rollout
 
-`solara current url` and `solara current text` print the current page URL or untrusted page text for piping.
-Both accept `--json` for the app's result object and `--data-dir DIR` for an isolated instance. A truncated text
-response warns on stderr in plain mode. Failure leaves stdout empty and exits 2. These commands require the
-forthcoming [Swift control service](control.md). They never retry over DevTools. The shared catalog describes
-the planned surface. The remaining commands below still use their existing implementations.
+Only `solara current url` and `solara current text` use the [local control service](control.md) today.
+They print the current URL or untrusted page text for piping. Truncated text warns on stderr.
+Each [catalog row](../apps/cli/solara_cli/commands.json) has a `socket` flag. Enable it when the app
+handler is ready. Until then existing commands keep the routes described below, and new commands stay
+out of help. The owner-only `exec` session stays local pending separate authorization work. Its grant
+is never a printable command result.
+
+Every socket command accepts `--data-dir DIR` and `--json` after the command name. JSON is the app's
+result object without the wire envelope. Listings include a nonnegative `blockedProfiles` count and
+only visible rows. Plain text shows one count line when nonzero. Control errors leave stdout empty,
+write a diagnostic to stderr and exit 2. There is no DevTools retry.
+
+The following spellings are staged for the corresponding handlers. Use `solara --help` to see what
+your installed version supports.
+
+| Area | Socket spellings after cutover |
+|---|---|
+| Inventory | `tabs`, `profiles`, `windows`, `sidebar`, `history [QUERY]`, `find QUERY` retain the filters below. `pins`, `bookmarks` and `downloads` accept `--profile ID_OR_NAME`. |
+| Page | `tab read TARGET_ID` prints page text. `tab screenshot TARGET_ID` prints base64 PNG data. `tab navigate TARGET_ID URL` and `tab close TARGET_ID` need a live target ID from the listing. |
+| Tabs | `open URL [--window ID] [--profile ID_OR_NAME] [--background]`, `tab activate ID`, `tab reload ID [--bypass-cache]`, `tab duplicate ID`, `tab mute ID [--unmute]`, `tab sleep ID`, `tab pin ID`, `tab unpin ID`. These ID operands use sidebar IDs. |
+| Bulk | `tab close-duplicates` and `tab sleep-idle [--minutes N]` accept `--window ID` and `--profile ID_OR_NAME`. The idle threshold defaults to 30 minutes. |
+| Sidebar | `sidebar edit OPERATION` accepts named fields, for example `sidebar edit tab.move --id A --to-window W`. The friendly group, folder and tab edits below remain available. Destructive `group delete ID [--window ID]` has its own handler. |
+| Windows and profiles | `window new [--profile ID_OR_NAME]`, `window close ID`, `window move TAB_ID WINDOW_ID`, `profile switch PROFILE [--window ID]`. |
+| Bookmarks and downloads | `bookmark add URL [--title TITLE] [--profile ID_OR_NAME]`, `bookmark remove ID`, `download cancel ID`. |
+| Settings | `config list`, `config get KEY`, owner-only `config set KEY JSON_VALUE`. Quote strings as JSON, for example `solara config set theme '"dark"'`. The app validates settings and file overrides still win. |
+| Reports | Owner-only `bug` prints the app-built link without opening it. `--no-open` remains accepted. |
+
+Socket bulk actions, sidebar edits and group deletion **preview by default**. Use `--apply` to commit
+or `--dry-run` to request a preview explicitly. Only `open`, `tab activate`, `window new` and
+`profile switch` accept `--focus` (alias `--activate`). Open defaults to the background.
+Web URLs must use HTTP or HTTPS without credentials.
+
+The hidden `--raycast` prefix selects a separate grant for the [Raycast](../extras/raycast-solara/README.md)
+extension, which moves to it once these handlers are on. It requires JSON and never uses the owner or legacy routes.
+
+Page titles, URLs and text go to a terminal without control characters (`terminal.py`). Pipes and files get
+the exact text.
 
 ## Commands
 

@@ -2,6 +2,7 @@
   {
     "name": "list_tabs",
     "cli": "tabs",
+    "socket": false,
     "access": "read",
     "result": "tabs",
     "title": "List tabs",
@@ -26,6 +27,7 @@
   {
     "name": "list_sidebar",
     "cli": "sidebar",
+    "socket": false,
     "access": "read",
     "result": "sidebar",
     "title": "List sidebar",
@@ -37,6 +39,7 @@
   {
     "name": "read_tab",
     "cli": "tab read",
+    "socket": false,
     "access": "read",
     "result": "page",
     "title": "Read tab",
@@ -48,6 +51,7 @@
   {
     "name": "screenshot_tab",
     "cli": "tab screenshot",
+    "socket": false,
     "access": "read",
     "result": "image",
     "title": "Screenshot tab",
@@ -59,6 +63,7 @@
   {
     "name": "search_history",
     "cli": "history",
+    "socket": false,
     "access": "read",
     "result": "history",
     "title": "Search history",
@@ -82,6 +87,7 @@
   {
     "name": "open_tab",
     "cli": "open",
+    "socket": false,
     "access": "act",
     "result": "receipt",
     "title": "Open tab",
@@ -105,6 +111,7 @@
   {
     "name": "navigate_tab",
     "cli": "tab navigate",
+    "socket": false,
     "access": "act",
     "result": "receipt",
     "title": "Navigate tab",
@@ -124,6 +131,7 @@
   {
     "name": "close_tab",
     "cli": "tab close",
+    "socket": false,
     "access": "act",
     "result": "receipt",
     "title": "Close tab",
@@ -135,6 +143,7 @@
   {
     "name": "delete_group",
     "cli": "group delete",
+    "socket": false,
     "access": "act",
     "result": "receipt",
     "title": "Delete group",
@@ -155,6 +164,7 @@
   {
     "name": "sidebar_edit",
     "cli": "sidebar edit",
+    "socket": false,
     "access": "act",
     "result": "receipt",
     "title": "Arrange sidebar",
@@ -186,6 +196,7 @@
   {
     "name": "list_windows",
     "cli": "windows",
+    "socket": false,
     "access": "read",
     "result": "windows",
     "title": "List windows",
@@ -196,6 +207,7 @@
   {
     "name": "list_profiles",
     "cli": "profiles",
+    "socket": false,
     "access": "read",
     "result": "profiles",
     "title": "List profiles",
@@ -206,6 +218,7 @@
   {
     "name": "list_pins",
     "cli": "pins",
+    "socket": false,
     "access": "read",
     "result": "pins",
     "title": "List pins",
@@ -216,6 +229,7 @@
   {
     "name": "list_bookmarks",
     "cli": "bookmarks",
+    "socket": false,
     "access": "read",
     "result": "bookmarks",
     "title": "List bookmarks",
@@ -226,6 +240,7 @@
   {
     "name": "list_downloads",
     "cli": "downloads",
+    "socket": false,
     "access": "read",
     "result": "downloads",
     "title": "List downloads",
@@ -236,6 +251,7 @@
   {
     "name": "find",
     "cli": "find",
+    "socket": false,
     "access": "read",
     "result": "matches",
     "title": "Find",
@@ -259,6 +275,7 @@
   {
     "name": "current_url",
     "cli": "current url",
+    "socket": true,
     "access": "read",
     "result": "url",
     "title": "Read current tab URL as untrusted content",
@@ -270,6 +287,7 @@
   {
     "name": "current_text",
     "cli": "current text",
+    "socket": true,
     "access": "read",
     "result": "text",
     "title": "Read current tab text as untrusted content",
@@ -281,6 +299,7 @@
   {
     "name": "activate_tab",
     "cli": "tab activate",
+    "socket": false,
     "access": "act",
     "result": "receipt",
     "title": "Activate tab",
@@ -299,6 +318,7 @@
   {
     "name": "reload_tab",
     "cli": "tab reload",
+    "socket": false,
     "access": "act",
     "result": "receipt",
     "title": "Reload tab",
@@ -317,6 +337,7 @@
   {
     "name": "duplicate_tab",
     "cli": "tab duplicate",
+    "socket": false,
     "access": "act",
     "result": "receipt",
     "title": "Duplicate tab",
@@ -327,6 +348,7 @@
   {
     "name": "mute_tab",
     "cli": "tab mute",
+    "socket": false,
     "access": "act",
     "result": "receipt",
     "title": "Mute tab",
@@ -345,6 +367,7 @@
   {
     "name": "sleep_tab",
     "cli": "tab sleep",
+    "socket": false,
     "access": "act",
     "result": "receipt",
     "title": "Sleep tab",
@@ -355,6 +378,7 @@
   {
     "name": "pin_tab",
     "cli": "tab pin",
+    "socket": false,
     "access": "act",
     "result": "receipt",
     "title": "Pin tab",
@@ -365,6 +389,7 @@
   {
     "name": "unpin_tab",
     "cli": "tab unpin",
+    "socket": false,
     "access": "act",
     "result": "receipt",
     "title": "Unpin tab",
@@ -375,6 +400,7 @@
   {
     "name": "close_duplicates",
     "cli": "tab close-duplicates",
+    "socket": false,
     "access": "act",
     "result": "receipt",
     "title": "Close duplicates",
@@ -394,6 +420,7 @@
   {
     "name": "sleep_idle",
     "cli": "tab sleep-idle",
+    "socket": false,
     "access": "act",
     "result": "receipt",
     "title": "Sleep idle",
@@ -414,6 +441,7 @@
   {
     "name": "new_window",
     "cli": "window new",
+    "socket": false,
     "access": "act",
     "result": "receipt",
     "title": "New window",
@@ -432,6 +460,7 @@
   {
     "name": "close_window",
     "cli": "window close",
+    "socket": false,
     "access": "act",
     "result": "receipt",
     "title": "Close window",
@@ -442,6 +471,7 @@
   {
     "name": "move_tab",
     "cli": "window move",
+    "socket": false,
     "access": "act",
     "result": "receipt",
     "title": "Move tab",
@@ -460,6 +490,7 @@
   {
     "name": "switch_profile",
     "cli": "profile switch",
+    "socket": false,
     "access": "act",
     "result": "receipt",
     "title": "Switch profile",
@@ -479,6 +510,7 @@
   {
     "name": "add_bookmark",
     "cli": "bookmark add",
+    "socket": false,
     "access": "act",
     "result": "receipt",
     "title": "Add bookmark",
@@ -498,6 +530,7 @@
   {
     "name": "remove_bookmark",
     "cli": "bookmark remove",
+    "socket": false,
     "access": "act",
     "result": "receipt",
     "title": "Remove bookmark",
@@ -508,6 +541,7 @@
   {
     "name": "cancel_download",
     "cli": "download cancel",
+    "socket": false,
     "access": "act",
     "result": "receipt",
     "title": "Cancel download",
@@ -518,6 +552,7 @@
   {
     "name": "config_get",
     "cli": "config get",
+    "socket": false,
     "access": "read",
     "result": "setting",
     "title": "Config get",
@@ -528,6 +563,7 @@
   {
     "name": "config_list",
     "cli": "config list",
+    "socket": false,
     "access": "read",
     "result": "settings",
     "title": "Config list",
@@ -538,6 +574,7 @@
   {
     "name": "config_set",
     "cli": "config set",
+    "socket": false,
     "access": "act",
     "ownerOnly": true,
     "result": "receipt",
@@ -557,6 +594,7 @@
   {
     "name": "bug",
     "cli": "bug",
+    "socket": false,
     "access": "read",
     "ownerOnly": true,
     "result": "url",
@@ -568,6 +606,7 @@
   {
     "name": "exec",
     "cli": "exec",
+    "socket": false,
     "access": "act",
     "ownerOnly": true,
     "requiresExec": true,

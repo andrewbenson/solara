@@ -3,7 +3,7 @@ import json
 import os
 import sys
 
-from solara_cli import identity, redact
+from solara_cli import identity, redact, terminal
 from solara_cli.cdp import Cdp, CdpError, ConnectionLost
 from solara_cli.endpoint import EndpointError, NOT_REACHABLE, resolve
 from solara_cli.tab_memory import clean
@@ -22,13 +22,18 @@ def add_options(parser, mutation=True):
         parser.add_argument("--dry-run", action="store_true", help="validate and print the change without applying it")
 
 
-def add_parser(commands):
+def add_parser(commands, existing=None):
+    if existing is None:
+        existing = {}
+    groups = {}
     sidebar = commands.add_parser("sidebar", help="list sidebar tab, group, folder, window and profile ids")
+    existing["sidebar"] = sidebar
     sidebar.set_defaults(sidebar_operation="sidebar.list")
     add_options(sidebar, mutation=False)
     for kind in ("group", "folder"):
         parser = commands.add_parser(kind, help=f"create, rename and delete sidebar {kind}s")
         actions = parser.add_subparsers(dest="sidebar_action", metavar="<command>", required=True)
+        groups[kind] = actions
         create = actions.add_parser("create", help=f"create a {kind} from tabs (default: the active tab)")
         create.add_argument("name", metavar="NAME")
         create.add_argument("--tabs", nargs="+", metavar="ID", help="sidebar tab ids (default: active tab)")
@@ -41,12 +46,14 @@ def add_parser(commands):
         delete = actions.add_parser("delete", help=f"delete a {kind}")
         delete.add_argument("id", metavar="ID")
         for action, child in (("create", create), ("rename", rename), ("delete", delete)):
+            existing[f"{kind} {action}"] = child
             child.set_defaults(sidebar_operation=f"{kind}.{action}")
             add_options(child)
     tab = commands.add_parser("tab", help="act on and organize sidebar tabs")
     actions = tab.add_subparsers(dest="sidebar_action", metavar="<command>", required=True)
     from solara_cli.tab_actions import add_tab_parsers
 
+    groups["tab"] = actions
     add_tab_parsers(actions)
     move = actions.add_parser("move", help="move a tab to a group, folder, window or profile")
     move.add_argument("id", metavar="ID")
@@ -67,8 +74,10 @@ def add_parser(commands):
         child.add_argument("id", metavar="ID")
         children.append((action, child))
     for action, child in children:
+        existing[f"tab {action}"] = child
         child.set_defaults(sidebar_operation=f"tab.{action}")
         add_options(child)
+    return groups
 
 
 def request_for(args):
@@ -190,7 +199,7 @@ def run(args):
                 text = json.dumps(value, ensure_ascii=False, separators=(",", ":")) if value["operation"] == "sidebar.list" else json.dumps(value, ensure_ascii=False, indent=2)
             else:
                 text = format_text(value)
-            sys.stdout.write(text + "\n")
+            terminal.emit(text)
             sys.stdout.flush()
         except (TypeError, ValueError, OverflowError, OSError) as error:
             sys.stderr.write(f"{identity.COMMAND} {args.command}: can't print the result ({error})\n")

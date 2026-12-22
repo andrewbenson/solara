@@ -23,12 +23,13 @@ def check_private(info, kind):
         raise ControlError("unavailable")
 
 
-def endpoint(root):
+def endpoint(root, *, raycast=False):
     directory = root / PROTOCOL["directory"]
     check_private(directory.lstat(), stat.S_ISDIR)
     path = directory / PROTOCOL["socket"]
     check_private(path.lstat(), stat.S_ISSOCK)
-    fd = os.open(directory / PROTOCOL["credential"], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    credential = "raycast.key" if raycast else PROTOCOL["credential"]
+    fd = os.open(directory / credential, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(fd)
         check_private(info, stat.S_ISREG)
@@ -86,7 +87,7 @@ def decode(body, request_id):
     raise ControlError("protocol")
 
 
-def call(name, arguments, root, *, timeout=PROTOCOL["timeoutSeconds"]):
+def call(name, arguments, root, *, raycast=False, timeout=PROTOCOL["timeoutSeconds"]):
     if name not in TABLE or not isinstance(arguments, dict):
         raise ControlError("invalid_arguments")
     try:
@@ -95,7 +96,7 @@ def call(name, arguments, root, *, timeout=PROTOCOL["timeoutSeconds"]):
         raise ControlError("invalid_arguments") from None
     deadline = time.monotonic() + timeout
     try:
-        path, key = endpoint(root)
+        path, key = endpoint(root, raycast=raycast)
         request_id = secrets.token_hex(16)
         request = dict(version=PROTOCOL["version"], id=request_id, key=key, command=name, arguments=arguments)
         try:

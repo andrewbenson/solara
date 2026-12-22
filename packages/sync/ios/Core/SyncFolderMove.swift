@@ -15,10 +15,23 @@ public struct SyncFolderLocations: Sendable {
   public var joiningFolder: URL {
     guard let container, !Self.isPlaceholder(legacy), !SyncFolder.hasSyncData(legacy) else { return legacy }
     let tags = discoverableContainerChains
+    if !tags.isEmpty, legacyIsAbsent { return container }
     let names = (try? FileManager.default.contentsOfDirectory(atPath: legacy.path)) ?? []
     if tags.contains(where: { names.contains(SyncFolderMove.markerName($0, "ready")) ||
       names.contains(SyncFolderMove.markerName($0, "intent")) }) { return legacy }
     return tags.contains(where: { !Self.hasMoveMarker($0, in: container) }) ? container : legacy
+  }
+
+  var legacyIsAbsent: Bool {
+    var info = stat()
+    return lstat(legacy.path, &info) != 0 && errno == ENOENT && !Self.isPlaceholder(legacy)
+  }
+
+  func pairingFolder(for selected: URL) -> URL {
+    let selected = selected.standardizedFileURL
+    guard let container, selected.path == container.path || isLegacy(selected),
+      !discoverableMovedChains.isEmpty else { return selected }
+    return legacyIsAbsent ? container : legacy
   }
 
   var discoverableMovedChains: [String] {

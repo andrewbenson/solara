@@ -376,12 +376,19 @@ public final class PairingServices: PairingJoining, CustomReflectable {
       } else {
         relocated = nil
       }
-      let folder = originalFolder
       let rootCID = entropy.map { SyncKeys(entropy: $0).chainTag }
       let cid = committed?.installation.cid ?? (enabled ? rootCID : chosenCID) ?? rootCID ?? Base32.encode(Data(repeating: 1, count: 16))
-      let mailbox = try PairingMailbox(folder: folder, cid: cid)
-      if let committed { guard mailbox.folderIdentity == committed.installation.folderIdentity else { throw PairingCoordinator.Failure.unavailable } }
       let relocatedMailbox = relocated.flatMap { try? PairingMailbox(folder: $0, cid: cid) }
+      let originalMailbox = Result { () throws -> PairingMailbox in
+        let mailbox = try PairingMailbox(folder: originalFolder, cid: cid)
+        if let committed { guard mailbox.folderIdentity == committed.installation.folderIdentity else { throw PairingCoordinator.Failure.unavailable } }
+        return mailbox
+      }
+      let mailbox: PairingMailbox
+      if let original = try? originalMailbox.get() { mailbox = original }
+      else if let relocatedMailbox { mailbox = relocatedMailbox }
+      else { mailbox = try originalMailbox.get() }
+      let folder = mailbox.folder
       let accounting: PairingDurableStore
       if let existing = accountingStore { accounting = existing }
       else {
@@ -389,11 +396,12 @@ public final class PairingServices: PairingJoining, CustomReflectable {
         accounting = try PairingDurableStore(dataDirectory: dataDirectory, syncFolder: folder, firstInstallation: evidence)
         accountingStore = accounting
       }
-      let hostIdentity = relocatedMailbox?.folderIdentity ?? mailbox.folderIdentity
+      let installationIdentity = committed?.installation.folderIdentity ?? mailbox.folderIdentity
+      let hostIdentity = relocatedMailbox.map { $0.folderIdentity + Data("|".utf8) + installationIdentity } ?? installationIdentity
       let hostChanged = hostFolderIdentity != hostIdentity
       if hostChanged {
         let host = PairingInstallationHost(dataDirectory: dataDirectory, folder: committed?.folder ?? folder,
-          folderIdentity: committed?.installation.folderIdentity ?? mailbox.folderIdentity, keys: keys, accounting: accounting,
+          folderIdentity: installationIdentity, keys: keys, accounting: accounting,
           legacyAcknowledgements: legacyAcknowledgements(), relocatedMailbox: committed != nil ? relocatedMailbox : nil,
           containerForLegacy: containerForLegacy)
         lock.lock()

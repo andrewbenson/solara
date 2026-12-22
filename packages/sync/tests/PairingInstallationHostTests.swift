@@ -417,6 +417,28 @@ final class PairingInstallationHostTests: XCTestCase {
     XCTAssertNoThrow(try f.host.acknowledgeReady(transaction: transaction, generation: 1))
     XCTAssertEqual(f.host.committedState(), .installed)
     XCTAssertEqual(try Data(contentsOf: metadata), relocated)
+    let parked = f.root.appendingPathComponent("parked", isDirectory: true)
+    func coldLaunch(verified: Bool) throws -> PairingJoinState? {
+      let service = PairingServices()
+      defer { service.invalidate("shutdown") }
+      service.bootstrap(dataDirectory: f.data, defaultFolder: f.folder, keys: f.keys, safeMode: { false },
+        movedFolder: { _, _ in verified ? container : nil })
+      let limit = Date().addingTimeInterval(verified ? 5 : 1)
+      while service.installationHost == nil && Date() < limit { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+      guard let host = service.installationHost else { return nil }
+      XCTAssertEqual(try host.readInstallation(dto)["folder"] as? String, f.folder.path)
+      return host.committedState()
+    }
+    XCTAssertEqual(try coldLaunch(verified: true), .installed)
+    try FileManager.default.moveItem(at: f.folder, to: parked)
+    XCTAssertEqual(try coldLaunch(verified: true), .installed)
+    XCTAssertNil(try coldLaunch(verified: false))
+    try FileManager.default.createDirectory(at: f.folder, withIntermediateDirectories: true)
+    XCTAssertEqual(try coldLaunch(verified: true), .installed)
+    XCTAssertNil(try coldLaunch(verified: false))
+    try FileManager.default.removeItem(at: f.folder)
+    try FileManager.default.moveItem(at: parked, to: f.folder)
+    XCTAssertEqual(try Data(contentsOf: metadata), relocated)
     XCTAssertNoThrow(try f.host.stopCurrentInstallation())
     XCTAssertNil(f.host.committedState())
   }

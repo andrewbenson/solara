@@ -48,13 +48,7 @@ public final class SyncDriver {
     pairing.bootstrap(dataDirectory: pairingDataDirectory, defaultFolder: legacySyncFolder, keys: pairingKeyStore,
                       safeMode: { SolaraCoreHost.safeMode }, legacyAcknowledgements: false,
                       pairingFolder: { path in
-                        let locations = syncLocations()
-                        let selected = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
-                        if let container = locations.container, selected.path == container.path,
-                          !locations.discoverableMovedChains.isEmpty {
-                          return locations.legacy
-                        }
-                        return selected
+                        syncLocations().pairingFolder(for: URL(fileURLWithPath: path, isDirectory: true))
                       }, containerForLegacy: { folder, cid in
                         let locations = syncLocations()
                         guard locations.isLegacy(folder), locations.discoverableMovedChains.contains(cid) else { return nil }

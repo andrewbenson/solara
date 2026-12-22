@@ -33,6 +33,9 @@ A moved chain keeps its pairing mailbox in Solara Sync. A fresh Mac uses the sam
 and reads the approved chain from its current location. A ready container chain can be
 recovered when an older Mac removed the legacy chain. Pairing and recovery wait for
 iCloud Drive to deliver the files needed to use the chain.
+Once Solara Sync itself is gone, or is no longer the folder a pairing recorded, a moved Mac
+uses the container for its installation check and pairing mailbox, after checking the chain
+there with its key. A fresh Mac then joins through the container too.
 
 **Keep Sync Data** commits Off locally, then attempts to retire the device’s records.
 **Delete My Sync Data** commits Off locally and then makes one attempt to retire the

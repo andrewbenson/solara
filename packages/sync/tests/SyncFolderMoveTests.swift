@@ -586,6 +586,38 @@ final class SyncFolderMoveTests: XCTestCase {
     }
   }
 
+  func testPairingAndJoiningUseTheContainerOnlyOnceTheLegacyFolderIsGone() throws {
+    try fixture { move, _ in
+      let locations = move.locations
+      let container = try XCTUnwrap(locations.container)
+      XCTAssertEqual(locations.pairingFolder(for: locations.legacy), locations.legacy)
+      XCTAssertEqual(try move.advance(authorized: true), .container)
+      for selected in [locations.legacy, container] {
+        XCTAssertEqual(locations.pairingFolder(for: selected).path, locations.legacy.path)
+      }
+      XCTAssertEqual(locations.joiningFolder, locations.legacy)
+      let custom = container.deletingLastPathComponent().appendingPathComponent("Custom", isDirectory: true)
+      let parked = container.deletingLastPathComponent().appendingPathComponent("Parked", isDirectory: true)
+      try FileManager.default.moveItem(at: locations.legacy, to: parked)
+      for selected in [locations.legacy, container] {
+        XCTAssertEqual(locations.pairingFolder(for: selected).path, container.path)
+      }
+      XCTAssertEqual(locations.pairingFolder(for: custom).path, custom.path)
+      XCTAssertEqual(locations.joiningFolder, container)
+      XCTAssertEqual(try move.route(), .container)
+      XCTAssertEqual(try move.advance(authorized: false, alreadyAdopted: true), .container)
+      XCTAssertFalse(FileManager.default.fileExists(atPath: locations.legacy.path))
+      let placeholder = locations.legacy.deletingLastPathComponent()
+        .appendingPathComponent(".\(locations.legacy.lastPathComponent).icloud")
+      try Data().write(to: placeholder)
+      XCTAssertEqual(locations.joiningFolder, locations.legacy)
+      XCTAssertEqual(locations.pairingFolder(for: container).path, locations.legacy.path)
+      try FileManager.default.removeItem(at: placeholder)
+      try FileManager.default.moveItem(at: parked, to: locations.legacy)
+      XCTAssertEqual(locations.pairingFolder(for: container).path, locations.legacy.path)
+    }
+  }
+
   func testContainerProbeFailureKeepsLegacyOnline() throws {
     try fixture { move, _ in
       let container = try XCTUnwrap(move.locations.container)

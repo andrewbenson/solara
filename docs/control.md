@@ -4,6 +4,16 @@ The Swift listener handles the enabled socket rows in commands.json. The Agents 
 
 Only the owner terminal can use `update_check` and `update_status` (Read), `update` and `update_restart` (Act). These are app-wide operations. Poll status to join work without replaying a mutation. Restart requires the exact staged build, and the app follows its normal quit path. The command waits for Sparkle to install that build before reopening the bundle.
 
+The CLI checks running applications by bundle ID through AppKit. `solara start` uses
+Launch Services without a socket or grant. The owner-only `quit` and `restart` rows
+require Terminal at Act or higher on both calls and are unavailable to MCP and Raycast.
+An empty argument object requests the update interruption counts, process ID (`pid`)
+and listener UUID (`instance`). Even with `--yes`, the CLI sends that UUID back to the
+same command. A different listener returns `not_found` without quitting. The app replies
+with `quitting`, its bundle path, frontmost state and staged or current build, then
+requests a normal quit. The CLI waits up to 60 seconds for the reported PID to exit.
+Restart checks the bundle version before reopening, as for `update_restart`.
+
 The listener admits eight connections at a time. It reads the focused Chromium HTTP(S) page without waking a sleeping tab. Text is capped at 524288 UTF-8 bytes on a Unicode scalar boundary. The terminal grant uses the reserved client name `terminal`. Credentials last for the listener lifetime. Rotate Key in Settings > Agents replaces one credential and ends its pending calls. The terminal credential is published in `cli.key`. Settings registers each MCP app with a fresh UUID. The UUID selects a mode-0600 file named UUID.key in Control. Only the data root and UUID go in the client configuration. Keys rotate at listener startup. Removal closes pending calls and deletes the credential. Adding the same app again uses a different UUID.
 
 Raycast uses the reserved client name `raycast` without an MCP registration. Its separate `Control/raycast.key` follows the same private-file and rotation rules as `cli.key`. Installing Raycast grants nothing. Add it in Settings > Agents > Apps to start at Read. Removal deletes the key and ends pending calls. Owner commands and execution are unavailable.

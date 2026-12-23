@@ -34,11 +34,12 @@ class Catalog(unittest.TestCase):
         rows = commands.TABLE
         self.assertEqual({name: row["access"] for name, row in rows.items() if row.get("ownerOnly")},
                          {"scripts_test": "developer", "scripts_install": "developer", "scripts_uninstall": "off", "scripts_list": "read",
-                          "config_get": "read", "config_list": "read", "config_set": "act", "bug": "read", "exec": "act", "update_check": "read", "update": "act", "update_restart": "act", "update_status": "read"})
+                          "config_get": "read", "config_list": "read", "config_set": "act", "bug": "read", "exec": "act", "update_check": "read", "update": "act", "update_restart": "act", "update_status": "read", "quit": "act", "restart": "act"})
         self.assertEqual({name for name, row in rows.items() if row.get("requiresExec")}, {"exec"})
 
     def test_visibility(self):
         tools = {tool["name"]: tool for tool in commands.tools(True)}
+        self.assertFalse({"start", "quit", "stop", "restart"} & {tool["name"] for tool in commands.tools(developer=True)})
         reads = {tool["name"] for tool in commands.tools(False)}
         self.assertTrue({"current_url", "current_text", "list_profiles"} <= reads)
         self.assertFalse({"exec", "config_get", "config_list", "config_set", "bug"} & tools.keys())

@@ -20,7 +20,16 @@ def register(commands):
     parser.add_argument("--data-dir", metavar="DIR")
 
 
-def reopen(result, progress=None, socket=None):
+def confirm(action, counts, yes):
+    interruptions = ", ".join(f"{name}: {count}" for name, count in counts.items() if count) or "none known"
+    print("Interruptions: " + interruptions, end="\n" if yes else "", file=sys.stderr)
+    if yes:
+        return True
+    print(f". {action} Solara? [y/N] ", file=sys.stderr, end="", flush=True)
+    return sys.stdin.readline().strip().lower() in ("y", "yes")
+
+
+def reopen(result, progress=None, socket=None, running=None):
     bundle = Path(result["bundle"])
     if not bundle.is_absolute() or bundle.suffix != ".app":
         raise control.ControlError("protocol")
@@ -35,6 +44,8 @@ def reopen(result, progress=None, socket=None):
         if progress and progress.stage == "Quitting" and (replaced or socket is None or not socket.exists()):
             progress.show("Installing")
         if replaced:
+            if running and running():
+                return
             if progress:
                 progress.show("Reopening")
             flags = [] if result["frontmost"] == "yes" else ["-g"]
@@ -108,12 +119,7 @@ def update(args, root, progress):
     if staged and not announced and not args.json and not args.check and result.get("newVersion"):
         print(summary(result, sys.stderr), file=sys.stderr)
     if args.restart and staged:
-        counts = result["interruptions"]
-        interruptions = ", ".join(f"{name}: {count}" for name, count in counts.items()) or "none known"
-        print("Interruptions: " + interruptions, end="\n" if args.yes else "", file=sys.stderr)
-        if not args.yes:
-            print(". Restart Solara? [y/N] ", file=sys.stderr, end="", flush=True)
-        if args.yes or sys.stdin.readline().strip().lower() in ("y", "yes"):
+        if confirm("Restart", result["interruptions"], args.yes):
             last = "Quitting"
             progress.show(last)
             result = control.call("update_restart", {"build": result["build"]}, root)

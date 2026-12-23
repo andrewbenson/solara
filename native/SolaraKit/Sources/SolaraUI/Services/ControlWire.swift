@@ -50,10 +50,12 @@ struct ControlWire {
     var tabID: String? { arguments["target_id"]?.string ?? arguments["id"]?.string }
   }
 
-  static let updates: [String: AgentAccess] = ["update_check": .read, "update_status": .read, "update": .act, "update_restart": .act]
+  static let appCommands: [String: AgentAccess] = [
+    "quit": .act, "restart": .act, "update_check": .read, "update_status": .read, "update": .act, "update_restart": .act,
+  ]
 
-  static func allowsUpdate(_ name: String, client: String, cap: AgentAccess) -> Bool {
-    guard let minimum = updates[name] else { return false }
+  static func allowsAppCommand(_ name: String, client: String, cap: AgentAccess) -> Bool {
+    guard let minimum = appCommands[name] else { return false }
     return client == "terminal" && cap >= minimum
   }
 
@@ -89,11 +91,12 @@ struct ControlWire {
       else { throw ControlRefusal.unsupported }
       catalog[name] = row
     }
-    for (name, access) in Self.updates {
+    for (name, access) in Self.appCommands {
+      let kind = name == "quit" || name == "restart" ? "lifecycle" : "update"
       guard let row = catalog[name], row["ownerOnly"] == true, row["access"]?.string == access.rawValue,
-        row["result"] == "update", row["requiresExec"] == nil else { throw ControlRefusal.unsupported }
+        row["result"]?.string == kind, row["socket"] == true, row["requiresExec"] == nil else { throw ControlRefusal.unsupported }
     }
-    handlers = catalog.filter { ControlHandler(rawValue: $0.key) != nil || Self.updates[$0.key] != nil }
+    handlers = catalog.filter { ControlHandler(rawValue: $0.key) != nil || Self.appCommands[$0.key] != nil }
     for handler in ControlHandler.allCases {
       guard let row = handlers[handler.rawValue], row["socket"] == true || (handler.pageTool && row["socket"] == false), row["ownerOnly"] == (handler.ownerOnly ? true : nil), row["requiresExec"] == nil,
         row["access"]?.string == handler.minimum.rawValue else { throw ControlRefusal.unsupported }

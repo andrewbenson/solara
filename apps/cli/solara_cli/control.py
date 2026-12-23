@@ -25,7 +25,7 @@ def refusal(name, arguments, client):
         return "Installing scripts needs Developer for Terminal and every normal profile in Settings > Agents."
     if name == "scripts_uninstall":
         return "Removing scripts needs Allow access from Terminal in Settings > Agents."
-    if name == "scripts_list" or TABLE[name].get("result") == "update":
+    if name == "scripts_list" or TABLE[name].get("result") in ("update", "lifecycle"):
         return f"Solara refused this. It needs {level}: set Settings > Agents > Terminal > Access limit to {level}."
     return (f"Solara refused this. It needs {level} for both {client} and the profile in Settings > Agents. "
             "If both allow it, this item is off limits or just changed.")

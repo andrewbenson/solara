@@ -7,7 +7,7 @@ from solara_cli import __version__, cli, commands, identity
 
 LEGACY = ("exec", "mcp")
 OPEN = (
-    "", "bug", "mcp install", "scripts new", "skills install",
+    "", "start", "bug", "mcp install", "scripts new", "skills install",
 )
 
 
@@ -74,7 +74,16 @@ def entries(parser, path="", summary="Show help or print the version"):
     yield ".TP 4"
     yield ".B " + escape(command)
     yield escape(access(parser, path) + ".")
+    if path == "stop":
+        summary = "Alias for solara quit"
     yield escape((summary[:1].upper() + summary[1:]).rstrip(".") + ".")
+    if path == "start":
+        yield escape("Wait up to 30 seconds. An open copy keeps its focus. Use --background to launch without taking focus.")
+    if path in ("quit", "restart"):
+        yield escape("Owner Terminal only. Lists interruptions and asks first. Outside a terminal, supply --yes.")
+        yield escape("Check Solara for a prompt if it stays open for 60 seconds.")
+        if path == "restart":
+            yield escape("Wait for staged updates before reopening the same bundle. If closed, start Solara.")
     if path == "open":
         yield escape("Leave blank for New Tab, give an HTTP(S) URL or use --search TEXT with the selected search engine.")
     if path == "update":
@@ -95,7 +104,7 @@ def render(release_date):
     body = "\n".join(entries(parser))
     return rf""".TH {command.upper()} 1 "{date.fromisoformat(release_date).isoformat()}" "{product} {escape(__version__)}"
 .SH NAME
-{command} \- control a running {product} from the terminal
+{command} \- start and control {product} from the terminal
 .SH SYNOPSIS
 .B {command}
 .RI [ command " [" options "]]"

@@ -59,6 +59,7 @@ public final class ControlSocket {
   public var picture: (String, @escaping @MainActor (Data?) -> Void) -> Void = { _, done in done(nil) }
   public var history: (String) -> [JSONObject] = { _ in [] }
   public var memory: ([String], @escaping @MainActor ([String: Double]) -> Void) -> Void = { _, done in done([:]) }
+  private let instance = UUID().uuidString
   public var update: (String, String?) -> JSONObject = { _, _ in ["status": "unavailable"] }
   public var interruptions: (@escaping @MainActor (JSONObject) -> Void) -> Void = { $0([:]) }
   public var bugURL: (String) -> String? = { _ in nil }
@@ -330,17 +331,24 @@ public final class ControlSocket {
       reply(request.id, c, result: ["tools": JSONValue(tools.map(\.rawValue))])
       return
     }
-    if ControlWire.updates[request.command] != nil {
+    if ControlWire.appCommands[request.command] != nil {
       guard let grant = policy.clients[client], request.arguments["preview"] != true || grant.cap >= .act,
-        ControlWire.allowsUpdate(request.command, client: client, cap: grant.cap)
+        ControlWire.allowsAppCommand(request.command, client: client, cap: grant.cap)
       else { fail(.denied); return }
       c.allowed = { [weak self, weak c] in
         guard let self, let c, self.connections[c.fd] === c, self.keys[client] == request.key, self.state() != nil else { return false }
         let live = self.grants.read()
         return live.enabled && (live.clients[client]?.cap ?? .off) >= (request.arguments["preview"] == true ? .act : request.access)
       }
-      let result = update(request.command, request.arguments["build"]?.string)
-      if result["status"] == "staged", request.arguments["preview"] == true {
+      let lifecycle = request.command == "quit" || request.command == "restart"
+      let result: JSONObject
+      if lifecycle, request.arguments["instance"] == nil {
+        result = ["instance": .string(instance), "pid": .number(Double(getpid()))]
+      } else {
+        guard !lifecycle || request.arguments["instance"]?.string == instance else { fail(.not_found); return }
+        result = update(request.command, request.arguments["build"]?.string)
+      }
+      if result["instance"] != nil || (result["status"] == "staged" && request.arguments["preview"] == true) {
         interruptions { [weak self, weak c] counts in
           guard let self, let c, c.allowed() else { return }
           var report = result

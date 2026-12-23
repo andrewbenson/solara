@@ -25,12 +25,12 @@ struct ControlSocketTests {
   }
 
   @Test func updateRequiresOwnerEvenAtDeveloper() {
-    for name in ["update_check", "update", "update_status", "update_restart"] {
+    for name in ["update_check", "update", "update_status", "update_restart", "quit", "restart"] {
       for client in ["agent", "raycast"] {
-        #expect(!ControlWire.allowsUpdate(name, client: client, cap: .developer))
+        #expect(!ControlWire.allowsAppCommand(name, client: client, cap: .developer))
       }
-      #expect(ControlWire.allowsUpdate(name, client: "terminal", cap: .act))
-      #expect(ControlWire.allowsUpdate(name, client: "terminal", cap: .read) == ["update_check", "update_status"].contains(name))
+      #expect(ControlWire.allowsAppCommand(name, client: "terminal", cap: .act))
+      #expect(ControlWire.allowsAppCommand(name, client: "terminal", cap: .read) == ["update_check", "update_status"].contains(name))
     }
   }
 
@@ -53,7 +53,7 @@ struct ControlSocketTests {
     let path = root.appending(path: "Control/v1.sock").path
     for client in ["agent", "raycast"] {
       let key = try server.rotate(client)
-      for name in Array(ControlWire.updates.keys) + ["config_get", "config_set", "config_list", "bug", "_mcp_tools",
+      for name in Array(ControlWire.appCommands.keys) + ["config_get", "config_set", "config_list", "bug", "_mcp_tools",
         "scripts_install", "scripts_test", "scripts_list", "scripts_uninstall"] {
         let arguments: JSONValue = switch name {
         case "update_restart": ["build": "2"]
@@ -62,33 +62,69 @@ struct ControlSocketTests {
         case "config_set": ["key": "showFullUrl", "value": "true"]
         default: [:]
         }
-        let body: JSONValue = ["version": 1, "id": "a", "command": .string(name), "arguments": arguments, "key": .string(key)]
-        let data = Data(body.text().utf8)
-        let reply = try await Task.detached {
-          let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-          guard fd >= 0 else { throw ControlRefusal.denied }
-          defer { close(fd) }
-          var timeout = timeval(tv_sec: 5, tv_usec: 0)
-          var address = sockaddr_un()
-          address.sun_family = sa_family_t(AF_UNIX)
-          address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
-          withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.utf8CString.map { UInt8(bitPattern: $0) }) }
-          let connected = withUnsafePointer(to: &address) { pointer in
-            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
-          }
-          let frame = withUnsafeBytes(of: UInt32(data.count).bigEndian) { Data($0) } + data
-          var length: UInt32 = 0
-          guard connected == 0, setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0,
-            frame.withUnsafeBytes({ send(fd, $0.baseAddress, $0.count, 0) }) == frame.count,
-            recv(fd, &length, 4, MSG_WAITALL) == 4, length.bigEndian < 1024 else { throw ControlRefusal.denied }
-          let size = Int(length.bigEndian)
-          var result = Data(count: size)
-          guard result.withUnsafeMutableBytes({ recv(fd, $0.baseAddress, size, MSG_WAITALL) }) == size else { throw ControlRefusal.denied }
-          return result
-        }.value
-        #expect(try JSONValue.parse(reply)["error"]?["code"] == "denied")
+        let reply = try await exchange(path, key, name, arguments)
+        #expect(reply["error"]?["code"] == "denied")
       }
     }
+  }
+
+  @Test func quitNeedsThePreviewingInstance() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: "q\(getpid())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let grants = AgentGrants(root: root)
+    try grants.reconcile([profile], blocked: [])
+    try grants.update {
+      $0.enabled = true
+      $0.clients["terminal"] = AgentClient(cap: .act)
+    }
+    let server = try ControlSocket(root: root, resources: resources, state: {
+      BrowserState(settings: Settings.hydrated(from: nil))
+    }, text: { _, done in done(nil) })
+    defer { server.stop() }
+    var calls = [String]()
+    server.update = { name, _ in calls.append(name); return ["status": "quitting"] }
+    server.interruptions = { $0(["downloads": 2]) }
+    try server.refresh()
+    let path = root.appending(path: "Control/v1.sock").path
+    let key = try server.rotate("terminal")
+    let preview = try await exchange(path, key, "restart", [:])
+    #expect(preview["result"]?["interruptions"]?["downloads"] == 2)
+    #expect(preview["result"]?["pid"]?.int == Int(getpid()))
+    let instance = try #require(preview["result"]?["instance"]?.string)
+    let stale = try await exchange(path, key, "restart", ["instance": "other"])
+    #expect(stale["error"]?["code"] == "not_found")
+    #expect(calls.isEmpty)
+    let accepted = try await exchange(path, key, "restart", ["instance": .string(instance)])
+    #expect(accepted["result"]?["status"] == "quitting")
+    #expect(calls == ["restart"])
+  }
+
+  private func exchange(_ path: String, _ key: String, _ name: String, _ arguments: JSONValue) async throws -> JSONValue {
+    let body: JSONValue = ["version": 1, "id": "a", "command": .string(name), "arguments": arguments, "key": .string(key)]
+    let data = Data(body.text().utf8)
+    let reply = try await Task.detached {
+      let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+      guard fd >= 0 else { throw ControlRefusal.denied }
+      defer { close(fd) }
+      var timeout = timeval(tv_sec: 5, tv_usec: 0)
+      var address = sockaddr_un()
+      address.sun_family = sa_family_t(AF_UNIX)
+      address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+      withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.utf8CString.map { UInt8(bitPattern: $0) }) }
+      let connected = withUnsafePointer(to: &address) { pointer in
+        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+      }
+      let frame = withUnsafeBytes(of: UInt32(data.count).bigEndian) { Data($0) } + data
+      var length: UInt32 = 0
+      guard connected == 0, setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0,
+        frame.withUnsafeBytes({ send(fd, $0.baseAddress, $0.count, 0) }) == frame.count,
+        recv(fd, &length, 4, MSG_WAITALL) == 4, length.bigEndian < 1024 else { throw ControlRefusal.denied }
+      let size = Int(length.bigEndian)
+      var result = Data(count: size)
+      guard result.withUnsafeMutableBytes({ recv(fd, $0.baseAddress, size, MSG_WAITALL) }) == size else { throw ControlRefusal.denied }
+      return result
+    }.value
+    return try JSONValue.parse(reply)
   }
 
   @Test func handlerSchemas() throws {

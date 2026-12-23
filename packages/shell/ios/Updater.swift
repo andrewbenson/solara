@@ -324,6 +324,17 @@ public final class AppUpdater: NSObject {
   }()
 
   public func terminalUpdate(_ command: String, build: String?) -> [String: Any] {
+    if command == "quit" || command == "restart" {
+      var report: [String: Any] = ["status": "quitting", "bundle": Bundle.main.bundlePath,
+        "frontmost": NSApp.isActive ? "yes" : "no"]
+      let staged = pendingUpdate
+      report["build"] = staged?.build ?? Self.infoString("CFBundleVersion")
+      DispatchQueue.main.async {
+        guard command == "quit" || self.pendingUpdate == staged else { return }
+        WindowManager.shared.quitAfterConfirmation()
+      }
+      return report
+    }
     var report: [String: Any] = ["version": Self.infoString("CFBundleShortVersionString") ?? Self.displayVersion, "channel": channel]
     #if canImport(Sparkle)
     guard supportsTerminalUpdates else { return report.merging(["status": "unavailable"]) { $1 } }

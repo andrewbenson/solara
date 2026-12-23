@@ -41,6 +41,10 @@ class Manual(unittest.TestCase):
         self.assertIn("legacy access", self.entries["solara exec"])
         self.assertIn("--check requires Read", self.entries["solara update"])
         self.assertIn("Act", self.entries["solara update"])
+        self.assertIn("none", self.entries["solara start"])
+        self.assertIn("Alias for solara quit", self.entries["solara stop"])
+        for name in ("quit", "restart"):
+            self.assertIn("Act", self.entries["solara " + name])
         self.assertIn("none", self.entries["solara skills install"])
         for command, level in [("test", "Developer"), ("install", "Developer"), ("list", "Read"), ("uninstall", "Terminal access only")]:
             entry = self.entries["solara scripts " + command]

@@ -43,6 +43,25 @@ MCP in the long term. Both talk to the app through a local control socket built 
   - `solara config get|set|list`;
   - the current tab's URL or text to stdout, for piping.
 
+### Starting, quitting and restarting
+
+`solara start` opens Solara without agent access or a Terminal grant. It leaves an open
+copy alone. Use `--background` to launch without taking focus. It waits up to 30 seconds.
+A missing installation or a launch timeout returns 2.
+
+`solara quit` (alias `solara stop`) and `solara restart` use the normal menu quit path,
+including page and download prompts and session restore. For a running app, enable
+**Allow agent access** and **Allow access from Terminal** in Settings > Agents and set
+Terminal to Act or higher. Only the owner's Terminal can do this. If Solara is closed,
+quit succeeds and restart behaves like start.
+
+Both commands list interruptions like `solara update --restart`. Answering no leaves
+Solara open and returns 0. Use `--yes` to skip the question, required without a terminal.
+If Solara is still open after 60 seconds, check for a prompt. The command exits 2.
+Restart waits for the old process to exit and for any staged update to install, then
+opens the same bundle in the background unless Solara was frontmost.
+All three accept `--json` for one result object on stdout. Prompts go to stderr.
+
 ### Updating the running app
 
 Enable **Allow agent access** and **Allow access from Terminal** in Settings > Agents.

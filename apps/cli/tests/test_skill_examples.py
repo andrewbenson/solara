@@ -18,8 +18,13 @@ class SkillExamples(unittest.TestCase):
             examples = re.findall(r"(?:^\s*|`)(solara [^`\n]+)", source, re.MULTILINE)
             if path == root / "SKILL.md":
                 self.assertTrue(examples)
+                for name in ("start", "quit", "restart"):
+                    self.assertIn(name, {shlex.split(example)[1] for example in examples})
             for example in examples:
                 with self.subTest(path=path.name, example=example):
                     args = parser.parse_args(shlex.split(example)[1:])
-                    if args.command != "exec":
+                    if args.command == "start":
+                        self.assertTrue(args.background)
+                        self.assertFalse(hasattr(args, "control_command"))
+                    elif args.command != "exec":
                         adapters.arguments_for(commands.TABLE[args.control_command], args)

@@ -686,6 +686,64 @@
     "annotations": {"title": "Authorize owner Python execution", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}
   },
   {
+    "name": "quit",
+    "cli": "quit",
+    "socket": true,
+    "access": "act",
+    "ownerOnly": true,
+    "result": "lifecycle",
+    "title": "Quit Solara",
+    "description": "Quit Solara after previewing interruptions.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "instance": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 36
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "Quit Solara",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "restart",
+    "cli": "restart",
+    "socket": true,
+    "access": "act",
+    "ownerOnly": true,
+    "result": "lifecycle",
+    "title": "Restart Solara",
+    "description": "Restart Solara after previewing interruptions.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "instance": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 36
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "Restart Solara",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
     "name": "update_check",
     "cli": "update --check",
     "socket": true,

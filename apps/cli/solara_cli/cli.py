@@ -2,7 +2,7 @@ import sys
 
 from solara_cli import __version__, identity, terminal
 
-DESCRIPTION = f"Control a running {identity.PRODUCT} from the terminal."
+DESCRIPTION = f"Start and control {identity.PRODUCT} from the terminal."
 EXEC_DESCRIPTION = f"""\
 Run Python against the running {identity.PRODUCT}, with top-level await.
 
@@ -50,7 +50,7 @@ Targets and where they install (user level; --project uses the current directory
 """
 
 
-def build_parser():
+def build_parser(*, raycast=False):
     import argparse
 
     parser = argparse.ArgumentParser(prog=identity.COMMAND, description=DESCRIPTION)
@@ -58,8 +58,9 @@ def build_parser():
     parser.add_argument("--version", action="version", version=f"{identity.COMMAND} {__version__}")
     commands = parser.add_subparsers(dest="command", metavar="<command>")
 
-    from solara_cli import update
+    from solara_cli import lifecycle, update
 
+    lifecycle.register(commands, raycast=raycast)
     update.register(commands)
     run = commands.add_parser(
         "exec",
@@ -136,8 +137,12 @@ def main(argv: list[str] | None = None) -> int:
     if argv == ["--version"]:
         print(f"{identity.COMMAND} {__version__}")
         return 0
-    parser = build_parser()
+    parser = build_parser(raycast=argv[:1] == ["--raycast"])
     args = parser.parse_args(argv)
+    if args.command in ("start", "quit", "stop", "restart"):
+        from solara_cli import lifecycle
+
+        return lifecycle.run(args)
     if args.command == "update":
         from solara_cli import update
 

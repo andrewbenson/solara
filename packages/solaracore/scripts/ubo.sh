@@ -6,10 +6,11 @@ vendor="$(cd "$(dirname "$0")/.." && pwd)/vendor"
 UBO_VERSION="1.78.0"
 UBO_SHA256="7f2eed1dd9ad6e8d50b7dedfd483c476afa4ae7284cf1dac00472f6460eeb50e"
 UBO_KEY="MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAv1MPdIgJjIsN4Y0N/20GDNPfN4J//aknk5dsH8Y1LBxSnz3Jp/BT187Gub5cv6lee5CUVDmVBa3Yiqow8GMna5KwX+ZP+yc1pt/ewzyNxm2BzoQPgWz+1DgZaahz56/szi1EEtWVYxd3wNxFN4wPDqwV6aqlnV4R3RnxlF1ocw1kDgJ+8BxR1EY+MB+H8bymdef+xB3TNifBZIVmZt81cC3UMOG6KWRTU1wtIXsW+ZqSv5zaeFHLkjG4MPB7EfcMGrvO80ElJBZZLdrTmYOL4uUPsz2Wy6GiPWzpDmzzI9RfsZm11sLiJo63blcPF0Cz3sM0wQfxJPPcQuqkZDReswIDAQAB"
-UBO_PATCH="24"
+UBO_PATCH="25"
 ubo="$vendor/ubo"
-stamp="$UBO_VERSION-$UBO_PATCH"
-installed() { [ -f "$ubo/.version" ] && [ "$(cat "$ubo/.version")" = "$stamp" ]; }
+here="$(cd "$(dirname "$0")" && pwd)"
+stamp="$UBO_VERSION-$UBO_PATCH-$(cat "$0" "$here"/ubo-{compile,snapshot,worker}.mjs | shasum -a 256 | cut -c1-16)"
+installed() { [ -f "$ubo/ext/filters.gz" ] && [ -f "$ubo/.version" ] && [ "$(cat "$ubo/.version")" = "$stamp" ]; }
 if ! installed && [ -z "${UBO_LOCKED:-}" ]; then
   mkdir -p "$ubo"
   UBO_LOCKED=1 exec lockf -k -t 600 "$ubo/.lock" "$0"
@@ -81,6 +82,9 @@ patch("js/start.js",
 patch("js/vapi-background.js",
       "    if ( webext.storage.managed instanceof Object === false ) {\n        return {",
       "    if ( true ) {\n        return {")
+patch("js/assets.js",
+      "    } else {\n        ubolog(`Full updater: successfully updated ${assetKey}`);",
+      "    } else if ( result.content !== '' ) {\n        ubolog(`Full updater: successfully updated ${assetKey}`);")
 patch("js/diff-updater.js",
       "const resolveURL = (path, url) => {\n",
       "const solaraPatchAllowed = (patchPath, base, patchURL) => {\n"
@@ -148,7 +152,74 @@ patch("js/storage.js",
       "                .map(lang => (/^[a-z]+/.exec(lang) || [])[0]).filter(Boolean));\n"
       "            if ( langs.size !== 0 ) {\n"
       "                re = new RegExp('\\\\b(?:' + Array.from(langs).join('|') + ')\\\\b');")
+patch("js/cachestorage.js", "            ubolog('cacheStorage.set:', keys.join());", """            if ( fastCache === 'indexedDB' && keys.length === 1 && keys[0] === 'cache/selfie/staticIndexedDB' ) {
+                return idbStorage.set(rawbin);
+            }
+            ubolog('cacheStorage.set:', keys.join());""")
+patch("js/storage.js", "    const create = async function() {\n        vAPI.alarms.clear('createSelfie');", """    let generation = 0;
+    const create = async function() {
+        vAPI.alarms.clear('createSelfie');""")
+patch("js/storage.js", "        if ( Object.keys(µb.availableFilterLists).length === 0 ) { return; }", """        if ( Object.keys(µb.availableFilterLists).length === 0 ) { return; }
+        if ( µb.supportStats.cacheBackend === 'indexedDB' ) {
+            const current = generation;
+            const [ net, extended ] = await Promise.all([
+                µb.staticNetFilteringEngine.toSelfie(),
+                staticExtFilteringEngine.toSelfie(),
+            ]);
+            if ( current !== generation ) { return; }
+            await io.toCache('selfie/staticIndexedDB', {
+                magic: µb.systemSettings.selfieMagic,
+                availableFilterLists: µb.availableFilterLists, net, extended,
+            });
+            if ( current !== generation ) {
+                await io.remove('selfie/staticIndexedDB');
+                return;
+            }
+            µb.selfieIsInvalid = false;
+            return;
+        }""")
+patch("js/storage.js", "    const destroy = function(options = {}) {", """    const destroy = function(options = {}) {
+        generation += 1;""")
+patch("js/storage.js", "            r = await Promise.all([\n                loadMain(),", """            if ( µb.supportStats.cacheBackend === 'indexedDB' ) {
+                const data = await io.fromCache('selfie/staticIndexedDB');
+                if ( data?.magic !== µb.systemSettings.selfieMagic ||
+                     !data.availableFilterLists || !Object.keys(data.availableFilterLists).length ||
+                     !data.extended?.cosmetic?.specificFilters || !data.extended.scriptlets ||
+                     !data.extended.httpHeaders || !data.extended.html ||
+                     !await µb.staticNetFilteringEngine.fromSelfie(data.net) ||
+                     !await staticExtFilteringEngine.fromSelfie(data.extended) ) { return false; }
+                µb.availableFilterLists = data.availableFilterLists;
+                return true;
+            }
+            r = await Promise.all([
+                loadMain(),""")
+patch("js/storage.js", "    const load = async function() {\n        if ( µb.selfieIsInvalid )", """    const load = async function() {
+        let bundled;
+        try {
+            const { loadBundledFilters } = await import('./ubo-snapshot.js');
+            const { default: seed } = await import('./filter-seed.js');
+            bundled = await loadBundledFilters(seed, µb, io, staticExtFilteringEngine);
+        } catch {
+            bundled = false;
+        }
+        if ( bundled === false ) {
+            µb.compiledFormatChanged = true;
+            return false;
+        }
+        if ( bundled === true ) {
+            vAPI.alarms.clear('createSelfie');
+            createTimer.off();
+            µb.selfieIsInvalid = false;
+            µb.compiledFormatChanged = false;
+            µb.supportStats.bundledFilters = true;
+            return true;
+        }
+        if ( µb.selfieIsInvalid )""")
+patch("js/start.js", "            µb.selfieManager.create();", "            if ( µb.selfieIsInvalid ) { µb.selfieManager.create(); }")
 PY
+  cp "$here/ubo-snapshot.mjs" "$ubo/ext.new/js/ubo-snapshot.js"
+  cp "$here/ubo-worker.mjs" "$ubo/ext.new/js/filter-worker.js"
+  node "$here/ubo-compile.mjs" "$ubo/ext.new"
   [ -d "$ubo/ext" ] && mv "$ubo/ext" "$ubo/ext.old"
   mv "$ubo/ext.new" "$ubo/ext"
   rm -rf "$ubo/ext.old"

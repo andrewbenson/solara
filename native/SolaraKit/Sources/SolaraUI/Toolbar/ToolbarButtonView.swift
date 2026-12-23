@@ -25,6 +25,14 @@ final class ToolbarButtonView: NSView {
   static let labelGap: CGFloat = 4
   private var badge: CornerBadge?
   static let badgeFont = NSFont.systemFont(ofSize: 8.5, weight: .bold)
+  private struct Symbol: Equatable {
+    let name: String
+    let size: CGFloat
+    let weight: NSFont.Weight
+    let description: String?
+  }
+
+  private var shownSymbol: Symbol?
   private var decoded: (uri: String, image: NSImage?)?
   private var hovered = false
   private var pressed = false
@@ -240,8 +248,7 @@ final class ToolbarButtonView: NSView {
       title.textColor = toolbarColor(palette.text) ?? .labelColor
       let size = title.fittingSize
       let glyph = state.icon.isEmpty ? 0 : CGFloat(state.size ?? 15)
-      let config = NSImage.SymbolConfiguration(pointSize: glyph, weight: ToolbarButtonView.weight(state.weight))
-      image.image = state.icon.isEmpty ? nil : NSImage(systemSymbolName: state.icon, accessibilityDescription: nil)?.withSymbolConfiguration(config)
+      showSymbol(size: glyph, description: nil)
       image.imageScaling = .scaleNone
       image.contentTintColor = tint
       image.alphaValue = 1
@@ -256,14 +263,14 @@ final class ToolbarButtonView: NSView {
     }
     if let picture = picture() {
       let side = CGFloat(state.imageSize ?? 16)
+      shownSymbol = nil
       image.image = picture
       image.imageScaling = .scaleProportionallyUpOrDown
       image.contentTintColor = nil
       image.alphaValue = state.dimmed == true ? 0.45 : 1
       image.frame = CGRect(x: (bounds.width - side) / 2, y: (bounds.height - side) / 2, width: side, height: side)
     } else {
-      let config = NSImage.SymbolConfiguration(pointSize: CGFloat(state.size ?? 15), weight: ToolbarButtonView.weight(state.weight))
-      image.image = NSImage(systemSymbolName: state.icon, accessibilityDescription: state.tooltip)?.withSymbolConfiguration(config)
+      showSymbol(size: CGFloat(state.size ?? 15), description: state.tooltip)
       image.imageScaling = .scaleNone
       image.contentTintColor = tint
       image.alphaValue = 1
@@ -273,6 +280,14 @@ final class ToolbarButtonView: NSView {
     toolTip = state.tooltip
     setAccessibilityLabel(state.tooltip)
     setAccessibilityRole(.button)
+  }
+
+  private func showSymbol(size: CGFloat, description: String?) {
+    let symbol = Symbol(name: state.icon, size: size, weight: Self.weight(state.weight), description: description)
+    guard shownSymbol != symbol else { return }
+    shownSymbol = symbol
+    let config = NSImage.SymbolConfiguration(pointSize: size, weight: symbol.weight)
+    image.image = symbol.name.isEmpty ? nil : NSImage(systemSymbolName: symbol.name, accessibilityDescription: description)?.withSymbolConfiguration(config)
   }
 
   private func picture() -> NSImage? {

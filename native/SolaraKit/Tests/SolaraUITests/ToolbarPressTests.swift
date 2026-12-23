@@ -42,6 +42,46 @@ struct ToolbarPressTests {
     #expect(clicks == [.press, .menu])
   }
 
+  @Test func aToolbarButtonReusesOnlyAnUnchangedSymbol() throws {
+    let state = try JSONDecoder().decode(ToolbarButtonState.self, from: Data(#"{"id":"back","icon":"chevron.left","tooltip":"Back"}"#.utf8))
+    let button = ToolbarButtonView(state: state, palette: Self.palette)
+    let view = try #require(button.subviews.compactMap { $0 as? NSImageView }.first)
+    let original = try #require(view.image)
+    button.state.enabled = false
+    button.forcedHover = true
+    button.frame.size = NSSize(width: 48, height: 36)
+    button.layoutSubtreeIfNeeded()
+    #expect(view.image === original)
+    #expect(view.contentTintColor == toolbarColor(Self.palette.iconDisabled))
+    #expect(view.frame.midX == button.bounds.midX)
+    button.state.tooltip = "Previous"
+    let renamed = try #require(view.image)
+    #expect(renamed !== original)
+    #expect(button.toolTip == "Previous")
+    button.state.size = 19
+    let larger = try #require(view.image)
+    #expect(larger !== renamed)
+    button.state.weight = "bold"
+    let heavier = try #require(view.image)
+    #expect(heavier !== larger)
+    button.state.label = "Back"
+    let labeled = try #require(view.image)
+    #expect(labeled !== heavier)
+    button.state.label = "Previous"
+    #expect(view.image === labeled)
+    button.state.icon = ""
+    #expect(view.image == nil)
+    button.state.icon = "chevron.right"
+    #expect(view.image != nil)
+    button.state.label = nil
+    let data = try #require(original.tiffRepresentation)
+    button.state.image = "data:image/tiff;base64," + data.base64EncodedString()
+    let bitmap = try #require(view.image)
+    button.state.image = nil
+    #expect(view.image != nil)
+    #expect(view.image !== bitmap)
+  }
+
   @Test func aToolbarButtonTakesOnlyPressesThatLandOnIt() throws {
     let state = try JSONDecoder().decode(ToolbarButtonState.self, from: Data(#"{"id":"back","icon":"chevron.left","menu":true}"#.utf8))
     let button = ToolbarButtonView(state: state, palette: Self.palette)

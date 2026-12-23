@@ -133,13 +133,14 @@ enum NativeSelectionTools {
     if previous != popovers.values { popoversChanged?(popovers.values) }
     if previousInputs?.engine != engine { SolaraCoreWebView.setSearchEngineName(engine) }
     if previousInputs?.enabled != enabled { SolaraCoreWebView.setSelectionPopoverEnabled(enabled) }
-    for action in Array(listeners.values) { action() }
-    for windowId in store.state.windowOrder { NativePaneOverlays.refresh(windowId) }
-    for tabId in Array(entries.keys) {
+    let tabs = Array(entries.keys)
+    for tabId in tabs {
       entries[tabId]?.lifecycle.update(enabled: enabled)
       if !enabled { entries[tabId]?.shown = nil; entries[tabId]?.pending = nil; entries[tabId]?.revision += 1 }
-      changed(tabId)
     }
+    for action in Array(listeners.values) { action() }
+    let windows = state.windowOrder + tabs.compactMap { state.tabs[$0]?.windowId }
+    NativePaneOverlays.refreshShowing(tabs, including: windows)
   }
 
   static func rendererCommandScope(_ issuer: PageIssuer, _ binding: PageHostBinding,

@@ -122,3 +122,208 @@ test('the blocker waits for filtering in the current background page across a fi
   await assert.rejects(stale, /context invalidated/);
   await run();
 });
+
+test('the bundled snapshot only replaces a matching, unmodified default configuration', async t => {
+  const { loadBundledFilters } = await import('./ubo-snapshot.mjs');
+  const { createHash } = await import('node:crypto');
+  const env = ['chromium'];
+  const seed = {
+    version: '1.2.3.4', compiledMagic: 1, selfieMagic: 2, env,
+    lists: { easylist: { digest: createHash('sha256').update('filters').digest('base64'), entryCount: 2, entryUsedCount: 1 } },
+  };
+  const engine = { fromSelfie: t.mock.fn(async value => value === 'valid') };
+  const config = () => ({
+    selectedFilterLists: ['user', 'easylist'], userFiltersPath: 'user', inMemoryFilters: [],
+    userSettings: { importedLists: [], parseAllABPHideFilters: true },
+    hiddenSettings: { trustedListPrefixes: 'ublock-', userResourcesLocation: 'unset' },
+    systemSettings: { compiledMagic: 1, selfieMagic: 2 }, badLists: new Map(),
+    getAvailableLists: async () => ({ easylist: {} }), loadUserFilters: async () => ({ content: '' }),
+    loadRedirectResources: async () => true, staticNetFilteringEngine: engine,
+  });
+  let stopped = 0;
+  let payload = ['valid', 'valid'];
+  globalThis.vAPI = { webextFlavor: { env } };
+  globalThis.chrome = { runtime: { getManifest: () => ({ version: '1.2.3.4' }) } };
+  globalThis.Worker = class {
+    postMessage() { this.onmessage({ data: payload }); }
+    terminate() { stopped++; }
+  };
+  t.after(() => { delete globalThis.Worker; delete globalThis.chrome; delete globalThis.vAPI; });
+  const remove = t.mock.fn();
+  const load = (u, content = 'filters') => loadBundledFilters(seed, u, { remove, get: async () => ({ content }) }, engine);
+  for (const change of [
+    u => u.selectedFilterLists.pop(),
+    u => u.getAvailableLists = async () => ({ easylist: {}, regional: {} }),
+    u => u.selectedFilterLists.push('regional'),
+    u => u.inMemoryFilters.push('custom'),
+    u => u.userSettings.importedLists.push('extra'),
+    u => u.userSettings.parseAllABPHideFilters = false,
+    u => u.userSettings.ignoreGenericCosmeticFilters = true,
+    u => u.hiddenSettings.trustedListPrefixes = '',
+    u => u.badLists.set('easylist', true),
+    u => u.getAvailableLists = async () => ({ easylist: { cached: true } }),
+    u => u.loadUserFilters = async () => ({ content: 'custom' }),
+  ]) {
+    const u = config();
+    change(u);
+    assert.equal(await load(u), undefined);
+  }
+  for (const field of ['version', 'compiledMagic', 'selfieMagic']) {
+    const old = seed[field];
+    seed[field] = 'stale';
+    assert.equal(await load(config()), false);
+    seed[field] = old;
+  }
+  assert.equal(await load(config(), 'changed'), false);
+  assert.equal(stopped, 0);
+  payload = null;
+  assert.equal(await load(config()), false);
+  assert.equal(engine.fromSelfie.mock.callCount(), 0);
+  payload = ['valid', 'valid'];
+  const u = config();
+  assert.equal(await load(u), true);
+  assert.deepEqual(u.availableFilterLists.easylist, { entryCount: 2, entryUsedCount: 1 });
+  assert.equal(engine.fromSelfie.mock.callCount(), 2);
+  assert.equal(stopped, 2);
+  assert.equal(remove.mock.callCount(), 0);
+  u.compiledFormatChanged = true;
+  assert.equal(await load(u), true);
+  assert.equal(remove.mock.callCount(), 1);
+  const [pattern] = remove.mock.calls[0].arguments;
+  assert.match('compiled/easylist', pattern);
+  assert.doesNotMatch('easylist', pattern);
+});
+
+test('the decoder rejects damaged data before deserialization and relinquishes its network buffers', async () => {
+  const { createHash } = await import('node:crypto');
+  const { gzipSync } = await import('node:zlib');
+  const source = await readFile(new URL('./ubo-worker.mjs', import.meta.url), 'utf8');
+  const worker = {};
+  const bytes = gzipSync('fixture');
+  const digest = createHash('sha256').update(bytes).digest('base64');
+  let decoded = 0;
+  let result;
+  const net = { filterData: new Int32Array([3]), urlTokenizer: new Uint8Array(2) };
+  for (const name of ['bidiTrie', 'destHNTrieContainer', 'origHNTrieContainer']) net[name] = { buf32: new Uint32Array(4) };
+  const extended = { cosmetic: { specificFilters: {} }, scriptlets: {}, httpHeaders: {}, html: {} };
+  const install = new Function('self', 'fetch', 'deserialize', 'postMessage', source.slice(source.indexOf('self.onmessage')));
+  install(worker, () => new Response(bytes), text => {
+    decoded++;
+    assert.equal(text, 'fixture');
+    return [net, extended];
+  }, (value, transfer) => { result = structuredClone(value, { transfer }); });
+  await worker.onmessage({ data: 'wrong' });
+  assert.equal(result, null);
+  assert.equal(decoded, 0);
+  for (const key of Object.keys(extended)) {
+    const entry = extended[key];
+    delete extended[key];
+    await worker.onmessage({ data: digest });
+    assert.equal(result, null);
+    assert.equal(net.filterData.byteLength, 4);
+    extended[key] = entry;
+  }
+  await worker.onmessage({ data: digest });
+  assert.equal(result[0].filterData[0], 3);
+  assert.equal(net.filterData.byteLength, 0);
+  assert.equal(net.bidiTrie.buf32.byteLength, 0);
+  bytes[8] ^= 1;
+  await worker.onmessage({ data: digest });
+  assert.equal(result, null);
+  assert.equal(decoded, 5);
+});
+
+test('the updater only reports lists with replacement content for reloading', () => fixture(async ({ directory }) => {
+  const helper = script.slice(script.indexOf('def patch('), script.indexOf('patch("js/'));
+  const update = script.match(/^patch\("js\/assets\.js",[\s\S]*?\)$/m)?.[0];
+  const path = join(directory, 'js/assets.js');
+  await mkdir(join(directory, 'js'));
+  const source = [
+    '    if ( result.error ) {',
+    '        return;',
+    '    } else {',
+    '        ubolog(`Full updater: successfully updated ${assetKey}`);',
+    '        updaterUpdated.push(result.assetKey);',
+    '    }',
+  ].join('\n');
+  await writeFile(path, source);
+  const input = ['import os, sys', 'ext = sys.argv[1]', helper, update].join('\n');
+  execFileSync('python3', ['-I', '-', directory], { input });
+  const run = new Function('result', 'assetKey', 'ubolog', 'updaterUpdated', await readFile(path, 'utf8'));
+  const updated = [];
+  for (const result of [{ content: '', error: 'ENOTFOUND' }, { content: '' }, { content: 'new' }]) {
+    run({ ...result, assetKey: 'easylist' }, 'easylist', () => {}, updated);
+  }
+  assert.deepEqual(updated, ['easylist']);
+}));
+
+test('the IndexedDB filter cache writes one record and rejects saves invalidated in flight', () => fixture(async ({ directory }) => {
+  const helper = script.slice(script.indexOf('def patch('), script.indexOf('patch("js/'));
+  const patches = script.slice(script.indexOf('patch("js/cachestorage.js"'), script.indexOf('patch("js/storage.js", "    const load'));
+  await mkdir(join(directory, 'js'));
+  const storage = join(directory, 'js/storage.js');
+  const cache = join(directory, 'js/cachestorage.js');
+  await writeFile(cache, `async function set(rawbin) {
+            const keys = Object.keys(rawbin);
+            ubolog('cacheStorage.set:', keys.join());
+            serialized.push(rawbin);
+  }`);
+  await writeFile(storage, `
+    const create = async function() {
+        vAPI.alarms.clear('createSelfie');
+        if ( Object.keys(µb.availableFilterLists).length === 0 ) { return; }
+        fallback();
+    };
+    const destroy = function(options = {}) {};
+    const load = async function() {
+            let r;
+            r = await Promise.all([
+                loadMain(),
+            ]);
+    };
+    return { create, destroy, load };
+  `);
+  execFileSync('python3', ['-I', '-', directory], {
+    input: ['import os, sys', 'ext = sys.argv[1]', helper, patches].join('\n'),
+  });
+  const writes = [], serialized = [];
+  const set = new Function('fastCache', 'idbStorage', 'serialized', 'ubolog', await readFile(cache, 'utf8') + 'return set;');
+  const store = backend => set(backend, { set: bin => writes.push(structuredClone(bin)) }, serialized, () => {});
+  const io = {
+    toCache: (key, value) => store('indexedDB')({ ['cache/' + key]: value }),
+    fromCache: key => writes.at(-1)?.['cache/' + key],
+    remove: key => { delete writes.at(-1)['cache/' + key]; },
+  };
+  const u = {
+    availableFilterLists: { a: {} }, systemSettings: { selfieMagic: 72 }, supportStats: { cacheBackend: 'indexedDB' },
+    staticNetFilteringEngine: { toSelfie: async () => ({ rules: 2 }), fromSelfie: data => data?.rules === 2 },
+  };
+  const ext = {
+    toSelfie: async () => ({ cosmetic: { specificFilters: {} }, scriptlets: {}, html: {}, httpHeaders: {} }),
+    fromSelfie: () => true,
+  };
+  const run = new Function('µb', 'vAPI', 'io', 'staticExtFilteringEngine', 'fallback', await readFile(storage, 'utf8'));
+  const manager = run(u, { alarms: { clear() {} } }, io, ext, assert.fail);
+  await manager.create();
+  assert.equal(writes.length, 1);
+  assert.equal(serialized.length, 0);
+  assert.equal(await manager.load(), true);
+  const key = 'cache/selfie/staticIndexedDB';
+  const value = writes[0][key];
+  for (const invalid of [{}, { ...value, magic: 71 }, { ...value, net: null }, { ...value, extended: {} }]) {
+    writes[0][key] = invalid;
+    assert.equal(await manager.load(), false);
+  }
+  const original = io.toCache;
+  io.toCache = async (...args) => { await original(...args); manager.destroy(); };
+  u.selfieIsInvalid = true;
+  await manager.create();
+  assert.equal(writes.at(-1)[key], undefined);
+  assert.equal(u.selfieIsInvalid, true);
+  u.staticNetFilteringEngine.toSelfie = async () => { manager.destroy(); return {}; };
+  await manager.create();
+  assert.equal(writes.length, 2);
+  await store('indexedDB')({ 'cache/easylist': 'raw' });
+  await store('cacheAPI')({ [key]: value });
+  assert.equal(serialized.length, 2);
+}));

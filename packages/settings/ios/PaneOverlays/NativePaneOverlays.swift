@@ -139,8 +139,14 @@ enum NativePaneOverlays {
   }
 
   static func refreshShowing(_ tabId: String, lastWindow: String?) {
-    var windows = Set(hosts.compactMap { $0.value.shows(tabId) ? $0.key : nil })
-    if let lastWindow { windows.insert(lastWindow) }
+    refreshShowing([tabId], including: [lastWindow].compactMap { $0 })
+  }
+
+  static func refreshShowing(_ tabIds: [String], including windowIds: [String]) {
+    var windows = Set(windowIds)
+    for (id, host) in hosts where !windows.contains(id) && tabIds.contains(where: host.shows) {
+      windows.insert(id)
+    }
     for windowId in windows { refresh(windowId) }
   }
 

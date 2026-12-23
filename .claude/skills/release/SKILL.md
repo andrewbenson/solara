@@ -181,6 +181,11 @@ pinned `UBO_VERSION` followed by ubo.sh's patch level as a fourth part (`1.75.0.
 scriptlets when that version changes, so our patches reach existing profiles), and the smoke test's "uBlock blocks an ad script" check passes. An error means
 the release is odd (no digest, a version mismatch): keep the old pin and say so in the report.
 
+A new uBO also needs a new `chromiumDigest` in `packages/solaracore/scripts/ubo-compile.mjs`, the rules bundled for a
+first launch. Without it `ubo.sh` stops with "Bundled filters differ" and the old pin stays. Never copy the digest the
+script computed: load the new extension in a scratch Solara with default lists, serialize its two filter engines there
+as the script does, and pin that digest only when both agree.
+
 WebKit tabs block with uBlock Origin Lite's lists, converted to WebKit content rules at build time. Move their pin the same way:
 
 ```bash

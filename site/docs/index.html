@@ -30,7 +30,7 @@
       <li><a href="#import">Moving in from another browser</a></li>
       <li><a href="#shortcuts">Keyboard shortcuts</a></li>
       <li><a href="#sync">Sync</a></li>
-      <li><a href="#cli">The solara command</a></li>
+      <li><a href="#cli">Agents and Terminal</a></li>
       <li><a href="#config">Setting Solara up from files</a></li>
       <li><a href="#hooks">Hooks</a></li>
       <li><a href="#bugs">Reporting a bug</a></li>
@@ -52,7 +52,7 @@
       <p>Or install it with Homebrew:</p>
       <pre><code>brew install --cask andrewbenson/solara/solara</code></pre>
       <h3>Updates</h3>
-      <p>Solara installs its own updates from GitHub Releases, using <a href="https://sparkle-project.org">Sparkle</a>. Pick a channel in Settings › General › Update channel.</p>
+      <p>Solara installs its own updates from GitHub Releases, using <a href="https://sparkle-project.org">Sparkle</a>. Pick a channel in Settings › About › Update channel.</p>
       <dl class="terms">
         <dt>Stable</dt>
         <dd>Receives stable releases only.</dd>
@@ -60,7 +60,6 @@
         <dd>Receives newer prereleases as well as stable releases.</dd>
       </dl>
       <p>Switching from Nightly back to Stable waits for the next stable build. It never downgrades.</p>
-      <p>If you used 0.0.1, install 0.1.0 or later from the DMG over it. 0.1.0 has a new app identity and starts with a fresh profile.</p>
     </section>
 
     <section id="import">
@@ -131,6 +130,17 @@
         <li><strong>The recovery phrase.</strong> Turning sync on makes a 24-word phrase and offers a Recovery Kit to save as a PDF. Keep it somewhere other than this Mac: it's the only way back in if you lose your Macs.</li>
         <li><strong>Each profile chooses.</strong> Turn sync on per profile in Settings › Sync › Profiles. A synced profile your other Mac doesn't have yet is offered there as Add to This Mac.</li>
       </ul>
+      <h3>Windows on your other Mac</h3>
+      <p>Turn on “Open Tabs” in Settings › Sync › What Syncs for a synced profile and turn off “Share tabs across windows” in Settings › Tabs. Both Macs share the tabs in the primary window. Choose Window › Make This the Primary Window to change which one you share.</p>
+      <p>Choose Synced Windows… in the sidebar menu to open another window as a tab group or a separate window. Close it on this Mac or everywhere. For a window you want to keep local, choose Window › Don’t Sync This Window.</p>
+      <h3>Moving the default iCloud folder</h3>
+      <ol>
+        <li>Update every Mac to 0.5.0, open Solara on each and let them sync. Older Macs still write to Solara Sync and miss changes from the new folder.</li>
+        <li>In Settings › Sync, choose Move to the Solara Folder… if offered. Review the devices and confirm. Let each Mac sync again.</li>
+        <li>Check that every Mac shows iCloud Drive › Solara in Settings › Sync and that the tabs match.</li>
+        <li>Copy the old Solara Sync folder from the top level of iCloud Drive to a location outside iCloud Drive.</li>
+        <li>Delete only iCloud Drive › Solara Sync. Keep Solara, the folder with the app icon. Leave custom sync folders alone.</li>
+      </ol>
       <h3>Adding another Mac</h3>
       <ol>
         <li>On the new Mac, open Solara and choose Use Solara from your other Mac.</li>
@@ -142,23 +152,37 @@
     </section>
 
     <section id="cli">
-      <h2>The solara command</h2>
-      <p>The <code>solara</code> command drives a running Solara from the terminal. Turn it on in Settings with Let the solara command control Solara, under Command line. Solara installs the command into <code>~/.local/bin</code> and keeps it up to date with the app. While it's connected, a pill at the bottom of the page says so, with a Stop button.</p>
+      <h2>Agents and Terminal</h2>
+      <p>Access starts off. Open Settings › Agents and turn on “Allow agent access” on this Mac. Under Profile access, set any profile you want to keep out of reach to Off. Private windows are always excluded.</p>
+      <h3>Connect an app</h3>
+      <p>Under Apps, choose Add… next to a detected app, review the change and restart the app. For other apps, choose Copy Snippet… and add the entry to the app’s MCP settings. Use a separate snippet for each app. The built-in MCP helper needs neither Terminal nor Legacy access.</p>
+      <p>New apps start at Read. The lower of the app and profile limits wins. Use Rotate Key to replace one app’s key and end its pending calls. Restart the app after changing either limit to refresh the tools it offers.</p>
+      <ul>
+        <li><strong>Read</strong> allows an app to list tabs and read page content, console previews and network summaries.</li>
+        <li><strong>Act</strong> also lets it change tabs, click and fill forms.</li>
+        <li><strong>Developer</strong> adds JavaScript, viewport emulation and detailed network data. Grant it only to trusted apps. Logs may contain secrets.</li>
+      </ul>
+      <p>These page tools work in loaded Chromium web pages. To use the Raycast extension, install the command below and add Raycast under Apps. It has its own limit.</p>
+      <h3>The solara command</h3>
+      <p>Click Install under Terminal in Settings › Agents. Open a new terminal session and leave Solara running. Solara installs the command in <code>~/.local/bin</code> and checks for a matching version after app updates. To use it with your tabs, turn on both “Allow agent access” and “Allow access from Terminal”. Set Terminal and the profile to at least Read for listings or Act for changes.</p>
       <pre><code>solara tabs
-solara sidebar
-solara exec 'await tab.go_to("https://example.com")'
-solara exec -f report.py</code></pre>
+solara find wikipedia
+solara update --check</code></pre>
       <dl class="terms">
         <dt><code>solara tabs</code></dt>
-        <dd>Lists every open tab in every window, sorted by memory, without waking sleeping tabs.</dd>
+        <dd>Lists accessible tabs with their IDs without waking sleeping tabs. Use <code>solara tabs --memory</code> to sort the table by memory use.</dd>
         <dt><code>solara exec</code></dt>
-        <dd>Runs Python against the browser, with the current tab, your open tabs and your history at hand.</dd>
+        <dd>Runs Python through the separate “Legacy access for solara exec” switch under Terminal. It starts off and bypasses agent and profile limits. The old <code>solara mcp</code> server also uses it.</dd>
         <dt><code>solara sidebar</code>, <code>group</code>, <code>folder</code>, <code>tab</code></dt>
         <dd>List and arrange the sidebar: make groups and folders, and move, pin, rename and reorder tabs. Add <code>--dry-run</code> to see a change first.</dd>
+        <dt><code>solara config</code></dt>
+        <dd>Set Terminal and the current profile to Read to list settings or Act to change them. File overrides take precedence.</dd>
+        <dt><code>solara update</code></dt>
+        <dd>Only Terminal can update Solara. With Read, use <code>--check</code> to check your channel. With Act, run the command without flags to download the update for your next quit, or use <code>--restart</code> to review interruptions and confirm a restart.</dd>
         <dt><code>solara scripts</code></dt>
-        <dd>Writes, tests and installs userscripts. Violentmonkey and Tampermonkey scripts work as they are.</dd>
+        <dd>List scripts with Read. Tests need Developer for Terminal and the current profile. They run after load and can miss frames. Installation needs Developer for Terminal and every normal profile. For removal, keep both switches on. Developer is unnecessary. Approved scripts keep running when agent access is off. Use <code>solara scripts uninstall NAME</code> to stop one. If the list says a script needs installing again, reinstall it from its original source.</dd>
         <dt><code>solara skills install</code></dt>
-        <dd>Installs a skill that teaches coding agents how to use the command.</dd>
+        <dd>Installs a skill that teaches coding agents how to use the command. Settings › Agents › Terminal also offers it for detected installations of Claude Code, Codex and Cursor when Terminal has at least Read.</dd>
       </dl>
       <p><a href="https://github.com/andrewbenson/solara/blob/main/docs/cli.md">The full command reference</a></p>
     </section>
@@ -213,7 +237,7 @@ solara exec -f report.py</code></pre>
 
     <section id="bugs">
       <h2>Reporting a bug</h2>
-      <p>Choose Help › Report a Bug…, type "Report a Bug" in the command bar, click Report a Bug… in Settings › About, or run <code>solara bug</code>. Each opens a new GitHub issue in a tab, with your Solara version, macOS version, Mac model and tab layout already filled in. Describe what happened and how to make it happen again, then submit it. Nothing is sent until you do, and you can edit or remove anything that was filled in.</p>
+      <p>Choose Help › Report a Bug…, type "Report a Bug" in the command bar, click Report a Bug… in Settings › About, or open the link printed by <code>solara bug</code> with Terminal and the current profile at Read or higher. The GitHub issue form opens with your Solara version, macOS version, Mac model and tab layout already filled in. Describe what happened and how to make it happen again, then submit it. Nothing is sent until you do, and you can edit or remove anything that was filled in.</p>
       <p>If Solara quit unexpectedly, it asks the next time it opens. Report fills in a short crash summary: the kind of crash and the code that was running, with your home folder shown as <code>~</code>. It also shows the full crash report in Finder, so you can drag it onto the issue if you want to. No page addresses or tab titles are included, and nothing is uploaded on its own.</p>
     </section>
 
@@ -221,8 +245,9 @@ solara exec -f report.py</code></pre>
       <h2>Privacy</h2>
       <ul>
         <li><strong>No account.</strong> Nothing to sign up for. Sync, if you turn it on, goes through your own folder.</li>
-        <li><strong>No telemetry.</strong> No usage data and no crash reports leave your Mac.</li>
         <li><strong>No Google background services.</strong> They're compiled out of the engine.</li>
+        <li><strong>No telemetry.</strong> Solara sends no usage data or automatic crash reports.</li>
+        <li><strong>Protected video.</strong> Solara asks before downloading Google’s Widevine module.</li>
         <li><strong>uBlock Origin is built in.</strong></li>
         <li><strong>No AI features.</strong></li>
       </ul>

@@ -6,7 +6,8 @@
 
 <p align="center">
   A browser for macOS, with Arc's sidebar and Dia's polish.<br>
-  Chromium built from source. No account, no AI features, no telemetry.
+  A native Swift app on Chromium, built from source.<br>
+  No account, no AI features, no telemetry.
 </p>
 
 <h3 align="center">
@@ -19,67 +20,95 @@
   <a href="https://github.com/andrewbenson/solara/releases">Releases and release notes</a>
 </p>
 
-## Tabs in the sidebar
+![Solara with pinned sites, folders and tabs in the sidebar beside a Wikipedia article.](docs/readme/sidebar.png)
 
-Keep pinned sites as tiles. Put related tabs in folders. Use the dots at the bottom to switch profiles.
+## Install
 
-![Solara's sidebar with pinned tiles, folders, tabs, and profile dots beside a Wikipedia article.](docs/readme/sidebar.png)
+Download the DMG above, open it and drag Solara to Applications. Or use Homebrew.
 
-## Pages side by side
+```sh
+brew install --cask andrewbenson/solara/solara
+```
 
-Split a window to keep pages together. A split can hold up to three tabs.
+## Using Solara
 
-![Wikipedia and MDN open side by side in Solara.](docs/readme/split.png)
+- Choose Solara › Import from Another Browser… to bring over bookmarks, history and more. What you can import
+  depends on the browser.
+- Put tabs on the left, on the right or across the top of the window.
+- Pin sites you use every day, put related tabs in folders and switch profiles at the bottom of the sidebar.
+- Press ⌘L to find an open tab, search bookmarks and history, or search the web.
+- Shift-click a link to preview it over the current page. Close the preview or keep it as a tab.
+- Install extensions from the Chrome Web Store.
+- Split the window to see up to three pages side by side.
 
-## A sun on New Tab
+![Two tabs open side by side in Solara, with Wikipedia and MDN.](docs/readme/split.png)
 
-Open a new tab to start a search beneath Solara's sun.
+**Picture in Picture keeps captions on screen.** Turn on captions in a supported video before you pop it out.
+In Chromium tabs, make the floating window wide enough to show the ten-second skip buttons.
 
-![Solara's New Tab page with its sun and search field.](docs/readme/new-tab.png)
+**Pick up a window on another Mac.** Turn on “Open Tabs” in Settings › Sync and turn off “Share tabs across
+windows” in Settings › Tabs. Your primary window’s tabs stay in sync. Choose Synced Windows… in the
+sidebar menu to open a window from your other Mac as a group or in its own window.
 
-## Light and dark
+## Privacy
 
-Choose a profile color and a light or dark appearance.
+You don't need a Solara account. Solara sends no telemetry or automatic crash reports. It comes with uBlock Origin.
+[Sync](docs/sync.md) is optional and end-to-end encrypted. It uses iCloud Drive or a shared folder you choose.
 
-| Light | Dark |
-| --- | --- |
-| ![Solara in light appearance.](docs/readme/sidebar.png) | ![The same window in dark appearance.](docs/readme/dark.png) |
+## The `solara` command
 
-## Also in Solara
+In Settings › Agents › Terminal, click Install. Leave Solara open and start a new terminal session.
+To read tabs, turn on “Allow agent access” and “Allow access from Terminal” in Settings › Agents.
+Installation alone grants no access.
 
-- **Command bar.** Command-L finds tabs, bookmarks and history, or searches the web.
-- **Peek.** Open a link over the page, then close it or keep it as a tab.
-- **No account.** Sync, if you turn it on, goes through a folder in your own iCloud Drive, end-to-end encrypted.
-- **No telemetry.** No usage data and no crash reports. Google's background services are compiled out of the engine,
-  and uBlock Origin is built in.
-- **Chrome extensions** install from the Chrome Web Store.
-- **Moves in for you:** bookmarks, history, passwords, cookies and tabs from Chrome, Safari, Firefox, Arc, Dia and
-  more.
+```sh
+solara tabs
+solara find wikipedia
+```
 
-## Getting it
+`solara start` opens Solara, `solara quit` quits it and `solara restart` does both. Quitting and restarting
+need Terminal at Act or higher, and ask first if they would interrupt something.
 
-Download the DMG from [the latest release](https://github.com/andrewbenson/solara/releases/latest). Open it and drag
-Solara to Applications.
+`solara tabs` lists tabs with their sidebar IDs. `solara find` searches tabs, pins and recent history.
+For changes such as closing a tab, set both Terminal and the profile to Act or higher. Right-click a tab
+and choose Copy Tab ID to use it in a command. See [the command reference](docs/cli.md) or `man solara`.
 
-If you used 0.0.1, install 0.1.0 from the DMG over it. 0.1.0 has a new app identity and starts with a fresh profile;
-0.0.1's tabs and data aren't brought over. From 0.1.0 on, updates install themselves.
+### Update from Terminal
 
-Solara uses [Sparkle](https://sparkle-project.org) to install updates from GitHub Releases. Choose Stable or Nightly
-in Settings › About › Update channel. Stable receives stable releases. Nightly receives newer prereleases and
-stable releases. Switching back to Stable waits for a newer stable build; it does not downgrade.
+Leave Solara open. Updates use the channel in Settings › About › Update channel.
+Updates require Terminal access. Apps connected over MCP can't run them.
+Programs that run commands in your shell share your Terminal permissions.
+
+- With Read, `solara update --check` tells you whether a newer version is available.
+- With Act, `solara update` downloads it for installation the next time you quit.
+- With Act, `solara update --restart` lists possible interruptions and asks before restarting to install it.
+
+## Agent access
+
+Access starts off on each Mac. In Settings › Agents, turn on “Allow agent access”. Under Apps, click Add…
+beside Claude Desktop, Claude Code, Codex, Cursor or VS Code, review the change and restart that app.
+For other apps, choose Copy Snippet… under Other app. The [MCP connection](docs/cli-mcp.md) works without installing the
+terminal command or enabling Terminal or Legacy access.
+
+New apps start at Read. The lower of the app and profile limits wins. For example, an app set to Act
+can list tabs in a Read profile but can't close them. Off hides a profile. Private windows are excluded.
+Reserve Developer for apps you trust with page JavaScript and sensitive network data. Restart the app
+after changing limits to refresh its tools.
 
 ## Build from source
 
-Solara is a native Swift app for Apple Silicon Macs running macOS 26 or later.
-Install Xcode, Python 3 and Node (see `.nvmrc`). Xcode resolves Swift packages.
-The app and release builds need no JavaScript dependency install.
+On a Mac that meets the requirements above, install Xcode, Python 3 and the Node version in
+[.nvmrc](.nvmrc). Run this from the root of a Git clone.
 
 ```sh
 scripts/agent/build-app --as dev
 ```
 
-Launch the Debug app hidden with a fresh data directory. Use the app path printed by the build.
-The usual path is shown here.
+The script looks for a matching prebuilt Chromium framework and prints the path to the Debug app.
+See the [engine guide](docs/engine-build.md) to supply your own framework.
+
+Debug needs a separate data directory. These commands launch the app in the background, check that it
+responds and quit it. Substitute the printed app path if yours differs.
 
 ```sh
 data="$(mktemp -d)/data"
@@ -88,22 +117,16 @@ scripts/agent/ac probe "$data" probe.hello
 scripts/agent/ac quit "$data"
 ```
 
-The build uses `SOLARACORE_FRAMEWORK` if set. Otherwise it looks for a matching prebuilt engine,
-then a matching local build. See [the engine guide](docs/engine-build.md) if neither is available.
+## Documentation
 
-For tests and Raycast TypeScript checks, use the Bun version in `package.json`.
-Run `bun install --frozen-lockfile`, `bun run typecheck` and `bun run test`.
+- [User guide](https://andrewbenson.github.io/solara/docs/) for imports, shortcuts, sync and settings
+- [Contributing](CONTRIBUTING.md) and [architecture](docs/agent-brief.md)
+- [Testing](docs/testing.md), including the Bun setup for tests and type checks
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for contributing, [docs/agent-brief.md](docs/agent-brief.md) for the architecture
-and hidden development instances, and [docs/releasing.md](docs/releasing.md) for signed releases.
-
-## License
-
-Solara as distributed, the app together with its engine, is licensed under the
-[GNU General Public License v3](LICENSE), because the engine is built with Helium's patches, which are GPL-3.0. Its
-own source files are under the [Apache License 2.0](LICENSE.Apache-2.0). It also builds on
-Chromium (BSD-3-Clause and others), ungoogled-chromium and a few Chromium Embedded Framework patches (BSD-3-Clause),
-and bundles uBlock Origin (GPL-3.0) and Sparkle (MIT), each under its own license. [NOTICE](NOTICE) has the full list
-and where each release's corresponding source is.
+## Credits and license
 
 Solara began from [Ardia](https://github.com/mantrakp04/ardia) by Mantra Patel (Apache-2.0); see NOTICE.
+
+Solara ships under the [GNU GPL v3](LICENSE) because its Chromium engine includes Helium's GPL-3.0 patches.
+Ardia's and Solara's own source files are under the [Apache License 2.0](LICENSE.Apache-2.0).
+[NOTICE](NOTICE) lists third-party licenses and explains where to find each release's corresponding source.

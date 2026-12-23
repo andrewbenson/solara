@@ -623,9 +623,9 @@ fi
 if [ "$unsigned" = 1 ]; then
   install_line="Apple Silicon, macOS 26 or later. Owner-only 0.0.x: ad hoc signed, without Developer ID or notarization. Sparkle updates are authenticated by the Solara EdDSA key. macOS may require Privacy & Security › Open Anyway for the first launch."
 elif [ "$notarize" = 1 ]; then
-  install_line="Apple Silicon, macOS 14 or later. Signed with Developer ID and notarized by Apple: download, drag it to Applications, open it."
+  install_line="Apple Silicon, macOS 26 or later. Signed with Developer ID and notarized by Apple: download, drag it to Applications, open it."
 else
-  install_line="Apple Silicon, macOS 14 or later. Signed with Developer ID but not notarized: on first launch macOS refuses to open it. Click Done, then System Settings › Privacy & Security › Open Anyway. Or run \`xattr -dr com.apple.quarantine /Applications/$product_name.app\`."
+  install_line="Apple Silicon, macOS 26 or later. Signed with Developer ID but not notarized: on first launch macOS refuses to open it. Click Done, then System Settings › Privacy & Security › Open Anyway. Or run \`xattr -dr com.apple.quarantine /Applications/$product_name.app\`."
 fi
 case "$engine_release" in engine-*) engine_tag="$engine_release" ;; *) engine_tag="v$engine_release" ;; esac
 source_line="This build's source, with the engine's patches and build scripts: https://github.com/$repo/tree/v$version (LICENSE and NOTICE there cover the licenses)."

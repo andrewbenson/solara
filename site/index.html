@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Solara, a browser for macOS</title>
-<meta name="description" content="A web browser for your Mac. Tabs in a sidebar, pages side by side, and nothing you do sent anywhere. No account, no AI features, no telemetry.">
+<meta name="description" content="A web browser for your Mac. Tabs in a sidebar, pages side by side, and no telemetry.">
 <meta name="theme-color" content="#1A0B3D">
 <meta property="og:title" content="Solara">
 <meta property="og:description" content="A web browser for your Mac. Tabs in a sidebar, pages side by side, and no telemetry.">
@@ -24,7 +24,7 @@
   <canvas class="wash" id="wash" aria-hidden="true"></canvas>
   <div class="hero-copy">
     <h1>Solara</h1>
-    <p class="tagline">A web browser for your Mac. Your tabs live in a sidebar, pages sit side by side, and nothing you do is sent anywhere.</p>
+    <p class="tagline">A web browser for your Mac. Keep tabs in a sidebar, view pages side by side and pick up a window on another Mac.</p>
     <div class="stage">
       <button type="button" class="mark" id="mark" aria-label="Play the sunrise again">
         <img class="sun" id="sun" src="images/sun.png" width="200" height="200" alt="">
@@ -80,8 +80,10 @@
     <dl>
       <div><dt>Command bar</dt><dd>Command-L finds tabs, bookmarks and history, or searches the web.</dd></div>
       <div><dt>Peek</dt><dd>Open a link over the page, then close it or keep it as a tab.</dd></div>
-      <div><dt>No account</dt><dd>Sync, if you turn it on, goes through a folder in your own iCloud Drive, end-to-end encrypted.</dd></div>
-      <div><dt>No telemetry</dt><dd>No usage data and no crash reports. Google's background services are compiled out of the engine, and uBlock Origin is built in.</dd></div>
+      <div><dt>No account</dt><dd>Sync, if you turn it on, goes through iCloud Drive or a folder you choose, end-to-end encrypted.</dd></div>
+      <div><dt>No telemetry</dt><dd>Solara sends no usage data or automatic crash reports. Google's background services are compiled out of the engine, and uBlock Origin is built in.</dd></div>
+      <div><dt>Picture in Picture</dt><dd>Turn on captions in a supported video and they follow it into the floating window.</dd></div>
+      <div><dt>Agents and Terminal</dt><dd>Give other apps or the terminal command access to selected profiles in <a href="docs/#cli">Settings › Agents</a>. Access starts off.</dd></div>
       <div><dt>Chrome extensions</dt><dd>Install them from the Chrome Web Store.</dd></div>
       <div><dt>Moving in</dt><dd>Bring bookmarks, history, passwords, cookies and tabs from Chrome, Safari, Firefox, Arc, Dia and more.</dd></div>
     </dl>
@@ -91,7 +93,7 @@
     <h2>Install</h2>
     <ol>
       <li><a href="https://github.com/andrewbenson/solara/releases/latest" class="dmg-link">Download the DMG</a>, open it, and drag Solara to Applications.</li>
-      <li>Solara updates itself. Choose Stable or Nightly in Settings › General › Update channel.</li>
+      <li>Solara updates itself. Choose Stable or Nightly in Settings › About › Update channel.</li>
     </ol>
     <p>Or install it with Homebrew:</p>
     <div class="command">

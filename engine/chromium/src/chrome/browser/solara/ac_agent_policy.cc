@@ -105,12 +105,12 @@ std::string ConsoleText(std::string_view source) {
     text = base::WriteJson(*parsed).value_or("");
   }
   re2::RE2::GlobalReplace(&text, *block, kHidden);
+  HideFields(text, false);
   re2::RE2::GlobalReplace(&text, *login, R"(\1[redacted]@)");
   re2::RE2::GlobalReplace(&text, *url, R"(\1?[redacted])");
   re2::RE2::GlobalReplace(&text, *relative, R"(\1[redacted])");
   re2::RE2::GlobalReplace(&text, *query, R"(\1[redacted])");
   re2::RE2::GlobalReplace(&text, *token, kHidden);
-  HideFields(text, false);
   HideRuns(text, *path);
   HideRuns(text, *run);
   return text;

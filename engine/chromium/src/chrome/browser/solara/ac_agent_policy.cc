@@ -1,5 +1,6 @@
 #include "chrome/browser/solara/ac_agent_policy.h"
 
+#include <algorithm>
 #include <utility>
 
 #include "base/base64.h"
@@ -17,6 +18,7 @@
 namespace solara {
 
 namespace {
+using Pattern = base::NoDestructor<re2::RE2>;
 constexpr char kHidden[] = "[redacted]";
 
 bool Sensitive(std::string_view name) {
@@ -35,18 +37,13 @@ bool Sensitive(std::string_view name) {
 }
 
 bool Token(std::string_view value) {
-  static const base::NoDestructor<re2::RE2> pattern(
+  static const Pattern pattern(
       R"((?i)@|[a-z0-9_+-]{20,}|[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]{6,}|(?:bearer|basic)\s+\S+)");
   return re2::RE2::PartialMatch(value, *pattern);
 }
 
-void HideFields(std::string& text, bool form) {
-  static constexpr char kField[] =
-      R"((?i)([\w.-]*(?:pass(?:word|wd|phrase)?|pwd|jwt|otp|token|secret|auth(?:orization)?|cookie|session|api[ _-]?key|private[ _-]?key|access[ _-]?key|credential|csrf|xsrf|signature|bearer|sid|pin|key)[\w.-]*["']?\s*[:=]\s*))";
-  static const base::NoDestructor<re2::RE2> part(base::StrCat({kField, R"([^\r\n&]*)"}));
-  static const base::NoDestructor<re2::RE2> line(base::StrCat({kField, R"([^\r\n]*)"}));
-  re2::RE2::GlobalReplace(&text, form ? *part : *line, R"(\1[redacted])");
-}
+constexpr char kField[] =
+    R"((?i)[\w.-]*(?:pass(?:word|wd|phrase)?|pwd|jwt|otp|token|secret|auth(?:orization)?|cookie|session|api[ _-]?key|private[ _-]?key|access[ _-]?key|credential|csrf|xsrf|signature|bearer|sid|pin|key)[\w.-]*["']?\s*[:=]\s*)";
 
 void Scrub(base::Value& value) {
   if (value.is_dict()) {
@@ -74,46 +71,53 @@ bool TokenRun(std::string_view run) {
   return run.size() >= 32 || digit || (upper && lower);
 }
 
-void HideRuns(std::string& text, const re2::RE2& pattern) {
-  std::string output;
-  std::string_view rest(text), found;
-  while (re2::RE2::PartialMatch(rest, pattern, &found)) {
-    size_t start = found.data() - rest.data();
-    output += rest.substr(0, start);
-    output += TokenRun(found) ? std::string_view(kHidden) : found;
-    rest.remove_prefix(start + found.size());
-  }
-  output += rest;
-  text = std::move(output);
-}
-
 std::string ConsoleText(std::string_view source) {
-  static const base::NoDestructor<re2::RE2> url(R"((://[^\s?#"']*)[?#][^\s"']*)");
-  static const base::NoDestructor<re2::RE2> relative(R"((/[^\s?#"']*[?#])[^\s"']+)");
-  static const base::NoDestructor<re2::RE2> query(R"(([?&#])[^\s"']*=[^\s"']*)");
-  static const base::NoDestructor<re2::RE2> login(R"((://)[^\s/?#@"']+@)");
-  static const base::NoDestructor<re2::RE2> token(
-      R"((?i)bearer\s+[^\s"']+|basic\s+[a-z0-9+/=]{12,}|eyj[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]*)");
-  static const base::NoDestructor<re2::RE2> block(R"((?s)-----BEGIN .*?(?:-----END [^\r\n]*|$))");
-  static const base::NoDestructor<re2::RE2> path(R"(([A-Za-z0-9+/=]{40,}))");
-  static const base::NoDestructor<re2::RE2> run(R"(([A-Za-z0-9_+=-]{20,}))");
+  static constexpr char kTail[] = R"(["']*(?:[?#=]["']*|[^\s"'])*)";
+  static const Pattern line(base::StrCat({kField, R"(([^\r\n]*))"}));
+  static const Pattern url(
+      base::StrCat({R"(://[^\s?#"']*[?#]()", kTail, ")"}));
+  static const Pattern relative(
+      base::StrCat({R"(/[^\s?#"']*[?#]()", kTail, ")"}));
+  static const Pattern query(
+      base::StrCat({R"([?&#]([^\s"']*=)", kTail, ")"}));
+  static const Pattern login(R"(://([^\s/?#@"':]*(?::[^\s/"']*)?)@)");
+  static const Pattern cut_login(R"(://([^\s/"']+)(?:@|$))");
+  static const Pattern quoted(
+      R"((?i)(?:bearer\s+|[?&#][^\s"']*=|/[^\s?#"']*[?#])("[^"\r\n]*"|'[^'\r\n]*'))");
+  static const Pattern token(
+      R"((?i)(bearer\s+(?:\S*bearer\s+)*["']*[^\s"']+|basic\s+[a-z0-9+/=]{12,}|eyj[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]*))");
+  static const Pattern block(R"((?s)(-----BEGIN .*?(?:-----END [^\r\n]*|$)))");
+  static const Pattern path(R"(([A-Za-z0-9+/=]{40,}))");
+  static const Pattern run(R"(([A-Za-z0-9_+=-]{20,}))");
   std::string text;
   base::TruncateUTF8ToByteSize(source, 16384, &text);
+  const auto& address = text.size() < source.size() ? cut_login : login;
   if (auto parsed = base::JSONReader::Read(text, base::JSON_PARSE_RFC);
       parsed && (parsed->is_dict() || parsed->is_list())) {
     Scrub(*parsed);
     text = base::WriteJson(*parsed).value_or("");
   }
-  re2::RE2::GlobalReplace(&text, *block, kHidden);
-  re2::RE2::GlobalReplace(&text, *login, R"(\1[redacted]@)");
-  HideFields(text, false);
-  re2::RE2::GlobalReplace(&text, *url, R"(\1?[redacted])");
-  re2::RE2::GlobalReplace(&text, *relative, R"(\1[redacted])");
-  re2::RE2::GlobalReplace(&text, *query, R"(\1[redacted])");
-  re2::RE2::GlobalReplace(&text, *token, kHidden);
-  HideRuns(text, *path);
-  HideRuns(text, *run);
-  return text;
+  std::string mask(text.size(), ' ');
+  for (const auto* pattern : {&url, &relative, &query, &address, &line,
+                              &quoted, &token, &block, &path, &run}) {
+    std::string_view rest(text), found;
+    while (re2::RE2::FindAndConsume(&rest, **pattern, &found)) {
+      if ((pattern == &path || pattern == &run) && !TokenRun(found))
+        continue;
+      size_t start = found.data() - text.data();
+      if (pattern == &url && mask[start - 1] != 'x')
+        mask[start - 1] = '?';
+      std::fill_n(mask.begin() + start, found.size(), 'x');
+    }
+  }
+  std::string output;
+  for (size_t i = 0; i < text.size(); ++i) {
+    if (mask[i] != 'x')
+      output += mask[i] == '?' ? '?' : text[i];
+    else if (i == 0 || mask[i - 1] != 'x')
+      output += kHidden;
+  }
+  return output;
 }
 
 bool NamesSecret(std::string_view text) {
@@ -331,7 +335,8 @@ std::optional<std::string> AgentBody(std::string_view text,
       trimmed.starts_with("["))
     return std::nullopt;
   std::string output(text);
-  HideFields(output, true);
+  static const Pattern part(base::StrCat({"(", kField, R"()[^\r\n&]*)"}));
+  re2::RE2::GlobalReplace(&output, *part, R"(\1[redacted])");
   if (output.size() > kAgentBytes)
     return std::nullopt;
   return output;

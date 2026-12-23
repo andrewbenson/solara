@@ -223,6 +223,9 @@ TEST(AgentPolicyTest, ConsoleTextHidesSecrets) {
            {R"({"password":"hidden1&hidden1","page":2})",
             R"({"page":2,"password":[redacted])"},
            {R"(sent {"password":"hidden1&hidden1"})", R"(sent {"password":[redacted])"},
+           {R"(Bearer "Bearer hidden1")", "[redacted]"},
+           {R"(?code="two hidden1")", "?[redacted]"},
+           {"https://a.test?email=me@a.test", "https://a.test?[redacted]"},
            {"sent Bearer hidden1 now", "sent [redacted] now"},
            {"GET https://a.test/x?hidden1 ok", "GET https://a.test/x?[redacted] ok"},
            {"GET https://a.test/x?q=1&hidden1#hidden1 ok", "GET https://a.test/x?[redacted] ok"},
@@ -239,9 +242,17 @@ TEST(AgentPolicyTest, ConsoleTextHidesSecrets) {
            {"/cb#code=hidden1&state=hidden1", "/cb#[redacted]"},
            {"?hidden1&state=hidden1", "?[redacted]"},
            {"clicked #menu, ready? yes", "clicked #menu, ready? yes"},
+           {"Server=tcp://db.example;Password=p@hidden1",
+            "Server=tcp://[redacted]"},
+           {"https://me:hidden1?x@a.test/", "https://[redacted]"},
+           {"https://me:hidden1#x@a.test/", "https://[redacted]"},
+           {"雪 🔑 password=秘密🌙", "雪 🔑 password=[redacted]"},
+           {"Bearer https://a.test/?token=hidden1 more", "[redacted]"},
+           {"aB3/aB3/aB3/aB3/aB3/aB3/aB3/aB3/aB3/aB3/-----BEGIN KEY-----hidden1",
+            "[redacted]"},
            {"https://me:hidden1@a.test/", "https://[redacted]@a.test/"},
-           {"https://me:hidden1!key=x@a.test/", "https://[redacted]@a.test/"},
-           {"https://hidden1key:x@a.test/", "https://[redacted]@a.test/"},
+           {"https://me:hidden1!key=x@a.test/", "https://[redacted]"},
+           {"https://hidden1key:x@a.test/", "https://[redacted]"},
            {"https://a.test/?password=hidden1@b hidden1", "https://a.test/?[redacted]"},
            {"-----BEGIN PRIVATE KEY-----\nhidden1\n-----END PRIVATE KEY----- ok", "[redacted]"},
            {"use internationalizationhelper", "use internationalizationhelper"},
@@ -266,6 +277,28 @@ TEST(AgentPolicyTest, ConsoleTextHidesSecrets) {
   EXPECT_EQ("loaded", (*previews)[0].GetString());
   EXPECT_EQ("[redacted]", (*previews)[2].GetString());
   EXPECT_EQ("[redacted]", (*previews)[3].GetString());
+}
+
+TEST(AgentPolicyTest, ConsoleTextLimits) {
+  std::string text;
+  std::string expected;
+  for (int i = 0; i < 2000; ++i) {
+    text += "/?a ";
+    expected += "/?[redacted] ";
+  }
+  base::ListValue args;
+  args.Append(base::DictValue().Set("value", text));
+  std::string prefix = "-----BEGIN DATA-----" + std::string(16328, ' ') +
+                       "-----END DATA-----\n";
+  ASSERT_EQ(16384u - 17, prefix.size());
+  args.Append(base::DictValue().Set("value", prefix + "password=hidden1秘密hidden2"));
+  args.Append(base::DictValue().Set("value", prefix + "https://me:hidden1@a.test/"));
+  auto previews = AgentPreviews(args);
+  ASSERT_TRUE(previews);
+  ASSERT_EQ(3u, previews->size());
+  EXPECT_EQ(expected.substr(0, 4096), (*previews)[0].GetString());
+  EXPECT_EQ("[redacted]\npassword=[redacted]", (*previews)[1].GetString());
+  EXPECT_EQ("[redacted]\nhttps://[redacted]", (*previews)[2].GetString());
 }
 
 TEST(AgentPolicyTest, DeveloperExpressionsOnlyOnNamedTool) {

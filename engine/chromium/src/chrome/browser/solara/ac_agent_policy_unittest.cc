@@ -220,13 +220,22 @@ TEST(AgentPolicyTest, ConsoleTextHidesSecrets) {
        std::vector<std::pair<std::string, std::string>>{
            {"loaded 3 items from www.example.test", "loaded 3 items from www.example.test"},
            {"token=hidden1", "token=[redacted]"},
-           {R"({"password":"hidden1"})", R"({"password":[redacted])"},
+           {R"({"password":"hidden1&hidden1","page":2})",
+            R"({"page":2,"password":[redacted])"},
+           {R"(sent {"password":"hidden1&hidden1"})", R"(sent {"password":[redacted])"},
            {"sent Bearer hidden1 now", "sent [redacted] now"},
            {"GET https://a.test/x?hidden1 ok", "GET https://a.test/x?[redacted] ok"},
-           {"GET https://a.test/x?q=hidden1&b=hidden1 ok",
-            "GET https://a.test/x?q=[redacted]&b=[redacted] ok"},
+           {"GET https://a.test/x?q=1&hidden1#hidden1 ok", "GET https://a.test/x?[redacted] ok"},
+           {"GET https://a.test/x#hidden1 ok", "GET https://a.test/x?[redacted] ok"},
+           {"GET /x?q=hidden1&hidden1 ok", "GET /x?q=[redacted] ok"},
            {"https://me:hidden1@a.test/", "https://[redacted]@a.test/"},
-           {"id abcdefghijklmnopqrstuvwxyz0123456789", "id [redacted]"}}) {
+           {"-----BEGIN PRIVATE KEY-----\nhidden1\n-----END PRIVATE KEY----- ok", "[redacted]"},
+           {"use internationalizationhelper", "use internationalizationhelper"},
+           {"id hidden1abcdefghijklmn", "id [redacted]"},
+           {"id aB3/aB3aB3aB3aB3/aB3aB3aB3aB3/aB3aB3aB3aB3", "id [redacted]"},
+           {"at /assets/scripts/components/navigation/index.js",
+            "at /assets/scripts/components/navigation/index.js"},
+           {"id abcdefghijklmnopqrstuvwxyzabcdefgh", "id [redacted]"}}) {
     base::ListValue args;
     args.Append(base::DictValue().Set("value", text));
     auto previews = AgentPreviews(args);
@@ -234,13 +243,15 @@ TEST(AgentPolicyTest, ConsoleTextHidesSecrets) {
     EXPECT_EQ(expected, (*previews)[0].GetString());
   }
   base::ListValue pair;
-  pair.Append(base::DictValue().Set("value", "access token:"));
+  pair.Append(base::DictValue().Set("value", "loaded"));
+  pair.Append(base::DictValue().Set("value", "the token is %s for %s"));
   pair.Append(base::DictValue().Set("value", "hidden1"));
-  pair.Append(base::DictValue().Set("value", "shown"));
+  pair.Append(base::DictValue().Set("value", "hidden2"));
   auto previews = AgentPreviews(pair);
   ASSERT_TRUE(previews);
-  EXPECT_EQ("[redacted]", (*previews)[1].GetString());
-  EXPECT_EQ("shown", (*previews)[2].GetString());
+  EXPECT_EQ("loaded", (*previews)[0].GetString());
+  EXPECT_EQ("[redacted]", (*previews)[2].GetString());
+  EXPECT_EQ("[redacted]", (*previews)[3].GetString());
 }
 
 TEST(AgentPolicyTest, DeveloperExpressionsOnlyOnNamedTool) {

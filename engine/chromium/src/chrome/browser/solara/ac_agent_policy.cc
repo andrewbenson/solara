@@ -40,33 +40,12 @@ bool Token(std::string_view value) {
   return re2::RE2::PartialMatch(value, *pattern);
 }
 
-void HideFields(std::string& text) {
-  static const base::NoDestructor<re2::RE2> field(
-      R"((?i)([\w.-]*(?:pass(?:word|wd|phrase)?|pwd|jwt|otp|token|secret|auth(?:orization)?|cookie|session|api[ _-]?key|private[ _-]?key|access[ _-]?key|credential|csrf|xsrf|signature|bearer|sid|pin|key)[\w.-]*["']?\s*[:=]\s*)[^\r\n&]*)");
-  re2::RE2::GlobalReplace(&text, *field, R"(\1[redacted])");
-}
-
-std::string ConsoleText(std::string_view source) {
-  static const base::NoDestructor<re2::RE2> query(R"(([?&#][^=&#\s"']*)=[^&#\s"']+)");
-  static const base::NoDestructor<re2::RE2> bare(R"((://[^\s?#"']*[?#])[^=&#\s"']+(&|#|\s|"|'|$))");
-  static const base::NoDestructor<re2::RE2> login(R"((://)[^\s/@"']+@)");
-  static const base::NoDestructor<re2::RE2> token(
-      R"((?i)bearer\s+[^\s"']+|basic\s+[a-z0-9+/=]{12,}|eyj[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]*|[a-z0-9_+-]{32,})");
-  std::string text;
-  base::TruncateUTF8ToByteSize(source, 16384, &text);
-  re2::RE2::GlobalReplace(&text, *login, R"(\1[redacted]@)");
-  re2::RE2::GlobalReplace(&text, *query, R"(\1=[redacted])");
-  re2::RE2::GlobalReplace(&text, *bare, R"(\1[redacted]\2)");
-  re2::RE2::GlobalReplace(&text, *token, kHidden);
-  HideFields(text);
-  return text;
-}
-
-bool NamesSecret(std::string_view text) {
-  text = base::TrimString(text, " \t\r\n:=", base::TRIM_ALL);
-  auto space = text.find_last_of(" \t\r\n");
-  auto word = space == std::string_view::npos ? text : text.substr(space + 1);
-  return !word.empty() && word.size() <= 64 && Sensitive(word);
+void HideFields(std::string& text, bool form) {
+  static constexpr char kField[] =
+      R"((?i)([\w.-]*(?:pass(?:word|wd|phrase)?|pwd|jwt|otp|token|secret|auth(?:orization)?|cookie|session|api[ _-]?key|private[ _-]?key|access[ _-]?key|credential|csrf|xsrf|signature|bearer|sid|pin|key)[\w.-]*["']?\s*[:=]\s*))";
+  static const base::NoDestructor<re2::RE2> part(base::StrCat({kField, R"([^\r\n&]*)"}));
+  static const base::NoDestructor<re2::RE2> line(base::StrCat({kField, R"([^\r\n]*)"}));
+  re2::RE2::GlobalReplace(&text, form ? *part : *line, R"(\1[redacted])");
 }
 
 void Scrub(base::Value& value) {
@@ -81,6 +60,68 @@ void Scrub(base::Value& value) {
     for (auto& item : value.GetList())
       Scrub(item);
   }
+}
+
+bool TokenRun(std::string_view run) {
+  bool digit = false, upper = false, lower = false;
+  for (char c : run) {
+    digit |= base::IsAsciiDigit(c);
+    upper |= base::IsAsciiUpper(c);
+    lower |= base::IsAsciiLower(c);
+  }
+  if (run.find('/') != std::string_view::npos)
+    return digit && upper && lower;
+  return run.size() >= 32 || digit || (upper && lower);
+}
+
+void HideRuns(std::string& text, const re2::RE2& pattern) {
+  std::string output;
+  std::string_view rest(text), found;
+  while (re2::RE2::PartialMatch(rest, pattern, &found)) {
+    size_t start = found.data() - rest.data();
+    output += rest.substr(0, start);
+    output += TokenRun(found) ? std::string_view(kHidden) : found;
+    rest.remove_prefix(start + found.size());
+  }
+  output += rest;
+  text = std::move(output);
+}
+
+std::string ConsoleText(std::string_view source) {
+  static const base::NoDestructor<re2::RE2> url(R"((://[^\s?#"']*)[?#][^\s"']*)");
+  static const base::NoDestructor<re2::RE2> query(R"(([?&][^=&#\s"']*)=[^\s"']*)");
+  static const base::NoDestructor<re2::RE2> login(R"((://)[^\s/@"']+@)");
+  static const base::NoDestructor<re2::RE2> token(
+      R"((?i)bearer\s+[^\s"']+|basic\s+[a-z0-9+/=]{12,}|eyj[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]*)");
+  static const base::NoDestructor<re2::RE2> block(R"((?s)-----BEGIN .*?(?:-----END [^\r\n]*|$))");
+  static const base::NoDestructor<re2::RE2> path(R"(([A-Za-z0-9+/=]{40,}))");
+  static const base::NoDestructor<re2::RE2> run(R"(([A-Za-z0-9_+=-]{20,}))");
+  std::string text;
+  base::TruncateUTF8ToByteSize(source, 16384, &text);
+  if (auto parsed = base::JSONReader::Read(text, base::JSON_PARSE_RFC);
+      parsed && (parsed->is_dict() || parsed->is_list())) {
+    Scrub(*parsed);
+    text = base::WriteJson(*parsed).value_or("");
+  }
+  re2::RE2::GlobalReplace(&text, *block, kHidden);
+  re2::RE2::GlobalReplace(&text, *login, R"(\1[redacted]@)");
+  re2::RE2::GlobalReplace(&text, *url, R"(\1?[redacted])");
+  re2::RE2::GlobalReplace(&text, *query, R"(\1=[redacted])");
+  re2::RE2::GlobalReplace(&text, *token, kHidden);
+  HideFields(text, false);
+  HideRuns(text, *path);
+  HideRuns(text, *run);
+  return text;
+}
+
+bool NamesSecret(std::string_view text) {
+  text = text.substr(0, 4096);
+  for (auto word : base::SplitStringPiece(text, " \t\r\n:=,;()[]{}\"'", base::TRIM_WHITESPACE,
+                                          base::SPLIT_WANT_NONEMPTY)) {
+    if (Sensitive(word))
+      return true;
+  }
+  return false;
 }
 
 bool WebSource(const std::string* source) {
@@ -288,7 +329,7 @@ std::optional<std::string> AgentBody(std::string_view text,
       trimmed.starts_with("["))
     return std::nullopt;
   std::string output(text);
-  HideFields(output);
+  HideFields(output, true);
   if (output.size() > kAgentBytes)
     return std::nullopt;
   return output;
@@ -344,7 +385,7 @@ std::optional<base::ListValue> AgentPreviews(const base::ListValue& args) {
     const auto* value = object.Find("value");
     std::string preview;
     const bool hide = secret;
-    secret = !hide && value && value->is_string() && NamesSecret(value->GetString());
+    secret = hide || (value && value->is_string() && NamesSecret(value->GetString()));
     if (hide)
       preview = kHidden;
     else if (subtype && *subtype == "node")
@@ -367,7 +408,7 @@ std::optional<base::ListValue> AgentPreviews(const base::ListValue& args) {
           auto* text = field.FindString("value");
           if (name && kind)
             preview += base::StrCat(
-                {" ", *name, ": ",
+                {" ", ConsoleText(*name), ": ",
                  text &&
                          (*kind == "string" || *kind == "number" ||
                           *kind == "boolean" || *kind == "bigint") &&

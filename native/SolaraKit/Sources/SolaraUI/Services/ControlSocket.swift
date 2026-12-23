@@ -359,6 +359,9 @@ public final class ControlSocket {
     }.map(\.id))
     if grant.registration != nil && available.isEmpty { fail(.denied); return }
     var plan = ControlPlan(handler: handler, args: request.arguments, state: snapshot, available: available, owner: client == "terminal")
+    plan.readable = Set(snapshot.profiles.values.filter {
+      policy.level(client: client, profile: $0, incognito: false) >= .read
+    }.map(\.id))
     do {
       let work = try plan.resolve()
       guard plan.profiles.isSubset(of: available) else {

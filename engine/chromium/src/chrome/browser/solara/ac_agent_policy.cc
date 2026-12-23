@@ -40,6 +40,35 @@ bool Token(std::string_view value) {
   return re2::RE2::PartialMatch(value, *pattern);
 }
 
+void HideFields(std::string& text) {
+  static const base::NoDestructor<re2::RE2> field(
+      R"((?i)([\w.-]*(?:pass(?:word|wd|phrase)?|pwd|jwt|otp|token|secret|auth(?:orization)?|cookie|session|api[ _-]?key|private[ _-]?key|access[ _-]?key|credential|csrf|xsrf|signature|bearer|sid|pin|key)[\w.-]*["']?\s*[:=]\s*)[^\r\n&]*)");
+  re2::RE2::GlobalReplace(&text, *field, R"(\1[redacted])");
+}
+
+std::string ConsoleText(std::string_view source) {
+  static const base::NoDestructor<re2::RE2> query(R"(([?&#][^=&#\s"']*)=[^&#\s"']+)");
+  static const base::NoDestructor<re2::RE2> bare(R"((://[^\s?#"']*[?#])[^=&#\s"']+(&|#|\s|"|'|$))");
+  static const base::NoDestructor<re2::RE2> login(R"((://)[^\s/@"']+@)");
+  static const base::NoDestructor<re2::RE2> token(
+      R"((?i)bearer\s+[^\s"']+|basic\s+[a-z0-9+/=]{12,}|eyj[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]*|[a-z0-9_+-]{32,})");
+  std::string text;
+  base::TruncateUTF8ToByteSize(source, 16384, &text);
+  re2::RE2::GlobalReplace(&text, *login, R"(\1[redacted]@)");
+  re2::RE2::GlobalReplace(&text, *query, R"(\1=[redacted])");
+  re2::RE2::GlobalReplace(&text, *bare, R"(\1[redacted]\2)");
+  re2::RE2::GlobalReplace(&text, *token, kHidden);
+  HideFields(text);
+  return text;
+}
+
+bool NamesSecret(std::string_view text) {
+  text = base::TrimString(text, " \t\r\n:=", base::TRIM_ALL);
+  auto space = text.find_last_of(" \t\r\n");
+  auto word = space == std::string_view::npos ? text : text.substr(space + 1);
+  return !word.empty() && word.size() <= 64 && Sensitive(word);
+}
+
 void Scrub(base::Value& value) {
   if (value.is_dict()) {
     for (auto [key, item] : value.GetDict()) {
@@ -187,7 +216,12 @@ std::optional<base::DictValue> AgentRequest(const base::DictValue& params,
     for (auto pair : base::SplitStringPiece(
              url.query(), "&", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL)) {
       safe += separator;
-      safe += pair.substr(0, pair.find('='));
+      auto end = pair.find('=');
+      auto name = pair.substr(0, end);
+      safe += end == std::string_view::npos ||
+                      Token(base::UnescapeBinaryURLComponent(name))
+                  ? std::string_view(kHidden)
+                  : name;
       safe += "=[redacted]";
       separator = '&';
     }
@@ -253,10 +287,8 @@ std::optional<std::string> AgentBody(std::string_view text,
   if (json || type == "text/json" || trimmed.starts_with("{") ||
       trimmed.starts_with("["))
     return std::nullopt;
-  static const base::NoDestructor<re2::RE2> field(
-      R"((?i)([\w.-]*(?:pass(?:word|wd|phrase)?|pwd|jwt|otp|token|secret|auth(?:orization)?|cookie|session|api[ _-]?key|private[ _-]?key|access[ _-]?key|credential|csrf|xsrf|signature|bearer|sid|pin|key)[\w.-]*["']?\s*[:=]\s*)[^\r\n&]*)");
   std::string output(text);
-  re2::RE2::GlobalReplace(&output, *field, R"(\1[redacted])");
+  HideFields(output);
   if (output.size() > kAgentBytes)
     return std::nullopt;
   return output;
@@ -302,6 +334,7 @@ std::optional<base::ListValue> AgentPreviews(const base::ListValue& args) {
   if (args.size() > 8192)
     return std::nullopt;
   size_t bytes = 32768;
+  bool secret = false;
   for (const auto& arg : args) {
     if (!arg.is_dict())
       return std::nullopt;
@@ -310,10 +343,14 @@ std::optional<base::ListValue> AgentPreviews(const base::ListValue& args) {
     const auto* type = object.FindString("type");
     const auto* value = object.Find("value");
     std::string preview;
-    if (subtype && *subtype == "node")
+    const bool hide = secret;
+    secret = !hide && value && value->is_string() && NamesSecret(value->GetString());
+    if (hide)
+      preview = kHidden;
+    else if (subtype && *subtype == "node")
       preview = "[element]";
     else if (value && !value->is_dict() && !value->is_list())
-      preview = value->is_string() ? value->GetString()
+      preview = value->is_string() ? ConsoleText(value->GetString())
                                    : base::WriteJson(*value).value_or("null");
     else if (auto* scalar = object.FindString("unserializableValue"))
       preview = *scalar;
@@ -335,7 +372,7 @@ std::optional<base::ListValue> AgentPreviews(const base::ListValue& args) {
                          (*kind == "string" || *kind == "number" ||
                           *kind == "boolean" || *kind == "bigint") &&
                          !Sensitive(*name)
-                     ? *text
+                     ? ConsoleText(*text)
                      : "[…]"});
         }
       }

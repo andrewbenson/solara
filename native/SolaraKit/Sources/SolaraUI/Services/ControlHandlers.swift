@@ -51,6 +51,7 @@ struct ControlPlan {
   let state: BrowserState
   let available: Set<String>
   let owner: Bool
+  var readable = Set<String>()
   var profiles = Set<String>()
   var receipt: JSONObject = ["success": true]
   var focus: String? = nil
@@ -92,7 +93,9 @@ struct ControlPlan {
       if handler.pageTool && id.isEmpty { throw ControlRefusal.invalid_arguments }
       if !id.isEmpty {
         let target = try tab(id)
-        guard available.contains(target.profileId) else { throw ControlRefusal.not_found }
+        guard available.contains(target.profileId) else {
+          throw readable.contains(target.profileId) ? ControlRefusal.denied : .not_found
+        }
       }
       let page = try ControlPage(state, tabID: id.isEmpty ? nil : id)
       profiles.insert(page.profile.id)

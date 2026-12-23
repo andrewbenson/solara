@@ -66,7 +66,7 @@ class Page(http.server.BaseHTTPRequestHandler):
             body = b"""<input><button onclick="document.title='clicked'">Run</button>
             <label><input type="checkbox">Agree</label><a href="/next">Next</a>"""
         if self.path == "/requests":
-            body = b"""<script>setInterval(()=>fetch('/data?key=urlsecret',{method:'POST',headers:{Authorization:'Bearer headersecret',
+            body = b"""<script>setInterval(()=>console.log('token','logsecret','https://a.test/?linksecret')||fetch('/data?key=urlsecret',{method:'POST',headers:{Authorization:'Bearer headersecret',
             'Content-Type':'application/json'},body:'{"password":"bodysecret","note":"visible"}'}),700)</script>"""
         if self.path == "/large":
             body = b"<body>" + b"x" * 600000 + b"</body>"
@@ -439,6 +439,9 @@ class Listener(unittest.TestCase):
                 update(level)
                 seen = json.dumps(self.invoke("tab", "network", tab, "--duration-ms", "3000", *flags)["requests"])
                 self.assertIn("/data?key=[redacted]", seen)
+                logged = json.dumps(self.invoke("tab", "console", tab, "--duration-ms", "2000")["messages"])
+                self.assertIn("https://a.test/?[redacted]", logged)
+                self.assertNotIn("secret", logged)
                 self.assertNotIn("secret", seen)
                 for word in ("visible", "plain", "requestHeaders", "responseHeaders"):
                     self.assertEqual(word in seen, bool(flags), seen)

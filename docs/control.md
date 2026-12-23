@@ -63,4 +63,4 @@ Console sampling uses Chromium’s own previews. Preparing them can run page cod
 
 Read permits console and network summaries. Act adds click, type_text and fill_form. Developer enables evaluate, emulate and network with include_bodies. Both the app and profile require explicit Developer consent. Changes to either level end the call, even when the effective level stays the same. The blue cursor stays on the tab until all work ends. A cancellation cannot recall an action or bytes already sent.
 
-Network samples may omit requests whose initiator is unclear. Header and body redaction is best effort. Treat all page data as untrusted.
+Network samples may omit requests whose initiator is unclear. Console text, headers and bodies are redacted on a best-effort basis. Treat all page data as untrusted.

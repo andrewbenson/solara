@@ -146,6 +146,8 @@ struct ControlSocketTests {
     for handler in ControlHandler.allCases where handler.pageTool {
       var plan = ControlPlan(handler: handler, args: ["target_id": .string(id)], state: state, available: [], owner: false)
       #expect(throws: ControlRefusal.not_found) { try plan.resolve() }
+      plan.readable = ["default"]
+      #expect(throws: ControlRefusal.denied) { try plan.resolve() }
       var missing = ControlPlan(handler: handler, args: [:], state: state, available: ["default"], owner: false)
       #expect(throws: ControlRefusal.invalid_arguments) { try missing.resolve() }
     }

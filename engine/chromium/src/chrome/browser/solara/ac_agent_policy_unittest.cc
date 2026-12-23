@@ -1,5 +1,9 @@
 #include "chrome/browser/solara/ac_agent_policy.h"
 
+#include <string>
+#include <utility>
+#include <vector>
+
 #include "base/json/json_writer.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -177,13 +181,66 @@ TEST(AgentPolicyTest, AllArgumentsWithoutElementData) {
                   .Set("subtype", "node")
                   .Set("description", "private")
                   .Set("value", "private"));
-  args.Append(base::DictValue().Set("value", std::string(4100, 'a')));
+  std::string words;
+  while (words.size() < 4100)
+    words += "word ";
+  args.Append(base::DictValue().Set("value", words));
   auto previews = AgentPreviews(args);
   ASSERT_TRUE(previews);
   ASSERT_EQ(3u, previews->size());
   EXPECT_EQ("42", (*previews)[0].GetString());
   EXPECT_EQ("[element]", (*previews)[1].GetString());
   EXPECT_EQ(4096u, (*previews)[2].GetString().size());
+}
+
+TEST(AgentPolicyTest, QueryPartsWithoutPlainNamesAreHidden) {
+  constexpr char kSecret[] = "abcdefghijk1234567890";
+  for (const auto& [query, expected] :
+       std::vector<std::pair<std::string, std::string>>{
+           {std::string("?") + kSecret, "?[redacted]=[redacted]"},
+           {"?short", "?[redacted]=[redacted]"},
+           {std::string("?a=1&") + kSecret, "?a=[redacted]&[redacted]=[redacted]"},
+           {"?%61bcdefghijk1234567890", "?[redacted]=[redacted]"},
+           {"?%61bcdefghijk1234567890=1", "?[redacted]=[redacted]"},
+           {"?page=2", "?page=[redacted]"}}) {
+    base::DictValue params;
+    params.Set("frameId", "main");
+    params.SetByDottedPath("initiator.type", "parser");
+    params.SetByDottedPath("initiator.url", "https://example.test/");
+    params.SetByDottedPath("request.method", "GET");
+    params.SetByDottedPath("request.url", "https://example.test/" + query);
+    auto request = AgentRequest(params, "main");
+    ASSERT_TRUE(request);
+    EXPECT_EQ("https://example.test/" + expected, *request->FindString("url"));
+  }
+}
+
+TEST(AgentPolicyTest, ConsoleTextHidesSecrets) {
+  for (const auto& [text, expected] :
+       std::vector<std::pair<std::string, std::string>>{
+           {"loaded 3 items from www.example.test", "loaded 3 items from www.example.test"},
+           {"token=hidden1", "token=[redacted]"},
+           {R"({"password":"hidden1"})", R"({"password":[redacted])"},
+           {"sent Bearer hidden1 now", "sent [redacted] now"},
+           {"GET https://a.test/x?hidden1 ok", "GET https://a.test/x?[redacted] ok"},
+           {"GET https://a.test/x?q=hidden1&b=hidden1 ok",
+            "GET https://a.test/x?q=[redacted]&b=[redacted] ok"},
+           {"https://me:hidden1@a.test/", "https://[redacted]@a.test/"},
+           {"id abcdefghijklmnopqrstuvwxyz0123456789", "id [redacted]"}}) {
+    base::ListValue args;
+    args.Append(base::DictValue().Set("value", text));
+    auto previews = AgentPreviews(args);
+    ASSERT_TRUE(previews);
+    EXPECT_EQ(expected, (*previews)[0].GetString());
+  }
+  base::ListValue pair;
+  pair.Append(base::DictValue().Set("value", "access token:"));
+  pair.Append(base::DictValue().Set("value", "hidden1"));
+  pair.Append(base::DictValue().Set("value", "shown"));
+  auto previews = AgentPreviews(pair);
+  ASSERT_TRUE(previews);
+  EXPECT_EQ("[redacted]", (*previews)[1].GetString());
+  EXPECT_EQ("shown", (*previews)[2].GetString());
 }
 
 TEST(AgentPolicyTest, DeveloperExpressionsOnlyOnNamedTool) {

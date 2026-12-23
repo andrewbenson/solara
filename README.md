@@ -65,7 +65,7 @@ If you used 0.0.1, install 0.1.0 from the DMG over it. 0.1.0 has a new app ident
 0.0.1's tabs and data aren't brought over. From 0.1.0 on, updates install themselves.
 
 Solara uses [Sparkle](https://sparkle-project.org) to install updates from GitHub Releases. Choose Stable or Nightly
-in Settings › General › Update channel. Stable receives stable releases. Nightly receives newer prereleases and
+in Settings › About › Update channel. Stable receives stable releases. Nightly receives newer prereleases and
 stable releases. Switching back to Stable waits for a newer stable build; it does not downgrade.
 
 ## Build from source

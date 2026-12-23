@@ -268,7 +268,7 @@ fi
 is_version "$version" || fail "bad version: $version"
 case $url in
   file://*) ;;
-  *) [ -n "$pinned_sha" ] || fail "no --sha256: install the $command command from $product (Settings › Advanced), which pins its digest" ;;
+  *) [ -n "$pinned_sha" ] || fail "no --sha256: install the $command command from $product (Settings › Agents), which pins its digest" ;;
 esac
 printf 'version %s\n' "$version"
 check_bin_free

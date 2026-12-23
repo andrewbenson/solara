@@ -616,7 +616,7 @@ fi
 
 echo "==> Release notes"
 if [ "$channel" = nightly ]; then
-  updates_line="A nightly: every fix the day it lands, tested less than a stable release. It updates to newer nightlies and stables ($product_name › Check for Updates…); Settings › General › Update channel switches back to Stable, which never downgrades. Every release's notes: $notes_page"
+  updates_line="A nightly: every fix the day it lands, tested less than a stable release. It updates to newer nightlies and stables ($product_name › Check for Updates…); Settings › About › Update channel switches back to Stable, which never downgrades. Every release's notes: $notes_page"
 else
   updates_line="Earlier versions update automatically ($product_name › Check for Updates…). Every release's notes: $notes_page"
 fi

@@ -89,7 +89,8 @@ void HideRuns(std::string& text, const re2::RE2& pattern) {
 
 std::string ConsoleText(std::string_view source) {
   static const base::NoDestructor<re2::RE2> url(R"((://[^\s?#"']*)[?#][^\s"']*)");
-  static const base::NoDestructor<re2::RE2> query(R"(([?&][^=&#\s"']*)=[^\s"']*)");
+  static const base::NoDestructor<re2::RE2> relative(R"((/[^\s?#"']*[?#])[^\s"']+)");
+  static const base::NoDestructor<re2::RE2> query(R"(([?&#])[^\s"']*=[^\s"']*)");
   static const base::NoDestructor<re2::RE2> login(R"((://)[^\s/@"']+@)");
   static const base::NoDestructor<re2::RE2> token(
       R"((?i)bearer\s+[^\s"']+|basic\s+[a-z0-9+/=]{12,}|eyj[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]*)");
@@ -106,7 +107,8 @@ std::string ConsoleText(std::string_view source) {
   re2::RE2::GlobalReplace(&text, *block, kHidden);
   re2::RE2::GlobalReplace(&text, *login, R"(\1[redacted]@)");
   re2::RE2::GlobalReplace(&text, *url, R"(\1?[redacted])");
-  re2::RE2::GlobalReplace(&text, *query, R"(\1=[redacted])");
+  re2::RE2::GlobalReplace(&text, *relative, R"(\1[redacted])");
+  re2::RE2::GlobalReplace(&text, *query, R"(\1[redacted])");
   re2::RE2::GlobalReplace(&text, *token, kHidden);
   HideFields(text, false);
   HideRuns(text, *path);

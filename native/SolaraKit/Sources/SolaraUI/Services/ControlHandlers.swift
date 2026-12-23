@@ -9,13 +9,22 @@ enum ControlHandler: String, CaseIterable {
   case pin_tab, unpin_tab, close_duplicates, sleep_idle, new_window, close_window, move_tab, switch_profile, sidebar_edit, delete_group, delete_folder
   case list_bookmarks, add_bookmark, move_bookmark, rename_bookmark, remove_bookmark
   case list_downloads, pause_download, resume_download, cancel_download
+  case click, type_text, fill_form, console, network, evaluate, emulate
   case config_get, config_list, config_set, bug
+
+  var pageTool: Bool {
+    switch self {
+    case .click, .type_text, .fill_form, .console, .network, .evaluate, .emulate: true
+    default: false
+    }
+  }
 
   var ownerOnly: Bool { self == .config_get || self == .config_list || self == .config_set || self == .bug }
 
   var minimum: AgentAccess {
     switch self {
-    case .current_url, .current_text, .list_tabs, .list_windows, .list_profiles, .list_sidebar, .list_pins, .search_history, .find,
+    case .evaluate, .emulate: .developer
+    case .console, .network, .current_url, .current_text, .list_tabs, .list_windows, .list_profiles, .list_sidebar, .list_pins, .search_history, .find,
       .read_tab, .screenshot_tab, .list_bookmarks, .list_downloads, .config_get, .config_list, .bug: .read
     default: .act
     }
@@ -74,12 +83,13 @@ struct ControlPlan {
 
   mutating func resolve() throws -> Work {
     guard owner || !handler.ownerOnly else { throw ControlRefusal.denied }
-    let id = args["id"]?.string ?? ""
+    let id = args[handler.pageTool ? "target_id" : "id"]?.string ?? ""
     let wantsFocus = args["focus"]?.bool == true
     let destination = args["window"]?.string
     if let raw = args["url"]?.string { try validateURL(raw) }
     switch handler {
-    case .current_url, .current_text, .read_tab, .screenshot_tab:
+    case .current_url, .current_text, .read_tab, .screenshot_tab, .click, .type_text, .fill_form, .console, .network, .evaluate, .emulate:
+      if handler.pageTool && id.isEmpty { throw ControlRefusal.invalid_arguments }
       if !id.isEmpty {
         let target = try tab(id)
         guard available.contains(target.profileId) else { throw ControlRefusal.not_found }

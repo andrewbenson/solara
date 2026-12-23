@@ -48,6 +48,14 @@ public struct AgentPolicy: Codable, Sendable {
     return min(entry.level, grant.cap)
   }
 
+  package func allowsContinuation(from previous: AgentPolicy, client: String, profile: Profile) -> Bool {
+    guard level(client: client, profile: profile, incognito: false) > .off,
+      previous.level(client: client, profile: profile, incognito: false) > .off,
+      let old = previous.profiles[profile.id], let current = profiles[profile.id],
+      let before = previous.clients[client], let after = clients[client] else { return false }
+    return current.level >= old.level && after.cap >= before.cap
+  }
+
   public func level(for profile: Profile) -> AgentAccess {
     guard let entry = profiles[profile.id], entry.createdAt == profile.createdAt else { return .off }
     return entry.level

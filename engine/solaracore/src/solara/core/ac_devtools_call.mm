@@ -3,6 +3,7 @@
 #include "solara/core/ac_devtools_call.h"
 
 #include <map>
+#include <set>
 #include <utility>
 
 #include "base/containers/span.h"
@@ -11,6 +12,7 @@
 #include "base/json/json_writer.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/no_destructor.h"
 #include "base/task/single_thread_task_runner.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/devtools_agent_host_client.h"
@@ -29,6 +31,11 @@ void Answer(DevToolsReply reply,
       FROM_HERE, base::BindOnce(std::move(reply), std::move(result), std::move(error)));
 }
 
+std::set<content::DevToolsAgentHostClient*>& OwnClients() {
+  static base::NoDestructor<std::set<content::DevToolsAgentHostClient*>> clients;
+  return *clients;
+}
+
 class DevToolsCaller : public content::DevToolsAgentHostClient,
                        public content::WebContentsUserData<DevToolsCaller> {
  public:
@@ -36,8 +43,11 @@ class DevToolsCaller : public content::DevToolsAgentHostClient,
     if (host_) {
       host_->DetachClient(this);
     }
+    OwnClients().erase(this);
     FailAll("the tab is gone");
   }
+
+  bool attached() const { return !!host_; }
 
   void Call(const std::string& method,
             base::DictValue params,
@@ -148,7 +158,9 @@ class DevToolsCaller : public content::DevToolsAgentHostClient,
   }
 
   explicit DevToolsCaller(content::WebContents* contents)
-      : content::WebContentsUserData<DevToolsCaller>(*contents) {}
+      : content::WebContentsUserData<DevToolsCaller>(*contents) {
+    OwnClients().insert(this);
+  }
 
   void FailAll(const std::string& why) {
     std::map<int, DevToolsReply> pending = std::move(pending_);
@@ -182,6 +194,15 @@ void CallDevTools(content::WebContents* contents,
   DevToolsCaller::CreateForWebContents(contents);
   DevToolsCaller::FromWebContents(contents)->Call(method, std::move(params), timeout,
                                                   std::move(reply));
+}
+
+bool IsOwnDevToolsClient(content::DevToolsAgentHostClient* client) {
+  return OwnClients().contains(client);
+}
+
+bool OwnDevToolsAttached(content::WebContents* contents) {
+  auto* caller = DevToolsCaller::FromWebContents(contents);
+  return caller && caller->attached();
 }
 
 }

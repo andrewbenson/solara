@@ -5,7 +5,42 @@ import SolaraStore
 
 @MainActor
 public final class ControlSocket {
-  public typealias TextReader = @MainActor (String, @escaping @MainActor (String?) -> Void) -> Void
+  @MainActor
+  public final class TextRequest {
+    public let tabId: String
+    private var cancelled = false
+    private let permitted: @MainActor () -> Bool
+    public var documentCurrent: @MainActor () -> Bool = { true }
+
+    init(tabId: String, permitted: @escaping @MainActor () -> Bool) {
+      self.tabId = tabId
+      self.permitted = permitted
+    }
+
+    func cancel() { cancelled = true }
+
+    public func canIssue() -> Bool {
+      !cancelled && permitted() && documentCurrent() && !cancelled
+    }
+  }
+
+  public typealias ToolRunner = @MainActor (String, JSONObject, AgentAccess, String, Int,
+    @escaping @MainActor () -> Bool, @escaping @MainActor (String) -> Void) -> Void
+
+  public struct ToolTarget {
+    let current: @MainActor () -> Bool
+    let run: ToolRunner
+
+    public init(current: @escaping @MainActor () -> Bool, run: @escaping ToolRunner) {
+      self.current = current
+      self.run = run
+    }
+  }
+
+  public var toolTarget: @MainActor (String, String, Profile) -> ToolTarget? = { _, _, _ in nil }
+  public var cancelTool: @MainActor (String) -> Void = { _ in }
+
+  public typealias TextReader = @MainActor (TextRequest, @escaping @MainActor (String?) -> Void) -> Void
   public static let textLimit = 524288
   private let grants: AgentGrants
   private let wire: ControlWire
@@ -73,6 +108,12 @@ public final class ControlSocket {
     } catch {
       stop()
       throw error
+    }
+  }
+
+  public func recheckPages() {
+    for connection in connections.values where connection.working && !connection.allowed() {
+      closeConnection(connection)
     }
   }
 
@@ -211,6 +252,28 @@ public final class ControlSocket {
     var buffer = Data()
     var length: Int?
     var dispatched = false
+    private var activity: UUID?
+    var working: Bool { activity != nil }
+    private var cancel: (@MainActor (String) -> Void)?
+
+    @discardableResult
+    func beginWork(tabId: String, cancel: (@MainActor (String) -> Void)? = nil) -> String {
+      precondition(activity == nil)
+      let token = AgentActivity.begin(tabId: tabId)
+      activity = token
+      self.cancel = cancel
+      return token.uuidString
+    }
+
+    @discardableResult
+    func endWork(_ lease: String? = nil) -> Bool {
+      guard let token = activity, lease == nil || token.uuidString == lease else { return false }
+      activity = nil
+      AgentActivity.end(token)
+      cancel?(token.uuidString)
+      cancel = nil
+      return true
+    }
 
     init(_ fd: Int32, deadline: DispatchTime) {
       self.fd = fd
@@ -222,6 +285,7 @@ public final class ControlSocket {
   private func closeConnection(_ connection: Connection) {
     guard connections[connection.fd] === connection else { return }
     connections[connection.fd] = nil
+    connection.endWork()
     connection.timer.cancel()
     connection.reader.cancel()
     shutdown(connection.fd, SHUT_RDWR)
@@ -262,7 +326,7 @@ public final class ControlSocket {
     if request.command == "_mcp_tools" {
       guard grant.registration != nil else { fail(.denied); return }
       let level = snapshot.profiles.values.map { policy.level(client: client, profile: $0, incognito: false) }.max() ?? .off
-      let tools = ControlHandler.allCases.filter { !$0.ownerOnly && $0.minimum <= level }
+      let tools = ControlHandler.allCases.filter { wire.enabled($0) && !$0.ownerOnly && $0.minimum <= level }
       reply(request.id, c, result: ["tools": JSONValue(tools.map(\.rawValue))])
       return
     }
@@ -307,13 +371,19 @@ public final class ControlSocket {
       }
       let profiles = plan.authorizedProfiles
       let shared = plan.usesEngineProfiles
-      c.allowed = { [weak self, weak c] in
+      let permitted: @MainActor (Bool) -> Bool = { [weak self, weak c] samePage in
         guard let self, let c, self.connections[c.fd] === c, self.keys[client] == request.key,
           DispatchTime.now() < c.deadline, let state = self.state() else { return false }
         let live = self.grants.read()
         guard live.enabled, let grant = live.clients[client], grant.registration == self.registrations[client], grant.cap >= request.access else { return false }
         if case .page(let page) = work {
-          guard let current = try? ControlPage(state, tabID: request.arguments["id"]?.string), page.matches(current) else { return false }
+          guard let current = try? ControlPage(state, tabID: request.tabID), samePage ? page.matches(current) : page.sharesTab(current),
+            state.windows[page.window]?.profileId == snapshot.windows[page.window]?.profileId,
+            state.windows[page.window]?.createdAt == snapshot.windows[page.window]?.createdAt,
+            live.allowsContinuation(from: policy, client: client, profile: current.profile),
+            live.level(for: current.profile) == policy.level(for: page.profile), grant.cap == policy.clients[client]?.cap,
+            request.tabID == nil || (state.windows[page.window]?.tabIds.contains(page.id) == true && state.windows[page.window]?.isSmall == false)
+          else { return false }
         }
         if shared {
           let engines = Set(profiles.map(snapshot.engineProfile))
@@ -326,9 +396,16 @@ public final class ControlSocket {
           return live.level(client: client, profile: profile, incognito: false) >= request.access
         }
       }
+      c.allowed = { permitted(true) }
       guard c.allowed() else { closeConnection(c); return }
       switch work {
-      case .page(let page): serve(page, request, c)
+      case .page(let page):
+        if handler.pageTool {
+          let level = policy.level(client: client, profile: page.profile, incognito: false)
+          try serveTool(page, request, c, level: level, permitted: permitted)
+        } else {
+          serve(page, request, c)
+        }
       case .listing(let ids, let blocked):
         let result = try plan.listing(ids, blocked: blocked, history: history)
         guard request.arguments["memory"] == true, let tabs = result["tabs"]?.array else {
@@ -428,20 +505,49 @@ public final class ControlSocket {
     }
   }
 
+  private func serveTool(_ page: ControlPage, _ request: ControlWire.Request, _ c: Connection, level: AgentAccess,
+    permitted: @escaping @MainActor (Bool) -> Bool) throws {
+    guard let target = toolTarget(page.id, page.window, page.profile) else { throw ControlRefusal.not_found }
+    let approved: @MainActor () -> Bool = { permitted(true) && target.current() }
+    guard approved() else { closeConnection(c); return }
+    c.allowed = { request.access == .act ? permitted(false) : approved() }
+    var arguments = request.arguments
+    arguments["target_id"] = nil
+    let lease = c.beginWork(tabId: page.id, cancel: cancelTool)
+    let now = DispatchTime.now().uptimeNanoseconds
+    guard c.deadline.uptimeNanoseconds > now else { closeConnection(c); return }
+    let remaining = Int((c.deadline.uptimeNanoseconds - now) / 1_000_000)
+    guard remaining > 0 else { closeConnection(c); return }
+    target.run(request.command, arguments, level, lease, remaining, approved) { [weak self, weak c] raw in
+      guard let self, let c, self.connections[c.fd] === c, c.endWork(lease) else { return }
+      guard c.allowed() else { self.closeConnection(c); return }
+      do {
+        self.reply(request.id, c, result: try self.wire.toolResult(raw, for: request))
+      } catch {
+        self.reply(request.id, c, error: error as? ControlRefusal ?? .denied)
+      }
+    }
+  }
+
   private func serve(_ page: ControlPage, _ request: ControlWire.Request, _ c: Connection) {
     guard page.url.unicodeScalars.count <= 8192 else { reply(request.id, c, error: .too_large); return }
     switch request.command {
     case "current_url": reply(request.id, c, result: ["url": .string(page.url)])
     case "screenshot_tab":
+      let lease = c.beginWork(tabId: page.id)
       picture(page.id) { [weak self, weak c] data in
-        guard let self, let c else { return }
+        guard let self, let c, self.connections[c.fd] === c, c.endWork(lease) else { return }
         guard let data else { self.reply(request.id, c, error: .no_page); return }
         guard data.count <= 2097152 else { self.reply(request.id, c, error: .too_large); return }
         self.reply(request.id, c, result: ["mimeType": "image/png", "data": .string(data.base64EncodedString())])
       }
     default:
-      text(page.id) { [weak self, weak c] value in
-        guard let self, let c else { return }
+      let permitted = c.allowed
+      let read = TextRequest(tabId: page.id, permitted: permitted)
+      c.allowed = { permitted() && read.documentCurrent() }
+      let lease = c.beginWork(tabId: page.id, cancel: { _ in read.cancel() })
+      text(read) { [weak self, weak c] value in
+        guard let self, let c, self.connections[c.fd] === c, c.endWork(lease) else { return }
         guard let value else { self.reply(request.id, c, error: .no_page); return }
         let prefix = value.utf8.prefix(Self.textLimit)
         var end = prefix.endIndex
@@ -472,6 +578,7 @@ public final class ControlSocket {
   }
 
   private func flush(_ c: Connection) {
+    guard connections[c.fd] === c else { return }
     guard DispatchTime.now() < c.deadline, c.allowed() else { closeConnection(c); return }
     let n = c.buffer.withUnsafeBytes { write(c.fd, $0.baseAddress, $0.count) }
     if n > 0 { c.buffer.removeFirst(n) }

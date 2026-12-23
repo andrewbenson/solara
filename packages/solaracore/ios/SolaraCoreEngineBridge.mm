@@ -204,6 +204,7 @@ void InstallSink() {
 }
 
 + (void)call:(NSString *)name profile:(NSString *)profile args:(NSString *)args completion:(void (^)(NSString *))completion {
+  if ([name isEqualToString:@"ac_agent_document_v1"] || [name isEqualToString:@"ac_agent_tools_v2"] || [name isEqualToString:@"ac_agent_cancel_v1"]) return completion(JSON(@{@"error" : @"requires a live tab"}));
   if ([name isEqualToString:@"ac_passwords_sync_get_decryptor_v1"])
     return completion(JSON(@{@"error" : @"requires the native password sync bridge"}));
   if ([name isEqualToString:@"ac_bookmarks_canonicalize_url_v1"])
@@ -258,9 +259,9 @@ void InstallSink() {
     volatile unsigned char *bytes = (volatile unsigned char *)secret.mutableBytes;
     for (NSUInteger i = 0; i < secret.length; i++) bytes[i] = 0;
   };
-  if ([name isEqualToString:@"ac_passwords_sync_get_decryptor_v1"]) {
+  if ([name isEqualToString:@"ac_agent_document_v1"] || [name isEqualToString:@"ac_agent_tools_v2"] || [name isEqualToString:@"ac_agent_cancel_v1"] || [name isEqualToString:@"ac_passwords_sync_get_decryptor_v1"]) {
     wipe();
-    return completion(JSON(@{@"error" : @"requires the native password sync bridge"}));
+    return completion(JSON(@{@"error" : @"requires a dedicated bridge"}));
   }
   if ([name isEqualToString:@"ac_bookmarks_canonicalize_url_v1"]) {
     wipe();

@@ -379,6 +379,7 @@ Plain Chromium code over Chrome's services (`engine/chromium/src/chrome/browser/
 
 | Export | JS functions (`packages/solaracore/src`) |
 |---|---|
+| `ac_agent_document_v1`, `ac_agent_tools_v2`, `ac_agent_cancel_v1` | Native-only `SolaraCoreWebView.agentDocument`, `runAgentTool` and `cancelAgentTool`. Capture the document at approval. Pass the original window, logical profile and creation time, tab key, engine profile and session, document, lease, level, remaining time and live permission check. Enable the seven socket flags only after building and testing the new framework on Mac. |
 | `ac_engine_abi_version`, `ac_engine_set_event_sink` | `engineCall`, `onEngineEvent` |
 | `ac_passwords_*` (list, unlock, reveal, add, update, remove, exceptions, allow, export) | the password functions |
 | `ac_passwords_mark` (`{key, value}`, a `solara_` key only: a row in Login Data's own `meta` table, written on the password store's sequence after its pending writes; `chromium-passwords-sync-mark.patch`) | `engineCall` from sync's password ledger (docs/sync-redesign.md, step 2); read back by `SyncNative.readPasswordsWithMark` in the same copy of Login Data as the logins |

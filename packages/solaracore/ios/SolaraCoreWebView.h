@@ -139,6 +139,17 @@ extern NSNotificationName const SolaraCorePictureInPictureDidChangeNotification;
 - (void)exitPictureInPicture;
 - (void)enterPictureInPicture:(void (^)(BOOL opened))completion NS_SWIFT_NAME(enterPictureInPicture(completion:));
 + (void)minimizePictureInPicture;
++ (nullable NSString *)agentDocumentForTab:(NSString *)key profile:(NSString *)profile sessionId:(NSInteger)sessionId
+    NS_SWIFT_NAME(agentDocument(tab:profile:sessionId:));
++ (void)runAgentTool:(NSString *)command window:(NSString *)window profileId:(NSString *)profileId
+            createdAt:(double)createdAt tab:(NSString *)key profile:(NSString *)profile
+            sessionId:(NSInteger)sessionId document:(NSString *)document lease:(NSString *)lease
+                level:(NSString *)level remainingMillis:(NSInteger)remainingMillis
+            arguments:(NSDictionary<NSString *, id> *)arguments
+              current:(BOOL (^)(NSString *, NSString *, double, NSString *))current
+           completion:(void (^)(NSString *))completion
+    NS_SWIFT_NAME(runAgentTool(_:window:profileId:createdAt:tab:profile:sessionId:document:lease:level:remainingMillis:arguments:current:completion:));
++ (void)cancelAgentTool:(NSString *)lease NS_SWIFT_NAME(cancelAgentTool(_:));
 + (nullable SolaraCoreWebView *)liveViewForTransferKey:(NSString *)transferKey NS_SWIFT_NAME(liveView(transferKey:));
 
 - (void)securityInfo:(void (^)(NSDictionary<NSString *, id> *info))completion NS_SWIFT_NAME(securityInfo(_:));

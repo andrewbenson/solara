@@ -11,6 +11,7 @@
   "successFields": ["version", "id", "result"],
   "failureFields": ["version", "id", "error"],
   "errors": {
+    "busy": "The tab is busy. Check for an active editor, a click in progress, DevTools or another page tool.",
     "denied": "Control access denied. Check Settings > Agents.",
     "disabled": "Control is disabled in Settings > Agents.",
     "unauthorized": "Enable Allow agent access and Allow access from Terminal in Settings > Agents.",

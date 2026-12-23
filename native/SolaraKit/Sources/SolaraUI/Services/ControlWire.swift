@@ -3,7 +3,7 @@ import SolaraModel
 import SolaraStore
 
 enum ControlRefusal: String, Error, CaseIterable {
-  case denied, unauthorized, unsupported, invalid_arguments, no_page, too_large, not_found, asleep
+  case busy, timeout, denied, unauthorized, unsupported, invalid_arguments, no_page, too_large, not_found, asleep
 }
 
 struct ControlPage {
@@ -29,9 +29,12 @@ struct ControlPage {
     navigation = tab.navigation
   }
 
+  func sharesTab(_ other: ControlPage) -> Bool {
+    id == other.id && profile.id == other.profile.id && profile.createdAt == other.profile.createdAt && window == other.window
+  }
+
   func matches(_ other: ControlPage) -> Bool {
-    id == other.id && profile.id == other.profile.id && profile.createdAt == other.profile.createdAt &&
-      window == other.window && url.utf8.elementsEqual(other.url.utf8) && navigation == other.navigation
+    sharesTab(other) && url.utf8.elementsEqual(other.url.utf8) && navigation == other.navigation
   }
 }
 
@@ -43,6 +46,8 @@ struct ControlWire {
     let arguments: JSONObject
     let access: AgentAccess
     let refusal: ControlRefusal?
+
+    var tabID: String? { arguments["target_id"]?.string ?? arguments["id"]?.string }
   }
 
   static let updates: [String: AgentAccess] = ["update_check": .read, "update_status": .read, "update": .act, "update_restart": .act]
@@ -90,7 +95,7 @@ struct ControlWire {
     }
     handlers = catalog.filter { ControlHandler(rawValue: $0.key) != nil || Self.updates[$0.key] != nil }
     for handler in ControlHandler.allCases {
-      guard let row = handlers[handler.rawValue], row["socket"] == true, row["ownerOnly"] == (handler.ownerOnly ? true : nil), row["requiresExec"] == nil,
+      guard let row = handlers[handler.rawValue], row["socket"] == true || (handler.pageTool && row["socket"] == false), row["ownerOnly"] == (handler.ownerOnly ? true : nil), row["requiresExec"] == nil,
         row["access"]?.string == handler.minimum.rawValue else { throw ControlRefusal.unsupported }
     }
     for name in ["current_url", "current_text"] {
@@ -101,6 +106,8 @@ struct ControlWire {
     }
   }
 
+  func enabled(_ handler: ControlHandler) -> Bool { handlers[handler.rawValue]?["socket"] == true }
+
   private func integerVersion(_ data: Data) -> Bool {
     guard let values = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
       let version = values["version"] as? NSNumber else { return false }
@@ -108,6 +115,7 @@ struct ControlWire {
   }
 
   private func valid(_ value: JSONValue, _ schema: JSONValue) -> Bool {
+    if let limit = schema["x-maxJsonBytes"]?.int { return value.text().utf8.count <= limit }
     switch schema["type"]?.string {
     case "object":
       guard let object = value.object, let properties = schema["properties"]?.object,
@@ -118,9 +126,14 @@ struct ControlWire {
     case "array":
       guard let array = value.array, let items = schema["items"],
         array.count >= schema["minItems"]?.int ?? 0, array.count <= schema["maxItems"]?.int ?? 500 else { return false }
-      return array.allSatisfy { valid($0, items) }
+      guard array.allSatisfy({ valid($0, items) }) else { return false }
+      if let limit = schema["x-maxTotalUtf8Bytes"]?.int {
+        return array.reduce(0) { $0 + ($1.string?.utf8.count ?? 0) } <= limit
+      }
+      return true
     case "string":
       guard let string = value.string else { return false }
+      if let limit = schema["x-maxUtf8Bytes"]?.int, string.utf8.count > limit { return false }
       let count = string.unicodeScalars.count
       return count >= (schema["minLength"]?.int ?? 0) && count <= (schema["maxLength"]?.int ?? 8192)
         && schema["enum"]?.array?.contains(value) != false
@@ -131,6 +144,26 @@ struct ControlWire {
         && number > (schema["exclusiveMinimum"]?.number ?? -.infinity)
     default: return false
     }
+  }
+
+  func toolResult(_ raw: String, for request: Request) throws -> JSONValue {
+    guard raw.utf8.count <= responseLimit else { throw ControlRefusal.too_large }
+    guard let result = try? JSONValue.parseUnique(Data(raw.utf8)), let object = result.object else { throw ControlRefusal.denied }
+    if let error = result["error"]?.string, object.count == 1 {
+      throw ControlRefusal(rawValue: error) ?? .denied
+    }
+    guard let schema = handlers[request.command]?["outputSchema"], valid(result, schema),
+      result["success"] != false else { throw ControlRefusal.denied }
+    for row in result["requests"]?.array ?? [] {
+      guard let url = row["url"]?.string,
+        url.range(of: #"^https?://(?:[a-zA-Z0-9._-]+|\[[0-9a-fA-F:]+\])(?::[0-9]{1,5})?/[^\s#?]*(?:\?[^#&=\s]*=\[redacted\](?:&[^#&=\s]*=\[redacted\])*)?\z"#, options: .regularExpression) != nil
+      else { throw ControlRefusal.denied }
+      for key in ["requestHeaders", "responseHeaders", "requestBody", "responseBody"] where row[key] != nil {
+        guard request.access == .developer, request.arguments["include_bodies"] == true,
+          (row[key]?.string?.utf8.count ?? 0) <= 262144 else { throw ControlRefusal.denied }
+      }
+    }
+    return result
   }
 
   func request(_ data: Data) -> Request? {
@@ -146,7 +179,7 @@ struct ControlWire {
       refusal = .unsupported
     } else if command == "_mcp_tools" {
       refusal = arguments.object?.isEmpty == true ? nil : .invalid_arguments
-    } else if row == nil {
+    } else if row?["socket"] != true {
       refusal = .unsupported
     } else if !valid(arguments, row?["inputSchema"] ?? .null) {
       refusal = .invalid_arguments
@@ -154,6 +187,6 @@ struct ControlWire {
       refusal = nil
     }
     return Request(id: id, key: key, command: command, arguments: arguments.object ?? [:],
-      access: AgentAccess(rawValue: row?["access"]?.string ?? "") ?? .off, refusal: refusal)
+      access: command == "network" && arguments["include_bodies"] == true ? .developer : AgentAccess(rawValue: row?["access"]?.string ?? "") ?? .off, refusal: refusal)
   }
 }

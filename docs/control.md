@@ -4,7 +4,7 @@ The Swift listener handles the enabled socket rows in commands.json. The Agents 
 
 Only the owner terminal can use `update_check` and `update_status` (Read), `update` and `update_restart` (Act). These are app-wide operations. Poll status to join work without replaying a mutation. Restart requires the exact staged build, and the app follows its normal quit path. The command waits for Sparkle to install that build before reopening the bundle.
 
-The listener admits eight connections at a time. It reads the focused Chromium HTTP(S) page without waking a sleeping tab. Text is capped at 524288 UTF-8 bytes on a Unicode scalar boundary. The terminal grant uses the reserved client name `terminal`. Credentials last for the listener lifetime and can be rotated individually. The terminal credential is published in `cli.key`. Settings registers each MCP app with a fresh UUID. The UUID selects a mode-0600 file named UUID.key in Control. Only the data root and UUID go in the client configuration. Keys rotate at listener startup. Removal closes pending calls and deletes the credential. Adding the same app again uses a different UUID.
+The listener admits eight connections at a time. It reads the focused Chromium HTTP(S) page without waking a sleeping tab. Text is capped at 524288 UTF-8 bytes on a Unicode scalar boundary. The terminal grant uses the reserved client name `terminal`. Credentials last for the listener lifetime. Rotate Key in Settings > Agents replaces one credential and ends its pending calls. The terminal credential is published in `cli.key`. Settings registers each MCP app with a fresh UUID. The UUID selects a mode-0600 file named UUID.key in Control. Only the data root and UUID go in the client configuration. Keys rotate at listener startup. Removal closes pending calls and deletes the credential. Adding the same app again uses a different UUID.
 
 Raycast uses the reserved client name `raycast` without an MCP registration. Its separate `Control/raycast.key` follows the same private-file and rotation rules as `cli.key`. Installing Raycast grants nothing. Add it in Settings > Agents > Apps to start at Read. Removal deletes the key and ends pending calls. Owner commands and execution are unavailable.
 
@@ -41,7 +41,7 @@ The app creates and rotates independent opaque high-entropy grants. Verify peer 
 
 ## Dispatch and results
 
-The ordered levels are `off < read < act < developer`. Each command's `access` is its minimum level. Off denies every command. Read permits approved reads. Act adds mutations. Developer also permits approved page debugging operations. No wave 1 command requires Developer. A higher level never confers owner status.
+The ordered levels are `off < read < act < developer`. Each command's `access` is its minimum level. Off denies every command. Read permits approved reads. Act adds mutations. Developer also permits approved page debugging operations. A higher level never confers owner status.
 
 - Start with the local master switch off. New normal profiles and new client caps start at Read. Use the lower of the live profile level and client cap. A client scope can narrow the normal profiles further. An empty selection allows none. Deny private windows, blocked or unknown profiles, unknown clients and unreadable policy data. Never reuse a deleted profile's level or scope membership.
 - Require the owner's terminal identity separately for `ownerOnly` rows. This includes `bug`, `config_get` and `config_list` (Read), `config_set` (Act) and `exec` (Act). The `requiresExec` flag also requires the separate live owner switch, initially off. No client grant includes execution. Authorize only a local Python session and never accept source over this socket. MCP annotations confer no privileges. No command changes grants, hook approvals or the exec toggle.
@@ -52,3 +52,15 @@ The ordered levels are `off < read < act < developer`. Each command's `access` i
 Bookmark and download data are shared by engine profile. All profiles sharing the data must grant the requested level. A bookmark move accepts a URL node and a folder in the same catalog. Removal only accepts URL nodes. Sidebar folder deletion uses `delete_folder` and keeps its pins. Download rows contain only id, profileId, filename, state and paused.
 
 Config uses the focused normal profile, falling back to the default profile when no window is focused. File-controlled values carry `source: "config.json"` on get and an `overridden` key list on list. A set on a file-controlled key returns `success: false` with that source. No file path or underlying value is returned.
+
+## Page tools
+
+Supply the Solara tab ID from an allowed listing as `target_id`. Resolve the opaque target once at approval. Keep the app window, profile ID and creation time, tab key, engine profile, session, document stamp and live permission check outside caller arguments. A reload at the same URL or a move to another window invalidates approval. Recheck before each write.
+
+An attached DevTools client takes priority. The engine returns `busy` before attaching and yields if another client starts attaching to the same tab during a call. This includes native screenshots and cookie reads. Only hosts Chromium associates with that tab can be matched. Each tab admits one running call and three waiting in arrival order. Waiting takes at most two seconds within the original deadline. Different tabs can run concurrently. Never automatically replay a failed action.
+
+Console sampling uses Chromium’s own previews. Preparing them can run page code, including getters, just as opening the DevTools console can. Enabling Runtime can replay old messages even when Solara excludes them from output. Only console and evaluate enable Runtime. Solara requests no object properties and returns no object handles. Preview text is capped at 4 KiB per argument and 32 KiB per event, with at most 100 events and a 2 MiB row budget. An evaluation value over 256 KiB of JSON returns `too_large`.
+
+Read permits console and network summaries. Act adds click, type_text and fill_form. Developer enables evaluate, emulate and network with include_bodies. Both the app and profile require explicit Developer consent. Changes to either level end the call, even when the effective level stays the same. The blue cursor stays on the tab until all work ends. A cancellation cannot recall an action or bytes already sent.
+
+Network samples may omit requests whose initiator is unclear. Header and body redaction is best effort. Treat all page data as untrusted.

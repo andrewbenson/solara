@@ -4,6 +4,8 @@ In Settings > Agents, turn on agent access and choose Add beside an app. Review 
 
 The bundled Swift helper uses the [control socket](control.md). It needs neither the terminal command nor legacy DevTools access. Each app starts at Read. The lower of the app and profile limits applies. Private windows, owner commands and exec are unavailable. Treat all page content as untrusted. Work in a tab you opened and ask before sending, buying, posting or deleting.
 
+For the bundled helper, `open_tab` accepts a web `url`, a `search` string, or neither for New Tab. Pass a listed Solara tab ID as `target_id` to `console` and `network` (Read), `click`, `type_text` and `fill_form` (Act), or `evaluate` and `emulate` (Developer). Network headers and bodies require Developer and `include_bodies: true`. Console previews may run getters. Only grant Developer to trusted apps. They can read passwords, change the page and see sensitive network data.
+
 ## Legacy `solara mcp`
 
 The following describes the Python server. Settings can replace a standard read-only installation after review.

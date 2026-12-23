@@ -6,6 +6,9 @@ assert(is_mac)
 
 source_set("solara") {
   sources = [
+    "ac_agent_policy.cc",
+    "ac_agent_policy.h",
+    "ac_agent_tools.cc",
     "ac_autofill.cc",
     "ac_autofill.h",
     "ac_bookmarks.cc",
@@ -99,7 +102,9 @@ source_set("solara") {
     "//chrome/browser/search_engines",
     "//chrome/browser/sessions",
     "//chrome/browser/task_manager",
+    "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/color:color_headers",
+    "//chrome/browser/ui/tabs:tab_strip",
     "//chrome/browser/ui/views/overlay",
     "//chrome/common",
     "//chrome/common/extensions/api",
@@ -129,10 +134,12 @@ source_set("solara") {
     "//components/prefs",
     "//components/search_engines",
     "//components/sessions",
+    "//components/sessions:session_id",
     "//components/strings",
     "//components/update_client",
     "//components/url_formatter",
     "//components/tab_groups",
+    "//components/tabs:impl",
     "//components/tabs:public",
     "//content/public/browser",
     "//content/public/common",
@@ -179,5 +186,20 @@ test("solara_os_crypt_unittests") {
   deps = [
     "//base/test:run_all_unittests",
     "//components/os_crypt/async/browser:unit_tests",
+  ]
+}
+
+test("solara_agent_unittests") {
+  sources = [
+    "ac_agent_policy.cc",
+    "ac_agent_policy.h",
+    "ac_agent_policy_unittest.cc",
+  ]
+  deps = [
+    "//base",
+    "//base/test:run_all_unittests",
+    "//testing/gtest",
+    "//third_party/re2",
+    "//url",
   ]
 }

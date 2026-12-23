@@ -358,6 +358,7 @@ class SidebarRowView: NSView {
 final class TabRowView: SidebarRowView {
   let surface = SurfaceLayer()
   private let icon = TabIconView()
+  private let agent = AgentMark(frame: .zero)
   private let label = FadeLabel(fontSize: 13)
   private var localOnly: SymbolView?
   private var back: SymbolView?
@@ -392,6 +393,7 @@ final class TabRowView: SidebarRowView {
     body.layer?.addSublayer(surface)
     surface.radius = SidebarMetrics.rowRadius
     for view in [icon, label, unreadBadge] as [NSView] { body.addSubview(view) }
+    body.addSubview(agent)
   }
 
   required init?(coder: NSCoder) { fatalError() }
@@ -442,6 +444,7 @@ final class TabRowView: SidebarRowView {
   var tabId: String? { tab?.id }
 
   override func clearIdentity() {
+    agent.tabId = nil
     releaseGlass()
     tab = nil
     active = false
@@ -498,6 +501,7 @@ final class TabRowView: SidebarRowView {
   override func render() {
     guard let context, case .tab(let id)? = item?.kind, let tab = context.state.tabs[id] else { return releaseGlass() }
     self.tab = tab
+    agent.tabId = id
     active = context.activeId == id
     selected = context.flags.selection.contains(id)
     loading = context.flags.loading.contains(id)
@@ -630,6 +634,7 @@ final class TabRowView: SidebarRowView {
     let h = bounds.height
     var x: CGFloat = 9
     icon.frame = NSRect(x: x, y: (h - 16) / 2, width: 16, height: 16)
+    agent.place(on: icon)
     back?.frame = icon.frame
     badges?.frame = icon.frame
     x += 16
@@ -710,6 +715,7 @@ final class SplitPaneView: NSView {
   let tabId: String
   private let plate = CALayer()
   private let icon = TabIconView()
+  private let agent = AgentMark(frame: .zero)
   let label = FadeLabel(fontSize: 12)
   private let unreadBadge = UnreadBadgeView()
   private var unreadStatus: TabUnreadStatus?
@@ -727,6 +733,8 @@ final class SplitPaneView: NSView {
     plate.cornerCurve = .continuous
     layer?.addSublayer(plate)
     addSubview(icon)
+    addSubview(agent)
+    agent.tabId = tabId
     addSubview(label)
     addSubview(unreadBadge)
   }
@@ -758,6 +766,7 @@ final class SplitPaneView: NSView {
     CATransaction.commit()
     let h = bounds.height
     icon.frame = NSRect(x: 6, y: (h - 14) / 2, width: 14, height: 14)
+    agent.place(on: icon)
     let slot = unreadStatus.map { UnreadBadgeLayout.size($0).width + 10 } ?? 0
     if let unreadStatus { unreadBadge.frame = UnreadBadgeLayout.trailingFrame(unreadStatus, in: bounds) }
     label.frame = NSRect(x: 25, y: (h - 16) / 2, width: max(0, bounds.width - 25 - slot), height: 16)
@@ -1481,6 +1490,7 @@ final class DividerButton: NSView {
 final class TileView: SidebarRowView {
   private let glass = SidebarGlassTile()
   private let icon = TabIconView()
+  private let agent = AgentMark(frame: .zero)
   private let badge = SymbolView()
   private let mosaic = FolderMosaicView()
   private var tabId: String?
@@ -1497,6 +1507,7 @@ final class TileView: SidebarRowView {
   private var unreadStatus: TabUnreadStatus?
 
   override func clearIdentity() {
+    agent.tabId = nil
     tabId = nil
     folderId = nil
     active = false
@@ -1526,6 +1537,7 @@ final class TileView: SidebarRowView {
     body.addSubview(mosaic)
     addSubview(badge)
     body.addSubview(unreadBadge)
+    body.addSubview(agent)
   }
 
   required init?(coder: NSCoder) { fatalError() }
@@ -1546,6 +1558,7 @@ final class TileView: SidebarRowView {
       return
     }
     let tab = tabId.flatMap { context.state.tabs[$0] }
+    agent.tabId = tab?.id
     active = tab != nil && context.activeId == tabId
     selected = folderId == nil ? context.flags.selection.contains(tabId ?? "") : false
     mosaic.isHidden = folderId == nil || tab != nil
@@ -1661,6 +1674,7 @@ final class TileView: SidebarRowView {
     if let unreadStatus { unreadBadge.frame = body.convert(UnreadBadgeLayout.cornerFrame(unreadStatus, in: bounds), from: self) }
     ring?.frame = bounds
     icon.frame = NSRect(x: (bounds.width - 16) / 2, y: (bounds.height - 16) / 2, width: 16, height: 16)
+    agent.place(on: icon)
     badges?.frame = icon.frame
     let size = FolderMosaicView.side
     mosaic.frame = NSRect(x: (bounds.width - size) / 2, y: (bounds.height - size) / 2, width: size, height: size)

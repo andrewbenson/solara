@@ -12,6 +12,18 @@ struct ControlSocketTests {
     URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../../apps/cli/solara_cli").standardizedFileURL
   }
 
+  @Test func textCannotStartAfterCancellationOrReplacement() {
+    let read = ControlSocket.TextRequest(tabId: "t") { true }
+    #expect(read.canIssue())
+    read.documentCurrent = { false }
+    #expect(!read.canIssue())
+    read.documentCurrent = { true }
+    read.cancel()
+    #expect(!read.canIssue())
+    let revoked = ControlSocket.TextRequest(tabId: "t") { false }
+    #expect(!revoked.canIssue())
+  }
+
   @Test func updateRequiresOwnerEvenAtDeveloper() {
     for name in ["update_check", "update", "update_status", "update_restart"] {
       for client in ["agent", "raycast"] {
@@ -85,16 +97,64 @@ struct ControlSocketTests {
       if name == "exec" { continue }
       var args: JSONObject = [:]
       for key in row["inputSchema"]!["required"]!.array!.compactMap(\.string) {
-        args[key] = .string(key == "operation" ? "tab.pin" : key == "url" ? "https://example.test/" : "a")
+        switch key {
+        case "fields": args[key] = [["selector": "input", "value": "a"]]
+        case "width", "height": args[key] = 320
+        default: args[key] = .string(key == "operation" ? "tab.pin" : key == "url" ? "https://example.test/" : "a")
+        }
       }
       func request(_ args: JSONObject) -> ControlWire.Request? {
         let body: JSONValue = ["version": 1, "id": "a", "command": .string(name), "arguments": .object(args), "key": "fixture"]
         return wire.request(Data(body.text().utf8))
       }
       #expect(request(args)?.refusal == nil, "\(name)")
-      args["target_id"] = "legacy"
+      args[args["target_id"] == nil ? "target_id" : "sessionId"] = "legacy"
       #expect(request(args)?.refusal == .invalid_arguments)
     }
+  }
+
+  @Test func toolArgumentsAndEngineReplies() throws {
+    let wire = try ControlWire(resources)
+    func request(_ name: String, _ args: JSONValue) throws -> ControlWire.Request {
+      let body: JSONValue = ["version": 1, "id": "a", "command": .string(name), "arguments": args, "key": "fixture"]
+      return try #require(wire.request(Data(body.text().utf8)))
+    }
+    let basic = try request("network", ["target_id": "t"])
+    let detail = try request("network", ["target_id": "t", "include_bodies": true])
+    #expect(basic.access == .read)
+    #expect(detail.access == .developer)
+    let raw = #"{"requests":[{"method":"GET","url":"https://test.org/?q=[redacted]","resourceType":"Fetch","startMs":1,"responseBody":"ok"}]}"#
+    #expect(throws: ControlRefusal.denied) { try wire.toolResult(raw, for: basic) }
+    #expect(try wire.toolResult(raw, for: detail)["requests"]?.array?.count == 1)
+    #expect(throws: ControlRefusal.denied) { try wire.toolResult(raw.replacingOccurrences(of: "[redacted]", with: "secret"), for: detail) }
+    let click = try request("click", ["target_id": "t", "selector": "button"])
+    #expect(click.access == .act)
+    #expect(throws: ControlRefusal.busy) { try wire.toolResult(#"{"error":"busy"}"#, for: click) }
+    for invalid in ["{}", #"{"success":true,"value":"leak"}"#, #"{"success":true,"success":false}"#, #"{"error":"unexpected"}"#] {
+      #expect(throws: ControlRefusal.denied) { try wire.toolResult(invalid, for: click) }
+    }
+    #expect(try request("evaluate", ["target_id": "t", "expression": .string(String(repeating: "é", count: 8193))]).refusal == .invalid_arguments)
+    #expect(try request("network", ["target_id": "t", "duration_ms": 99]).refusal == .invalid_arguments)
+    #expect(try request("fill_form", ["target_id": "t", "fields": [["selector": "a", "value": "b", "read": true]]]).refusal == .invalid_arguments)
+  }
+
+  @Test func pageToolsRequireAnExplicitPermittedTab() throws {
+    let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)))
+    let window = try #require(try store.dispatch(Command("createWindow", [["url": "https://one.test/"]])).result?.string)
+    let id = try #require(store.state.activeTabId(window))
+    var state = store.state
+    for handler in ControlHandler.allCases where handler.pageTool {
+      var plan = ControlPlan(handler: handler, args: ["target_id": .string(id)], state: state, available: [], owner: false)
+      #expect(throws: ControlRefusal.not_found) { try plan.resolve() }
+      var missing = ControlPlan(handler: handler, args: [:], state: state, available: ["default"], owner: false)
+      #expect(throws: ControlRefusal.invalid_arguments) { try missing.resolve() }
+    }
+    state.tabs[id]?.unloaded = true
+    var asleep = ControlPlan(handler: .console, args: ["target_id": .string(id)], state: state, available: ["default"], owner: false)
+    #expect(throws: ControlRefusal.asleep) { try asleep.resolve() }
+    state.windows[window]?.incognito = true
+    var hidden = ControlPlan(handler: .evaluate, args: ["target_id": .string(id)], state: state, available: ["default"], owner: false)
+    #expect(throws: ControlRefusal.not_found) { try hidden.resolve() }
   }
 
   @Test func movesCheckBothProfilesAndPreviewByClient() throws {

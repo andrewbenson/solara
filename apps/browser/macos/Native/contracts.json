@@ -15,6 +15,9 @@
     "hermes.framework"
   ],
   "engine": [
+    "ac_agent_cancel_v1",
+    "ac_agent_document_v1",
+    "ac_agent_tools_v2",
     "ac_autofill_addresses",
     "ac_autofill_apply_v1",
     "ac_autofill_card_number",
@@ -125,6 +128,9 @@
     "SolaraCoreWindow"
   ],
   "engineDeclarations": [
+    "ac_agent_cancel_v1",
+    "ac_agent_document_v1",
+    "ac_agent_tools_v2",
     "ac_autofill_apply_v1",
     "ac_autofill_claim_v1",
     "ac_autofill_offer_v1",
@@ -181,6 +187,7 @@
     "Solara.BrowserWindow"
   ],
   "objc": [
+    "ACAgentCall",
     "ACAppearanceRecheck",
     "ACChromeWindowHost",
     "ACChromeWindowHost (Dev)",
@@ -245,6 +252,9 @@
     "StallLoaderClass"
   ],
   "requiredEngineExports": [
+    "ac_agent_cancel_v1",
+    "ac_agent_document_v1",
+    "ac_agent_tools_v2",
     "ac_autofill_addresses",
     "ac_autofill_apply_v1",
     "ac_autofill_card_number",
@@ -406,10 +416,10 @@
     "apps/browser/macos/Solara-macOS/Solara-ICloudPasskeys.entitlements": "f21a255fa29bc2dc8c54b68ddec9a8f769976eb7425c46c50c787d6a4c139f6f",
     "apps/browser/macos/Solara-macOS/Solara.entitlements": "86dcdc44ef8e2a5d34c1c63b69d19abed566eaf5c218c54f8c908f02af8ae7e7",
     "apps/browser/macos/Solara-macOS/Solara.sdef": "bd3f200ad3c8955edaf537d51307298e148014ba0fb73783f36c7fd82fcda7d1",
-    "engine/chromium/src/chrome/browser/solara/public/ac_engine.h": "8b38c8f516723b08bcb98cb98c4725c8e109373e3524d0158fe2ba0adcbfab50",
+    "engine/chromium/src/chrome/browser/solara/public/ac_engine.h": "2afcabc8476316764cd89807e2e9e35d8f2653bb13e3b8f7bafe70cbbffb75a1",
     "engine/solaracore/src/solara/core/public/SolaraCore.h": "7e1bb2182a6144f18c1e5352e1831305fc032da3f84ca03134d51b549b3edda1",
     "native/SolaraKit/Package.swift": "7d936860299dab9b786714383bf874601d835017bd71688a870a7470b3012ce1",
-    "native/SolaraKit/Sources/": "ea6e6e304bb8e1846b716b13d7ab92cf3855c8274b6965d5f0ddadb701e97d1f",
+    "native/SolaraKit/Sources/": "d60cd3160d6c353e56d250fafab051b242f41ca9dc7bdbd1c817cb866d7667b7",
     "native/SolaraKit/Sources/SolaraDurability/include/SolaraDurability.h": "ea0035d76c55857b501a7171e45f72fed3722d702189c35a6e256cb1f51a9c69",
     "native/SolaraKit/Sources/SolaraDurability/include/module.modulemap": "a337df04b92f71c2977f5b15502b1d69ba78c715b4867f2eb34c39f880f5a9b9",
     "packages/shell/docktile/": "3c662a494bdb10b69d16b141bcb420e568b8fd0a6bbfc4854a507e86c436d44f",

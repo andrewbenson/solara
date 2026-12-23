@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import secrets
 import socket
 import stat
@@ -7,7 +8,7 @@ import struct
 import time
 from importlib.resources import files
 
-from solara_cli.commands import TABLE, validate
+from solara_cli.commands import TABLE, required_access, validate
 
 PROTOCOL = json.loads(files("solara_cli").joinpath("control.json").read_text(encoding="utf-8"))
 
@@ -19,7 +20,7 @@ class ControlError(Exception):
 
 
 def refusal(name, arguments, client):
-    level = "Act" if arguments.get("preview") is True else TABLE[name]["access"].title()
+    level = "Act" if arguments.get("preview") is True else required_access(TABLE[name], arguments).title()
     if TABLE[name].get("result") == "update":
         return f"Solara refused this. It needs {level}: set Settings > Agents > Terminal > Access limit to {level}."
     return (f"Solara refused this. It needs {level} for both {client} and the profile in Settings > Agents. "
@@ -135,6 +136,19 @@ def call(name, arguments, root, *, raycast=False, timeout=PROTOCOL["timeoutSecon
                     validate(result, TABLE[name]["outputSchema"])
                 except ValueError:
                     raise ControlError("protocol") from None
+            if name == "network":
+                bodies = required_access(TABLE[name], arguments) == "developer"
+                for row in result["requests"]:
+                    path, _, query = row["url"].partition("?")
+                    if not re.fullmatch(r"https?://(?:[a-zA-Z0-9._-]+|\[[0-9a-fA-F:]+\])(?::[0-9]{1,5})?/[^\s#]*", path):
+                        raise ControlError("protocol")
+                    if query and not re.fullmatch(r"[^#&=\s]*=\[redacted\](?:&[^#&=\s]*=\[redacted\])*", query):
+                        raise ControlError("protocol")
+                    for field in ("requestBody", "responseBody", "requestHeaders", "responseHeaders"):
+                        if field in row and not bodies:
+                            raise ControlError("protocol")
+                        if field in row and field.endswith("Body") and len(row[field].encode()) > 262144:
+                            raise ControlError("protocol")
             return result
     except TimeoutError:
         raise ControlError("timeout") from None

@@ -8,6 +8,7 @@ public protocol AgentSettings: AnyObject {
   var agentPolicy: AgentPolicy? { get }
   var agentProfiles: [Profile] { get }
   func updateAgentGrants(_ change: (inout AgentPolicy) -> Void) throws
+  func rotateAgentCredential(_ client: String) throws
   func resetAgentGrants() throws
 }
 
@@ -61,6 +62,16 @@ public final class AgentsPaneModel: SettingsPaneProvider {
       try service.updateAgentGrants { current in
         if master || current.enabled { change(&current) }
       }
+      saveFailed = false
+    } catch {
+      saveFailed = true
+    }
+  }
+
+  func rotate(_ id: String) {
+    guard policy.enabled, policy.clients[id] != nil else { return }
+    do {
+      try service.rotateAgentCredential(id)
       saveFailed = false
     } catch {
       saveFailed = true
@@ -219,7 +230,7 @@ private struct AgentsPane: View {
         }
       }
 
-      SettingsSection("Profile access", description: "Off blocks access.\nRead lets agents see tabs and page content.\nAct also lets them change tabs and interact with pages.\nDeveloper also lets them inspect network requests and run JavaScript on pages.", anchor: "agents.profiles") {
+      SettingsSection("Profile access", description: "Off blocks access.\nRead lets agents see tabs, page content, console previews and network summaries.\nAct also lets them change tabs and interact with pages.\nDeveloper also lets them read network headers and bodies, emulate viewports and run JavaScript on pages.", anchor: "agents.profiles") {
         ForEach(profiles, id: \.id) { profile in
           SettingRow(title: profile.name) {
             picker(.profile(profile), policy)
@@ -307,7 +318,7 @@ private struct AgentsPane: View {
       Button("Cancel", role: .cancel) {}
       Button("Allow Developer Access", role: .destructive) { model.confirm(target) }
     } message: { _ in
-      Text("Agents could inspect network requests and run JavaScript on pages. This can reveal private information and change page content.")
+      Text("This agent can read and change anything on the page, including passwords. Only allow this for an app you trust.")
     }
     .sheet(item: Binding(get: { model.review }, set: { model.review = $0 })) { item in
       VStack(alignment: .leading, spacing: 14) {
@@ -345,10 +356,17 @@ private struct AgentsPane: View {
   }
 
   private func picker(_ target: AgentsPaneModel.Target, _ policy: AgentPolicy) -> some View {
-    SettingsPopUp(levels.map { SettingsPopUpItem($0, $0.rawValue.capitalized) }, selection: Binding(
-      get: { target.level(in: policy) }, set: { model.choose($0, for: target) }
-    ))
-    .accessibilityLabel("Access for \(target.name)")
+    HStack {
+      if case .client(let id) = target {
+        Button("Rotate Key") { model.rotate(id) }
+          .accessibilityLabel("Rotate key for \(target.name)")
+          .help("End pending calls and replace the local access key.")
+      }
+      SettingsPopUp(levels.map { SettingsPopUpItem($0, $0.rawValue.capitalized) }, selection: Binding(
+        get: { target.level(in: policy) }, set: { model.choose($0, for: target) }
+      ))
+      .accessibilityLabel("Access for \(target.name)")
+    }
   }
 
   private func effective(_ id: String, _ policy: AgentPolicy, _ profiles: [Profile]) -> String {

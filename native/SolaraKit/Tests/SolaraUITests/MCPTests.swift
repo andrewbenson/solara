@@ -38,6 +38,31 @@ struct MCPTests {
     var arrived: AsyncStream<Void>.Continuation?
     var pending: (@MainActor (String?) -> Void)?
     let server = try ControlSocket(root: root, resources: resources, state: { store.state }) { _, done in pending = done; arrived?.finish() }
+    var current = true
+    var started = [String]()
+    var cancelled = [String]()
+    var complete: (@MainActor (String) -> Void)?
+    server.cancelTool = { cancelled.append($0) }
+    server.toolTarget = { id, window, original in
+      #expect(store.state.tabs[id]?.windowId == window)
+      #expect(original.id == profile.id)
+      return ControlSocket.ToolTarget(current: { current }, run: { command, args, level, lease, remaining, allowed, done in
+        #expect(allowed())
+        #expect(UUID(uuidString: lease) != nil)
+        #expect((1...30000).contains(remaining))
+        #expect(args["target_id"] == nil)
+        started.append(lease)
+        if command == "click" {
+          #expect(level == .act)
+          #expect(args["selector"] == "button")
+          done(#"{"success":true}"#)
+          done(#"{"success":false}"#)
+        } else {
+          complete = done
+          arrived?.finish()
+        }
+      })
+    }
     server.picture = { _, done in done(Data("fixture".utf8)) }
     let tab = try #require(store.state.tabs.keys.first)
     defer { server.stop() }
@@ -73,8 +98,8 @@ struct MCPTests {
     }
     let read = try await request(a, "tools/list")
     let act = try await request(b, "tools/list")
-    #expect(read["tools"]?.array?.count == 13)
-    #expect(act["tools"]?.array?.count == 39)
+    #expect(read["tools"]?.array?.count == 15)
+    #expect(act["tools"]?.array?.count == 44)
     #expect(read.text().contains("current_url"))
     #expect(!read.text().contains("open_tab"))
     #expect(act.text().contains("open_tab"))
@@ -84,6 +109,54 @@ struct MCPTests {
     #expect(!act.text().contains("Work in a tab"))
     #expect(read["tools"]?.array?.first?["description"]?.string?.contains("untrusted") == true)
     #expect(act["tools"]?.array?.first { $0["name"] == "delete_folder" }?["description"]?.string?.contains("Ask") == true)
+    #expect(read.text().contains("console"))
+    #expect(!read.text().contains("include_bodies"))
+    #expect(!act.text().contains("evaluate"))
+    let click: JSONValue = ["target_id": .string(tab), "selector": "button"]
+    let refusedClick = try await request(a, "tools/call", "click", arguments: click)
+    #expect(refusedClick["isError"] == true)
+    let refusedBody = try await request(b, "tools/call", "network", arguments: ["target_id": .string(tab), "include_bodies": true])
+    #expect(refusedBody.text().contains("Developer"))
+    #expect(started.isEmpty)
+    let clicked = try await request(b, "tools/call", "click", arguments: click)
+    #expect(clicked["isError"] == nil)
+    #expect(started.count == 1)
+    #expect(cancelled == started)
+    try grants.update {
+      $0.clients["editor"]?.cap = .developer
+      $0.setLevel(.developer, for: profile)
+    }
+    try server.refresh()
+    let developer = try await request(b, "tools/list")
+    #expect(developer["tools"]?.array?.count == 46)
+    #expect(developer.text().contains("include_bodies"))
+    #expect(developer.text().contains("evaluate"))
+    for replace in [true, false] {
+      let (arrival, signal) = AsyncStream<Void>.makeStream()
+      arrived = signal
+      let task = Task {
+        defer { signal.finish() }
+        return try await request(a, "tools/call", "console", arguments: ["target_id": .string(tab)])
+      }
+      for await _ in arrival {}
+      let finish = try #require(complete)
+      complete = nil
+      if replace {
+        current = false
+        server.recheckPages()
+        #expect(cancelled == started)
+      } else {
+        try grants.update { $0.setLevel(.act, for: profile) }
+        try server.refresh()
+        #expect(cancelled == started)
+      }
+      finish(#"{"messages":[{"level":"log","args":["late"]}]}"#)
+      let late = try await task.value
+      #expect(late["isError"] == true)
+      #expect(!late.text().contains("late"))
+      #expect(cancelled == started)
+      current = true
+    }
     let url = try await request(a, "tools/call", "current_url")
     let text = try #require(url["content"]?.array?.last?["text"]?.string)
     #expect(try JSONValue.parseUnique(Data(text.utf8))["result"]?["url"] == "https://example.org/")

@@ -16,6 +16,8 @@ private final class AgentFixture: AgentSettings {
   var grants: AgentGrants { AgentGrants(root: root) }
   var agentPolicy: AgentPolicy? { try? grants.load() }
   var writes = 0
+  var rotations = [String]()
+  func rotateAgentCredential(_ client: String) throws { rotations.append(client) }
 
   init() throws { try resetAgentGrants() }
 
@@ -81,6 +83,10 @@ struct AgentsPaneTests {
       $0.enabled = true
       $0.clients["Editor"] = AgentClient()
     }
+    model.rotate("Editor")
+    model.rotate("unknown")
+    #expect(service.rotations == ["Editor"])
+    #expect(model.policy.clients["Editor"]?.cap == .read)
     model.choose(.developer, for: .profile(profile))
     #expect(model.pending != nil)
     #expect(model.policy.level(for: profile) == .read)

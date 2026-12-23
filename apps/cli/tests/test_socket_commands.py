@@ -11,6 +11,14 @@ from test_control import Peer
 
 URL = "https://example.invalid/"
 CASES = {
+    "click": ("tab click T button", dict(target_id="T", selector="button")),
+    "type_text": ("tab type T input cats", dict(target_id="T", selector="input", text="cats")),
+    "fill_form": ("""tab fill-form T '{"selector":"[name=a]","value":"b=c"}' '{"selector":"d","value":""}'""",
+                  dict(target_id="T", fields=[dict(selector="[name=a]", value="b=c"), dict(selector="d", value="")])),
+    "console": ("tab console T", dict(target_id="T", duration_ms=1000)),
+    "network": ("tab network T --duration-ms 250", dict(target_id="T", duration_ms=250, include_bodies=False)),
+    "evaluate": ("tab evaluate T 2+2", dict(target_id="T", expression="2+2")),
+    "emulate": ("tab emulate T 320 640 --mobile", dict(target_id="T", width=320, height=640, mobile=True, duration_ms=1000)),
     "list_tabs": ("tabs --window W --profile P --group G --asleep", dict(window="W", profile="P", group="G", asleep=True, awake=False, memory=False)),
     "list_sidebar": ("sidebar", {}),
     "read_tab": ("tab read T", dict(id="T")),
@@ -59,6 +67,9 @@ CASES = {
 
 def fixture(kind):
     results = {
+        "messages": {"messages": []},
+        "requests": {"requests": []},
+        "evaluation": {"value": "4"},
         "receipt": {"success": True},
         "url": {"url": URL},
         "text": {"text": "cats"},
@@ -113,6 +124,9 @@ class SocketCommands(Peer):
                         self.assertEqual(json.loads(out), result)
                     else:
                         plain = {
+                            "messages": "(none)",
+                            "requests": "(none)",
+                            "evaluation": "4",
                             "url": URL,
                             "text": "cats",
                             "page": "cats",

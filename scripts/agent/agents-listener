@@ -35,6 +35,10 @@ isolated = ["--env", f"HOME={home}", "--env", f"CFFIXED_USER_HOME={home}"]
 
 
 class Page(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        self.do_GET()
+
     def do_GET(self):
         if self.path == "/transfer":
             self.send_response(200)
@@ -50,6 +54,20 @@ class Page(http.server.BaseHTTPRequestHandler):
                 pass
             return
         body = b"<body>Example page</body>"
+        if self.path.startswith("/data"):
+            body = b'{"access_token":"tokensecret","name":"plain"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Set-Cookie", "sid=cookiesecret")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path == "/tools":
+            body = b"""<input><button onclick="document.title='clicked'">Run</button>
+            <label><input type="checkbox">Agree</label><a href="/next">Next</a>"""
+        if self.path == "/requests":
+            body = b"""<script>setInterval(()=>fetch('/data?key=urlsecret',{method:'POST',headers:{Authorization:'Bearer headersecret',
+            'Content-Type':'application/json'},body:'{"password":"bodysecret","note":"visible"}'}),700)</script>"""
         if self.path == "/large":
             body = b"<body>" + b"x" * 600000 + b"</body>"
         if self.path == "/slow":
@@ -107,7 +125,7 @@ def register(enabled=True):
 def update(level="read", enabled=True, profiles=None):
     data = json.loads(policy.read_bytes())
     data["enabled"] = enabled
-    data["clients"]["terminal"]["cap"] = "act"
+    data["clients"]["terminal"]["cap"] = "developer" if level == "developer" else "act"
     data["profiles"]["default"]["level"] = level
     for profile, access in (profiles or {}).items():
         data["profiles"][profile]["level"] = access
@@ -351,6 +369,118 @@ class Listener(unittest.TestCase):
         finally:
             update()
 
+    def test_04_tools(self):
+        self.open("tools")
+        tab = next(row["id"] for row in self.invoke("tabs")["tabs"] if row["url"] == self.url + "tools")
+        def tool(name, *args):
+            return self.invoke("tab", name, tab, *args)
+        try:
+            self.assertIn("messages", tool("console", "--duration-ms", "100"))
+            self.assertIn("requests", tool("network", "--duration-ms", "100"))
+            update("act")
+            self.invoke("tab", "click", tab, ".missing", error="invalid_arguments")
+            field = "input:not([type])"
+            self.assertTrue(tool("type", field, "first")["success"])
+            update("developer")
+            self.assertEqual(tool("evaluate", "[document.activeElement === document.body,document.querySelector('input').value]")["value"], [True, "first"])
+            self.assertTrue(tool("fill-form", json.dumps(dict(selector=field, value="😀" * 8193), ensure_ascii=False))["success"])
+            self.assertEqual(tool("evaluate", "document.querySelector('input').value.length")["value"], 16386)
+            if tool("evaluate", "(document.querySelector('input').focus(), document.hasFocus())")["value"]:
+                self.invoke("tab", "type", tab, field, "x", error="busy")
+                self.invoke("tab", "fill-form", tab, json.dumps(dict(selector=field, value="x")), error="busy")
+                self.assertEqual(tool("evaluate", "document.activeElement.value.length")["value"], 16386)
+                tool("evaluate", "(document.activeElement.blur(), true)")
+            self.assertTrue(tool("fill-form", json.dumps(dict(selector=field, value="second")))["success"])
+            self.assertTrue(tool("type", field, "!")["success"])
+            self.assertTrue(tool("click", "button")["success"])
+            self.assertTrue(tool("click", "[type=checkbox]")["success"])
+            self.assertEqual(tool("evaluate", "[document.title,document.querySelector('input').value,document.querySelector('[type=checkbox]').checked]")["value"], ["clicked", "second!", True])
+            self.assertTrue(tool("emulate", "320", "640", "--duration-ms", "100")["success"])
+            self.assertIn("requests", tool("network", "--include-bodies", "--duration-ms", "100"))
+            self.assertIn("requests", tool("network", "--duration-ms", "9000"))
+        finally:
+            update()
+            command("closeTabs", [tab])
+
+    def refused(self, *words, reason="refused"):
+        result = subprocess.run([sys.executable, "-m", "solara_cli", "tab", *words, "--json", "--data-dir", root],
+                                cwd=cli, capture_output=True, text=True, timeout=35)
+        self.assertEqual((result.returncode, result.stdout), (2, ""), words)
+        self.assertIn(reason, result.stderr)
+
+    def test_04_tool_levels(self):
+        self.open("tools")
+        tab = next(row["id"] for row in self.invoke("tabs")["tabs"] if row["url"] == self.url + "tools")
+        fields = '{"selector":"button","value":"x"}'
+        acts = [("click", tab, "button"), ("type", tab, "input", "x"), ("fill-form", tab, fields)]
+        developer = [("evaluate", tab, "1"), ("emulate", tab, "320", "640"), ("network", tab, "--include-bodies")]
+        try:
+            for words in acts + developer:
+                self.refused(*words)
+            update("act")
+            for words in developer:
+                self.refused(*words)
+            update("off")
+            for words in acts + [("console", tab), ("network", tab)]:
+                self.refused(*words, reason="unavailable")
+            for words in developer:
+                self.refused(*words)
+            update("developer")
+            self.assertEqual(self.invoke("tab", "evaluate", tab, "[document.title,document.querySelector('input').value,innerWidth === 320]")["value"], ["", "", False])
+        finally:
+            update()
+            command("closeTabs", [tab])
+
+    def test_04_tool_redaction(self):
+        self.open("requests")
+        tab = next(row["id"] for row in self.invoke("tabs")["tabs"] if row["url"] == self.url + "requests")
+        try:
+            for level, flags in (("read", []), ("developer", ["--include-bodies"])):
+                update(level)
+                seen = json.dumps(self.invoke("tab", "network", tab, "--duration-ms", "3000", *flags)["requests"])
+                self.assertIn("/data?key=[redacted]", seen)
+                self.assertNotIn("secret", seen)
+                for word in ("visible", "plain", "requestHeaders", "responseHeaders"):
+                    self.assertEqual(word in seen, bool(flags), seen)
+        finally:
+            update()
+            command("closeTabs", [tab])
+
+    def test_04_tool_navigation(self):
+        self.open("tools")
+        tab = next(row["id"] for row in self.invoke("tabs")["tabs"] if row["url"] == self.url + "tools")
+        update("act")
+        try:
+            self.assertTrue(self.invoke("tab", "click", tab, "a")["success"])
+            wait(lambda: self.invoke("tab", "read", tab)["url"] == self.url + "next")
+        finally:
+            update()
+            command("closeTabs", [tab])
+
+    def stops(self, tab, change):
+        update("developer")
+        self.assertEqual(self.invoke("tab", "evaluate", tab, "1")["value"], 1)
+        process = subprocess.Popen([sys.executable, "-m", "solara_cli", "tab", "network", tab, "--duration-ms", "9000",
+                                    "--json", "--data-dir", root], cwd=cli, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        time.sleep(1.5)
+        self.assertIsNone(process.poll(), process.poll() is not None and process.communicate())
+        began = time.monotonic()
+        change()
+        out, err = process.communicate(timeout=20)
+        self.assertLess(time.monotonic() - began, 5)
+        self.assertEqual((process.returncode, out), (2, ""), err)
+
+    def test_04_tool_stops(self):
+        self.open("tools")
+        tab = next(row["id"] for row in self.invoke("tabs")["tabs"] if row["url"] == self.url + "tools")
+        try:
+            self.stops(tab, lambda: update("off"))
+            self.stops(tab, lambda: update("read"))
+            self.stops(tab, lambda: command("navigate", tab, self.url + "next"))
+        finally:
+            update()
+            command("closeTabs", [tab])
+
     def test_04_vectors(self):
         examples = protocol["examples"]
         def call(**patch):
@@ -465,7 +595,8 @@ class Listener(unittest.TestCase):
 
     def test_08_private(self):
         self.read("url")
-        command("createWindow", {"incognito": True, "url": self.url})
+        window = json.loads(command("createWindow", {"incognito": True, "url": self.url}))
+        hidden = json.loads(command("newTab", window, {"url": self.url + "tools"}))
         time.sleep(.6)
         listing = self.invoke("sidebar")
         self.assertGreaterEqual(listing["blockedProfiles"], 1)
@@ -477,6 +608,14 @@ class Listener(unittest.TestCase):
             register(False)
         self.read("url", denied=True)
         self.read("text", denied=True)
+        try:
+            for level in ("read", "developer"):
+                update(level)
+                self.assertNotIn(hidden, json.dumps(self.invoke("tabs")))
+                for words in [("console",), ("network",)] + ([("click", "button"), ("type", "input", "x"), ("evaluate", "1"), ("emulate", "320", "640")] if level == "developer" else []):
+                    self.invoke("tab", words[0], hidden, *words[1:], error="not_found")
+        finally:
+            update()
 
     def test_08_private_commands(self):
         call = self.invoke
@@ -576,7 +715,9 @@ class Listener(unittest.TestCase):
         self.assertEqual(self.invoke("config", "get", "appearance")["value"], "dark")
 
     def test_09_off(self):
-        update(enabled=False)
+        self.open("tools")
+        tab = next(row["id"] for row in self.invoke("tabs")["tabs"] if row["url"] == self.url + "tools")
+        self.stops(tab, lambda: update("developer", enabled=False))
         wait(lambda: not endpoint.exists())
         self.read("url", denied=True)
         self.read("text", denied=True)

@@ -16,11 +16,16 @@ class RenderFrameHost;
 
 namespace solara {
 
+bool AgentWebFrame(content::RenderFrameHost* frame);
+
 uint64_t CliControlGeneration();
 
 std::unique_ptr<SolaraDevToolsTokenClient> CreateTokenClient(
     content::DevToolsAgentHostClient* client,
     content::DevToolsAgentHost* host);
+
+void YieldAgentTab(content::DevToolsAgentHostClient* client,
+                   content::DevToolsAgentHost* host);
 
 bool TokenClientMayAttach(content::DevToolsAgentHostClient* root_client,
                           content::DevToolsAgentHost* host);

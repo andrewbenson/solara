@@ -10,6 +10,13 @@ RAYCAST = {"list_tabs", "list_profiles", "activate_tab", "close_tab", "reload_ta
 COLLECTIONS = {"tabs", "windows", "profiles", "history", "pins", "matches", "bookmarks", "downloads"}
 
 
+def form_field(value):
+    try:
+        return json.loads(value, object_pairs_hook=control.unique_object)
+    except (ValueError, RecursionError, control.ControlError):
+        raise ValueError() from None
+
+
 def generated_parser(actions, groups, existing, row):
     words = row["cli"].split()
     if len(words) == 2:
@@ -42,6 +49,8 @@ def generated_parser(actions, groups, existing, row):
             options["action"] = "store_true"
         elif field["type"] == "array":
             options["nargs"] = "+"
+            if key == "fields":
+                options.update(type=form_field, metavar="FIELD_JSON")
         elif field["type"] in ("integer", "number"):
             options["type"] = int if field["type"] == "integer" else float
         if "enum" in field:
@@ -136,6 +145,11 @@ def check_listing(result, sections):
 
 
 def format_result(kind, result, args):
+    if kind in ("requests", "messages"):
+        return "\n".join(json.dumps(item, ensure_ascii=False) for item in result[kind]) or "(none)"
+    if kind == "evaluation":
+        value = result["value"]
+        return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
     if kind in COLLECTIONS or kind == "sidebar":
         sections = mcp_tools.SECTIONS if kind == "sidebar" else (kind,)
         count = check_listing(result, sections)

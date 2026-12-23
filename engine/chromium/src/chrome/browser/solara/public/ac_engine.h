@@ -145,6 +145,23 @@ AC_ENGINE_EXPORT int ac_hooks_match_v1(const char* url,
                                        ac_engine_reply_t reply,
                                        void* context);
 
+typedef int (*ac_agent_current_t)(void* context,
+                                  const char* window,
+                                  const char* profile_id,
+                                  double created_at,
+                                  const char* tab);
+AC_ENGINE_EXPORT void ac_agent_document_v1(const char* profile_dir,
+                                           const char* args_json,
+                                           ac_engine_reply_t reply,
+                                           void* context);
+AC_ENGINE_EXPORT void ac_agent_tools_v2(const char* profile_dir,
+                                        const char* args_json,
+                                        int remaining_ms,
+                                        ac_agent_current_t current,
+                                        ac_engine_reply_t reply,
+                                        void* context);
+AC_ENGINE_EXPORT void ac_agent_cancel_v1(const char* lease);
+
 typedef char* (*ac_cli_sidebar_handler_v1_t)(const char* request_json);
 typedef void (*ac_cli_sidebar_register_v1_t)(ac_cli_sidebar_handler_v1_t handler);
 

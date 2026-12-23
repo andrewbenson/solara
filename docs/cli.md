@@ -112,6 +112,18 @@ extension, which moves to it once these handlers are on. It requires JSON and ne
 Page titles, URLs and text go to a terminal without control characters (`terminal.py`). Pipes and files get
 the exact text.
 
+### Working inside a tab
+
+Use the Solara ID from `solara tabs` in a loaded Chromium HTTP(S) tab. The blue cursor marks ongoing work. A reload, move or permission change can end a call. Check the outcome before retrying.
+
+| Minimum | Command |
+|---|---|
+| Read | `solara tab console ID` or `solara tab network ID`. Both accept `--duration-ms 1000` (100–10000). Console previews may run getters. |
+| Act | `solara tab click ID SELECTOR`, `solara tab type ID SELECTOR TEXT`, or `solara tab fill-form ID '{"selector":"input","value":"cats"}'`. Each CSS selector must match one element. Pass one JSON argument per field. Earlier changes can persist after an error. |
+| Developer | `solara tab evaluate ID 'document.title'`, `solara tab emulate ID WIDTH HEIGHT [--mobile] [--duration-ms N]`, or `solara tab network ID --include-bodies`. |
+
+Developer requires separate approval for the app and profile. Page JavaScript can read passwords and change content. Network headers and bodies can contain secrets even after redaction.
+
 ## Commands
 
 - `solara exec [CODE | -] [-f FILE] [--data-dir DIR] [--port N] [--ws URL] [--timeout S] [--json]` runs Python with

@@ -91,6 +91,7 @@ final class NativeCliControl: AgentSettings {
       DispatchQueue.main.async {
         guard let self, isCurrent(), self.ownership == owner else { return }
         if !commit.changes.profiles.isEmpty || commit.changes.lists.contains("profileOrder") { self.reconcileAgents(commit.state.profiles.values) }
+        if !commit.changes.tabs.isEmpty || !commit.changes.windows.isEmpty { self.agents?.recheckPages() }
         if changed { self.settingChanged() }
         self.pushActiveTab()
       }
@@ -135,6 +136,8 @@ final class NativeCliControl: AgentSettings {
         guard isCurrent(), let store, WorkspaceWrites.store === store else { return nil }
         return store.state
       }, text: Self.readControlText)
+      agents?.toolTarget = Self.resolveAgentTool
+      agents?.cancelTool = { SolaraCoreWebView.cancelAgentTool($0) }
       agents?.update = { command, build in
         AppUpdater.shared.terminalUpdate(command, build: build).reduce(into: JSONObject()) { result, field in
           switch field.value {
@@ -239,9 +242,50 @@ final class NativeCliControl: AgentSettings {
     }
   }
 
-  func rotateAgentCredential(_ client: String) throws -> String {
+  func rotateAgentCredential(_ client: String) throws {
     guard let agents else { throw CocoaError(.fileWriteNoPermission) }
-    return try agents.rotate(client)
+    _ = try agents.rotate(client)
+  }
+
+  private static func resolveAgentTool(_ id: String, window: String, profile: Profile) -> ControlSocket.ToolTarget? {
+    guard let issuer = PageIssuer.shared, issuer.store === WorkspaceWrites.store else { return nil }
+    return issuer.store.sequenceIfNeeded {
+      guard let binding = issuer.binding(tabId: id), binding.engine == .chromium, issuer.isCurrent(binding),
+        issuer.isPlaced(binding, in: window, pooledWindow: TabPoolHost.shared.placedWindow(for: binding, allowKeeper: true)),
+        let snapshot = try? issuer.store.pageHostSnapshotInScope(id, generation: binding.sessionGeneration),
+        snapshot.producerCurrent, let session = snapshot.facts?.ready?.tabId, session > 0,
+        snapshot.state.tabs[id]?.windowId == window, snapshot.state.tabs[id]?.profileId == profile.id,
+        snapshot.state.profiles[profile.id]?.createdAt == profile.createdAt else { return nil }
+      let identity = binding.identity
+      let revision = binding.documentRevision
+      let placement = issuer.store.pagePlacementRevision(id)
+      let engine = snapshot.state.engineProfile(profile.id)
+      guard let document = SolaraCoreWebView.agentDocument(tab: id, profile: engine, sessionId: session),
+        !document.isEmpty else { return nil }
+      return ControlSocket.ToolTarget(current: { [weak issuer, weak binding] in
+        guard let issuer, let binding, issuer === PageIssuer.shared, issuer.store === WorkspaceWrites.store else { return false }
+        return issuer.store.sequenceIfNeeded {
+          guard issuer.isCurrent(binding), binding.identity == identity, binding.documentRevision == revision,
+            issuer.store.pagePlacementRevision(id) == placement,
+            issuer.isPlaced(binding, in: window, pooledWindow: TabPoolHost.shared.placedWindow(for: binding, allowKeeper: true)),
+            let live = try? issuer.store.pageHostSnapshotInScope(id, generation: binding.sessionGeneration),
+            live.producerCurrent, live.facts?.ready?.tabId == session, live.state.engineProfile(profile.id) == engine,
+            live.state.tabs[id]?.windowId == window, live.state.tabs[id]?.profileId == profile.id,
+            live.state.profiles[profile.id]?.createdAt == profile.createdAt else { return false }
+          return SolaraCoreWebView.agentDocument(tab: id, profile: engine, sessionId: session) == document
+        }
+      }, run: { command, arguments, level, lease, remaining, permitted, done in
+        guard let values = try? JSONSerialization.jsonObject(with: Data(JSONValue.object(arguments).text().utf8)) as? [String: Any],
+          permitted() else { done(#"{"error":"denied"}"#); return }
+        SolaraCoreWebView.runAgentTool(command, window: window, profileId: profile.id, createdAt: profile.createdAt,
+          tab: id, profile: engine, sessionId: session, document: document, lease: lease, level: level.rawValue,
+          remainingMillis: remaining, arguments: values, current: { w, p, birth, key in
+            MainActor.assumeIsolated {
+              w == window && p == profile.id && birth == profile.createdAt && key == id && permitted()
+            }
+          }, completion: { raw in MainActor.assumeIsolated { done(raw) } })
+      })
+    }
   }
 
   private static func readControlPicture(_ id: String, done: @escaping @MainActor (Data?) -> Void) {
@@ -259,17 +303,25 @@ final class NativeCliControl: AgentSettings {
     }
   }
 
-  private static func readControlText(_ id: String, done: @escaping @MainActor (String?) -> Void) {
-    guard let issuer = PageIssuer.shared, issuer.store === WorkspaceWrites.store else { done(nil); return }
-    issuer.store.sequence {
-      guard let binding = issuer.binding(tabId: id), binding.engine == .chromium, issuer.isCurrent(binding) else { done(nil); return }
-      let identity = binding.identity
-      let revision = binding.documentRevision
+  private static func readControlText(_ request: ControlSocket.TextRequest, done: @escaping @MainActor (String?) -> Void) {
+    let id = request.tabId
+    guard let issuer = PageIssuer.shared, issuer.store === WorkspaceWrites.store,
+      let binding = issuer.binding(tabId: id), binding.engine == .chromium, issuer.isCurrent(binding) else { done(nil); return }
+    let identity = binding.identity
+    let revision = binding.documentRevision
+    let placement = issuer.store.pagePlacementRevision(id)
+    request.documentCurrent = { [weak issuer, weak binding] in
+      guard let issuer, let binding, issuer === PageIssuer.shared, issuer.store === WorkspaceWrites.store else { return false }
+      return issuer.isCurrent(binding) && binding.identity == identity && binding.documentRevision == revision &&
+        issuer.store.pagePlacementRevision(id) == placement
+    }
+    issuer.store.sequenceIfNeeded {
       let script = """
       (() => { const s = document.body?.innerText ?? ""; let n = \(ControlSocket.textLimit + 1);
       if (s.charCodeAt(n - 1) >= 0xd800 && s.charCodeAt(n - 1) <= 0xdbff) n++;
       post("result", JSON.stringify(s.slice(0, n))); })()
       """
+      guard request.canIssue() else { done(nil); return }
       issuer.issueInScope(tabId: id, identity: identity, command: .evaluate(script)) { [weak issuer, weak binding] result in
         guard let issuer, let binding, issuer.isCurrent(binding), binding.identity == identity, binding.documentRevision == revision,
           case .success(let value) = result, case .string(let text)? = CopyLinkCommand.posted(value) else { done(nil); return }

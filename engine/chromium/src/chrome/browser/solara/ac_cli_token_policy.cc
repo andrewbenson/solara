@@ -1053,6 +1053,14 @@ class TokenClient : public SolaraDevToolsTokenClient {
 
 }
 
+bool AgentWebFrame(content::RenderFrameHost* frame) {
+  return g_solara_hidden_from_extensions && IsWebFrame(frame) &&
+         frame->IsActive() && frame->IsRenderFrameLive() &&
+         !frame->IsErrorDocument() &&
+         frame->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() &&
+         !frame->GetLastCommittedOrigin().opaque();
+}
+
 std::unique_ptr<SolaraDevToolsTokenClient> CreateTokenClient(
     content::DevToolsAgentHostClient* client,
     content::DevToolsAgentHost* host) {
@@ -1061,8 +1069,11 @@ std::unique_ptr<SolaraDevToolsTokenClient> CreateTokenClient(
 
 bool TokenClientMayAttach(content::DevToolsAgentHostClient* root_client,
                           content::DevToolsAgentHost* host) {
-  return !Registry().contains(root_client) || IsWebHost(host) ||
-         IsPendingWebFrameHost(host);
+  if (Registry().contains(root_client) && !IsWebHost(host) &&
+      !IsPendingWebFrameHost(host))
+    return false;
+  YieldAgentTab(root_client, host);
+  return true;
 }
 
 bool TokenClientMayInput(content::DevToolsAgentHostClient* root_client,

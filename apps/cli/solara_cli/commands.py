@@ -15,8 +15,16 @@ def load_table():
 TABLE = load_table()
 
 
-def tools(allow_actions=False, *, legacy=False):
+def required_access(row, arguments):
+    if any(arguments.get(key) for key in row.get("developerArguments", ())):
+        return "developer"
+    return row["access"]
+
+
+def tools(allow_actions=False, *, legacy=False, developer=False):
     visible = {"read", "act"} if allow_actions else {"read"}
+    if developer and not legacy:
+        visible.update(("act", "developer"))
     definitions = []
     for name, row in TABLE.items():
         if row.get("ownerOnly") or row["access"] not in visible or (legacy and not row.get("legacy")):
@@ -30,11 +38,21 @@ def tools(allow_actions=False, *, legacy=False):
                 schema["required"] = ["url"]
                 tool["description"] = "Open an HTTP(S) URL in a background tab."
             schema["properties"] = {key: schema["properties"][key] for key in row["legacyArguments"]}
+        if "developer" not in visible:
+            for key in row.get("developerArguments", ()):
+                del tool["inputSchema"]["properties"][key]
+                for field in ("requestBody", "responseBody", "requestHeaders", "responseHeaders"):
+                    del tool["outputSchema"]["properties"]["requests"]["items"]["properties"][field]
         definitions.append(tool)
     return definitions
 
 
 def validate(value, definition):
+    if "x-maxJsonBytes" in definition:
+        data = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        if len(data.encode()) > definition["x-maxJsonBytes"]:
+            raise ValueError("JSON result exceeds its size limit")
+        return
     kind = definition["type"]
     valid = {
         "object": lambda: isinstance(value, dict),
@@ -56,9 +74,13 @@ def validate(value, definition):
         upper = definition.get("maxLength" if kind == "string" else "maxItems", 65536)
         if not lower <= len(value) <= upper:
             raise ValueError("Argument exceeds its size limit")
+    if kind == "string" and "x-maxUtf8Bytes" in definition and len(value.encode()) > definition["x-maxUtf8Bytes"]:
+        raise ValueError("String exceeds its byte limit")
     if kind == "array":
         for item in value:
             validate(item, definition["items"])
+        if "x-maxTotalUtf8Bytes" in definition and sum(len(item.encode()) for item in value) > definition["x-maxTotalUtf8Bytes"]:
+            raise ValueError("Previews exceed their byte limit")
     if kind in ("number", "integer"):
         if value < definition.get("minimum", -math.inf) or value > definition.get("maximum", math.inf) or value <= definition.get("exclusiveMinimum", -math.inf):
             raise ValueError("Numeric argument is outside its limit")

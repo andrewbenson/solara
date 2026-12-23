@@ -115,10 +115,12 @@ Use \-\-dry\-run to preview where supported.
 .SH ACCESS
 In Settings > Agents, enable Allow agent access and Allow access from Terminal.
 The lower of the Terminal and profile levels decides access to each profile.
-Read permits queries. Act adds changes. Installation grants no access.
+Read permits queries. Act adds changes. Developer allows page JavaScript,
+viewport emulation and network headers and bodies (\-\-include\-bodies).
+Installation grants no access.
 .PP
 Legacy access for {command} exec and scripts uses DevTools independently of these
-levels and cannot be limited by profile. MCP browser tools also use legacy access.
+levels and cannot be limited by profile. Only the legacy Python MCP server uses that access.
 .SH EXIT STATUS
 0 on success, 1 for local errors or failed code, 2 for usage, control or
 connection errors, and 3 for an unconfirmed userscript change.

@@ -11,6 +11,7 @@
 #include "base/values.h"
 
 namespace content {
+class DevToolsAgentHostClient;
 class WebContents;
 }
 
@@ -23,6 +24,8 @@ void CallDevTools(content::WebContents* contents,
                   base::DictValue params,
                   std::optional<base::TimeDelta> timeout,
                   DevToolsReply reply);
+bool IsOwnDevToolsClient(content::DevToolsAgentHostClient* client);
+bool OwnDevToolsAttached(content::WebContents* contents);
 
 }
 

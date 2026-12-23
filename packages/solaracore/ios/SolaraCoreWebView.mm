@@ -16,6 +16,8 @@
 #import "SolaraCoreFieldTiming.h"
 #import "SolaraCoreNavigationDownloads.h"
 
+#include "../../../engine/chromium/src/chrome/browser/solara/public/ac_engine.h"
+#include <dlfcn.h>
 #include <climits>
 #include <cmath>
 
@@ -43,6 +45,14 @@ bool NeighbourPagesAlwaysLive() {
 }
 
 void SolaraCoreWebViewsRecheckTheme(void);
+
+@interface ACAgentCall : NSObject
+@property(nonatomic, copy) BOOL (^current)(NSString *, NSString *, double, NSString *);
+@property(nonatomic, copy) void (^completion)(NSString *);
+@end
+
+@implementation ACAgentCall
+@end
 
 @interface ACAppearanceRecheck : NSObject
 @end
@@ -4140,6 +4150,78 @@ static NSString *LinkKeyAction(NSString *key) {
 
 + (void)minimizePictureInPicture {
   if ([SolaraCoreEngine respondsToSelector:@selector(minimizePictureInPicture)]) [SolaraCoreEngine minimizePictureInPicture];
+}
+
++ (SolaraCoreTab *)agentTab:(NSString *)key profile:(NSString *)profile sessionId:(NSInteger)sessionId {
+  if (!NSThread.isMainThread || !SolaraCoreHost.isStarted || SolaraCoreHost.safeMode ||
+      solaracore_host::IsIncognito(profile) || sessionId <= 0 || sessionId > INT_MAX) return nil;
+  SolaraCoreWebView *view = [self liveViewForTransferKey:key];
+  SolaraCoreTab *tab = view ? view->_tab : nil;
+  if (!tab || tab.tabId != sessionId || tab.closingWithWindow || ![view canTake:tab] ||
+      tab.profile.offTheRecord || ![view.profile isEqualToString:profile] || !tab.profile.path.length) return nil;
+  return tab;
+}
+
++ (nullable NSString *)agentDocumentForTab:(NSString *)key profile:(NSString *)profile sessionId:(NSInteger)sessionId {
+  auto capture = (decltype(&ac_agent_document_v1))dlsym(RTLD_DEFAULT, "ac_agent_document_v1");
+  SolaraCoreTab *tab = [self agentTab:key profile:profile sessionId:sessionId];
+  if (!capture || !tab) return nil;
+  NSString *request = [NSString stringWithFormat:@"{\"tabId\":%ld}", (long)sessionId];
+  NSMutableDictionary *answer = [NSMutableDictionary dictionary];
+  capture(tab.profile.path.UTF8String, request.UTF8String, [](void *context, const char *result) {
+    if (!result) return;
+    NSData *data = [@(result) dataUsingEncoding:NSUTF8StringEncoding];
+    id value = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if ([value isKindOfClass:NSDictionary.class] && [value[@"document"] isKindOfClass:NSString.class])
+      [(__bridge NSMutableDictionary *)context setObject:value[@"document"] forKey:@"document"];
+  }, (__bridge void *)answer);
+  return answer[@"document"];
+}
+
++ (void)runAgentTool:(NSString *)command window:(NSString *)window profileId:(NSString *)profileId
+            createdAt:(double)createdAt tab:(NSString *)key profile:(NSString *)profile
+            sessionId:(NSInteger)sessionId document:(NSString *)document lease:(NSString *)lease
+                level:(NSString *)level remainingMillis:(NSInteger)remainingMillis
+            arguments:(NSDictionary<NSString *, id> *)arguments
+              current:(BOOL (^)(NSString *, NSString *, double, NSString *))current
+           completion:(void (^)(NSString *))completion {
+  double began = CACurrentMediaTime();
+  auto start = (decltype(&ac_agent_tools_v2))dlsym(RTLD_DEFAULT, "ac_agent_tools_v2");
+  SolaraCoreTab *tab = [self agentTab:key profile:profile sessionId:sessionId];
+  if (!tab || !start || !current || !dlsym(RTLD_DEFAULT, "ac_agent_cancel_v1") ||
+      !window.length || !profileId.length || !document.length || !std::isfinite(createdAt) ||
+      ![[NSUUID alloc] initWithUUIDString:lease] || !current(window, profileId, createdAt, key))
+    return completion(@"{\"error\":\"denied\"}");
+  NSDictionary *request = @{@"command": command, @"tabId": @(sessionId), @"level": level,
+                            @"window": window, @"profileId": profileId, @"createdAt": @(createdAt),
+                            @"tab": key, @"document": document, @"lease": lease, @"arguments": arguments};
+  if (![NSJSONSerialization isValidJSONObject:request]) return completion(@"{\"error\":\"invalid_arguments\"}");
+  NSData *bytes = [NSJSONSerialization dataWithJSONObject:request options:0 error:nil];
+  NSString *json = [[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding];
+  if (!json.length) return completion(@"{\"error\":\"invalid_arguments\"}");
+  ACAgentCall *call = [ACAgentCall new];
+  call.completion = completion;
+  __weak SolaraCoreTab *original = tab;
+  call.current = ^BOOL(NSString *w, NSString *p, double birth, NSString *k) {
+    SolaraCoreTab *live = [self agentTab:k profile:profile sessionId:sessionId];
+    return live && live == original && [window isEqualToString:w] && [profileId isEqualToString:p] &&
+           createdAt == birth && [key isEqualToString:k] && current(w, p, birth, k);
+  };
+  double left = MIN(remainingMillis, 15000) - std::ceil((CACurrentMediaTime() - began) * 1000);
+  if (left <= 0) return completion(@"{\"error\":\"timeout\"}");
+  start(tab.profile.path.UTF8String, json.UTF8String, static_cast<int>(left),
+        [](void *context, const char *w, const char *p, double birth, const char *k) -> int {
+          ACAgentCall *active = (__bridge ACAgentCall *)context;
+          return active.current(@(w), @(p), birth, @(k));
+        }, [](void *context, const char *result) {
+          ACAgentCall *active = (__bridge_transfer ACAgentCall *)context;
+          active.completion(result ? @(result) : @"{}");
+        }, (__bridge_retained void *)call);
+}
+
++ (void)cancelAgentTool:(NSString *)lease {
+  auto cancel = (decltype(&ac_agent_cancel_v1))dlsym(RTLD_DEFAULT, "ac_agent_cancel_v1");
+  if (NSThread.isMainThread && cancel) cancel(lease.UTF8String);
 }
 
 + (SolaraCoreWebView *)liveViewForTransferKey:(NSString *)transferKey {

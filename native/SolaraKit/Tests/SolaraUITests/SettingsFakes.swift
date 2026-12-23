@@ -73,7 +73,6 @@ final class FakeAboutServices: AboutServices {
     automaticChecks: true,
     automaticDownloads: true,
     canCheck: true,
-    sessionInProgress: false,
     lastCheck: Date(timeIntervalSince1970: 1_792_000_000),
     version: "0.3.0",
     channel: "stable"
@@ -85,7 +84,14 @@ final class FakeAboutServices: AboutServices {
   func setAutomaticUpdateChecks(_ on: Bool) async { updater?.automaticChecks = on }
   func setAutomaticUpdateDownloads(_ on: Bool) async { updater?.automaticDownloads = on }
   func setUpdateChannel(_ channel: String) async { updater?.channel = channel }
-  func checkForUpdates() async { updater?.lastCheck = Date() }
+  let updaterChanged = Notification.Name("TestUpdaterChanged")
+  var checks = 0
+  var restarts = 0
+  func restartToUpdate() { restarts += 1 }
+  func checkForUpdates() async {
+    checks += 1
+    updater?.lastCheck = Date()
+  }
   var updateChecksNote: String? { nil }
   func copyText(_ text: String) { copiedText = text }
   func openURL(_ url: String) { opened.append(url) }

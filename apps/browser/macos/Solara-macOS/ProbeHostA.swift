@@ -1251,9 +1251,29 @@ enum ProbeHostA {
     let fields = Set(args.keys)
     let updater = AppUpdater.shared
     switch action {
+    case "checkMenu", "backgroundCheck":
+      guard fields == ["action"], let feed = ProcessInfo.processInfo.environment["SOLARA_UPDATE_FEED_URL"],
+        URL(string: feed)?.host == "127.0.0.1",
+        let menu = NSApp.mainMenu?.items.first?.submenu,
+        let index = menu.items.firstIndex(where: { $0.action == #selector(AppUpdater.checkForUpdates(_:)) && !$0.isHidden })
+      else { throw ProbeFailure.invalidArgument }
+      try checkAction(window)
+      if action == "backgroundCheck" {
+        updater.devCheckInBackground()
+        return ["started": updater.state["sessionInProgress"] as? Bool == true]
+      }
+      let stage: String
+      switch updater.transfer {
+      case .downloading: stage = updater.percent == nil ? "automatic" : "downloading"
+      case .failed: stage = "failed"
+      default: stage = updater.pendingUpdate == nil ? "other" : "ready"
+      }
+      menu.performActionForItem(at: index)
+      return ["settings": WindowHost.window(id: "settings") != nil, "stage": stage]
     case "state":
       guard fields == ["action"] else { throw ProbeFailure.invalidArgument }
-      return ["menu": value(WindowDriver.restartToUpdateShown), "count": updater.simulatedInstallRequests]
+      return ["menu": value(WindowDriver.restartToUpdateShown), "count": updater.simulatedInstallRequests,
+        "busy": updater.state["sessionInProgress"] as? Bool == true]
     case "frame":
       guard fields == ["action"] else { throw ProbeFailure.invalidArgument }
       return PagesRead.viewFrame(windowNumber: window.windowNumber, needle: "SidebarUpdatePill")

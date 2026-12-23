@@ -18,6 +18,22 @@ final class TerminalUpdateTests: XCTestCase {
     XCTAssertEqual(notes?.highlights.map(\.count), Array(repeating: 120, count: 5))
   }
 
+  func testAboutProgressUsesTheCurrentPhaseOnly() {
+    var value = TerminalProgress()
+    XCTAssertNil(value.percent)
+    value.begin()
+    value.receive(62)
+    XCTAssertNil(value.percent)
+    value.total = 100
+    XCTAssertEqual(value.percent, 62)
+    value.unpack(0.25)
+    XCTAssertEqual(value.percent, 25)
+    value.begin()
+    XCTAssertNil(value.percent)
+    value.total = 0
+    XCTAssertNil(value.percent)
+  }
+
   func testProgress() {
     var value = TerminalProgress()
     XCTAssertNil(value.received)

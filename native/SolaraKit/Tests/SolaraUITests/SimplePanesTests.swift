@@ -1,6 +1,7 @@
 import AppKit
 import Observation
 import SolaraModel
+import SwiftUI
 import Testing
 @testable import SolaraUI
 
@@ -240,6 +241,35 @@ struct SimplePanesTests {
     #expect(model.widevineDescription == "Version 4.10.2891.0")
   }
 
+  @Test func aboutFollowsTheUpdateAndRestartsOnlyWhenReady() async throws {
+    let services = FakeAboutServices()
+    let model = AboutPaneModel(services: services)
+    let version = "0.5.0-nightly.18"
+    let cases: [(UpdaterState.Activity, String, String?)] = [
+      (.checking, "Checking for updates…", nil),
+      (.downloading(version, nil), "Downloading " + version, nil),
+      (.downloading(version, 62), "Downloading " + version + ", 62%", nil),
+      (.unpacking(version, nil), "Unpacking " + version, nil),
+      (.unpacking(version, 25), "Unpacking " + version + ", 25%", nil),
+      (.failed, "Download failed", "Try Again"),
+      (.ready(version), "Ready to install " + version, "Restart to Update")
+    ]
+    for (activity, title, button) in cases {
+      services.updater?.activity = activity
+      await model.refreshUpdater()
+      let state = try #require(model.updater ?? nil)
+      #expect(state.activity.title == title)
+      #expect(state.activity.button == button)
+      await model.performUpdateAction()
+    }
+    #expect(services.checks == 1)
+    #expect(services.restarts == 1)
+    services.updater?.activity = .idle
+    await model.refreshUpdater()
+    await model.performUpdateAction()
+    #expect(services.checks == 2)
+  }
+
   @Test func aboutReportIsPlainTextForBugReports() async {
     let services = FakeAboutServices()
     let model = AboutPaneModel(services: services)
@@ -294,6 +324,63 @@ struct SimplePanesTests {
     store.profiles[1] = SettingsProfile(id: "work", name: "Office", engineProfile: "work")
     #expect(notified.raised)
     #expect(context.title(for: context.navigation.place) == "Office")
+  }
+
+  @Test(.enabled(if: Snapshot.directory != nil))
+  func rendersAboutUpdateStates() async throws {
+    let directory = try #require(Snapshot.directory)
+    let version = "0.5.0-nightly.18"
+    let states: [(String, UpdaterState.Activity)] = [
+      ("idle", .idle), ("checking", .checking), ("available", .available(version)),
+      ("downloading", .downloading(version, 62)), ("automatic", .downloading(version, nil)),
+      ("unpacking", .unpacking(version, 35)), ("automatic-unpacking", .unpacking(version, nil)),
+      ("ready", .ready(version)), ("failed", .failed)
+    ]
+    let (context, _) = SettingsFixture.context()
+    let services = FakeAboutServices()
+    services.aboutInfo.appVersion = "0.5.0-nightly.17"
+    services.updater?.displayVersion = "0.5.0 Nightly 17"
+    services.updater?.channel = "nightly"
+    let model = AboutPaneModel(services: services)
+    context.panes[.about] = model
+    context.navigation.go(.about)
+    var images = Set<Data>()
+    for (name, activity) in states {
+      services.updater?.activity = activity
+      await model.refreshUpdater()
+      context.syncShown()
+      let url = directory.appendingPathComponent("about-\(name).png")
+      let view = AboutPane(model: model).environment(\.settingsContext, context).background(Color(nsColor: .windowBackgroundColor))
+      let frame = NSRect(x: 0, y: 0, width: 606, height: 860)
+      let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+      window.isReleasedWhenClosed = false
+      window.appearance = NSAppearance(named: .aqua)
+      let host = NSHostingView(rootView: view.environment(\.controlActiveState, .key))
+      host.frame = frame
+      window.contentView = host
+      for _ in 0..<5 {
+        host.layoutSubtreeIfNeeded()
+        window.display()
+        host.display()
+        try await Task.sleep(for: .milliseconds(75))
+        Snapshot.spin()
+      }
+      CATransaction.flush()
+      let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: frame))
+      let graphics = try #require(NSGraphicsContext(bitmapImageRep: bitmap))
+      let cg = graphics.cgContext
+      cg.setFillColor(NSColor.windowBackgroundColor.cgColor)
+      cg.fill(frame)
+      if host.isFlipped {
+        cg.translateBy(x: 0, y: frame.height)
+        cg.scaleBy(x: 1, y: -1)
+      }
+      try #require(host.layer).render(in: cg)
+      try #require(bitmap.representation(using: .png, properties: [:])).write(to: url)
+      window.close()
+      let image = try Data(contentsOf: url)
+      #expect(images.insert(image).inserted)
+    }
   }
 
   @Test(.enabled(if: Snapshot.directory != nil))

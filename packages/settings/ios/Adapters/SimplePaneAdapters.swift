@@ -301,19 +301,35 @@ final class AdvancedAdapter: AdvancedServices {
 final class AboutAdapter: AboutServices {
   let aboutInfo = AboutInfo.read(releaseRepo: AdvancedAdapter.releaseRepo)
 
+  var updaterChanged: Notification.Name { AppUpdater.activityChanged }
+  func restartToUpdate() { AppUpdater.shared.installPendingUpdate(nil) }
+
+  private func activity(_ updater: AppUpdater, busy: Bool) -> UpdaterState.Activity {
+    if let pending = updater.pendingUpdate { return .ready(pending.version) }
+    switch updater.transfer {
+    case .available(let version): return .available(version)
+    case .downloading(let version): return .downloading(version, updater.percent)
+    case .unpacking(let version): return .unpacking(version, updater.percent)
+    case .ready(let version): return .ready(version)
+    case .failed: return .failed
+    case nil: return busy ? .checking : .idle
+    }
+  }
+
   func updaterState() async -> UpdaterState? {
     let state = AppUpdater.shared.state
     guard state["available"] as? Bool == true else { return nil }
+    let busy = state.bool("sessionInProgress") ?? false
     return UpdaterState(
       configured: state.bool("configured") ?? false,
       automaticChecks: state.bool("automaticChecks") ?? false,
       automaticDownloads: state.bool("automaticDownloads") ?? false,
       canCheck: state.bool("canCheck") ?? false,
-      sessionInProgress: state.bool("sessionInProgress") ?? false,
       lastCheck: state.date("lastCheck"),
       version: state.string("version") ?? aboutInfo.appVersion,
       displayVersion: state.string("displayVersion"),
-      channel: state.string("channel")
+      channel: state.string("channel"),
+      activity: activity(.shared, busy: busy)
     )
   }
 

@@ -109,6 +109,7 @@ enum NativeSettingsWindow {
     guard !installed else { return }
     installed = true
     SettingsProbe.enabled = ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] == "1"
+    AppUpdater.shared.openUpdateSettings = { openFromURL(pane: "about") }
     NativeWorkspaceCommands.install()
     NativeAppStartup.shared.install()
     ShellLiveNotifications.silencesSite = { directory, origin in

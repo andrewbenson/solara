@@ -14,11 +14,39 @@ public struct PendingUpdate: Equatable {
 
 public final class AppUpdater: NSObject {
   public static let shared = AppUpdater()
+  public static let activityChanged = Notification.Name("SolaraUpdateActivityChanged")
+  public var openUpdateSettings: (() -> Void)?
+
+  public enum Transfer: Equatable {
+    case available(String)
+    case downloading(String)
+    case unpacking(String)
+    case ready(String)
+    case failed
+  }
+
+  public private(set) var transfer: Transfer? {
+    didSet { if transfer != oldValue { notifyActivity() } }
+  }
+
+  public var percent: Int? {
+    #if canImport(Sparkle)
+    userDriver.progress.percent
+    #else
+    nil
+    #endif
+  }
+
+  private func notifyActivity() {
+    NotificationCenter.default.post(name: Self.activityChanged, object: self)
+  }
+
   public static let pendingUpdateChanged = Notification.Name("SolaraPendingUpdateChanged")
 
   public private(set) var pendingUpdate: PendingUpdate? {
     didSet {
       guard pendingUpdate != oldValue else { return }
+      notifyActivity()
       NotificationCenter.default.post(name: Self.pendingUpdateChanged, object: self)
     }
   }
@@ -133,8 +161,13 @@ public final class AppUpdater: NSObject {
   public private(set) var simulatedInstallRequests = 0
   #endif
 
+  private var hasReadyChoice: Bool {
+    if case .ready = transfer { return true }
+    return false
+  }
+
   @objc public func installPendingUpdate(_ sender: Any?) {
-    guard pendingUpdate != nil else { return }
+    guard pendingUpdate != nil || hasReadyChoice else { return }
     #if DEBUG
     if let simulatedInstall {
       simulatedInstallRequests += 1
@@ -376,6 +409,13 @@ public final class AppUpdater: NSObject {
   }
 
   #if SOLARA_PROBES
+  public func devCheckInBackground() {
+    #if canImport(Sparkle)
+    guard started, !updater.sessionInProgress, supportsTerminalUpdates else { return }
+    updater.checkForUpdatesInBackground()
+    #endif
+  }
+
   public private(set) var startRequests = 0
   public private(set) var didStart = false
   #endif
@@ -388,6 +428,8 @@ public final class AppUpdater: NSObject {
     rememberChannel()
     guard !started, isConfigured else { return }
     started = true
+    userDriver.onProgress = { [weak self] in self?.notifyActivity() }
+    userDriver.onReady = { [weak self] item in self?.transfer = .ready(item.displayVersionString) }
     userDriver.onStaged = { [weak self] item in self?.publishPending(item) }
     userDriver.onSkip = { [weak self] in self?.forgetSkippedUpdate() }
     firstCheckPending = updater.lastUpdateCheckDate == nil
@@ -401,11 +443,16 @@ public final class AppUpdater: NSObject {
       NSLog("\(Bundle.main.productName): couldn't start the updater: \(error.localizedDescription)")
     }
     sessionObservation = updater.observe(\.sessionInProgress, options: [.new]) { [weak self] _, change in
-      guard change.newValue == false else { return }
+      if change.newValue == true {
+        self?.transfer = nil
+        self?.notifyActivity()
+        return
+      }
       DispatchQueue.main.async {
         if let self, self.stageAfterProbe, !self.updater.sessionInProgress { self.beginTerminalStage() }
         self?.applyChannelChangeWhenIdle()
         self?.startQuietInstallWhenIdle()
+        self?.notifyActivity()
       }
     }
     NotificationCenter.default.addObserver(self, selector: #selector(fullScreenChanged), name: NSWindow.didExitFullScreenNotification, object: nil)
@@ -421,6 +468,10 @@ public final class AppUpdater: NSObject {
       return showNotSetUp()
     }
     start()
+    if pendingUpdate != nil || updater.sessionInProgress || stageAfterProbe || (sender is NSMenuItem && transfer == .failed) {
+      openUpdateSettings?()
+      return
+    }
     updater.checkForUpdates()
     #endif
   }
@@ -433,7 +484,7 @@ public final class AppUpdater: NSObject {
       "automaticChecks": updater.automaticallyChecksForUpdates,
       "automaticDownloads": updater.automaticallyDownloadsUpdates,
       "canCheck": updater.canCheckForUpdates,
-      "sessionInProgress": updater.sessionInProgress,
+      "sessionInProgress": updater.sessionInProgress || stageAfterProbe,
       "feedURL": updater.feedURL?.absoluteString as Any,
       "lastCheck": updater.lastUpdateCheckDate.map { $0.timeIntervalSince1970 * 1000 } as Any,
       "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as Any,
@@ -498,9 +549,22 @@ extension AppUpdater: SPUUpdaterDelegate {
   public func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
     rememberRelease(item)
     userDriver.progress = TerminalProgress()
+    if !probing { transfer = .available(item.displayVersionString) }
     foundBuild = item.versionString
     terminalStatus = probing ? (stageAfterProbe ? "checking" : "available") : "downloading"
     NSLog("\(Bundle.main.productName): update found: \(item.displayVersionString) (build \(item.versionString)\(item.channel.map { ", \($0)" } ?? "")) on the \(channel) channel")
+  }
+
+  public func updater(_ updater: SPUUpdater, willDownloadUpdate item: SUAppcastItem, with request: NSMutableURLRequest) {
+    transfer = .downloading(item.displayVersionString)
+  }
+
+  public func updater(_ updater: SPUUpdater, willExtractUpdate item: SUAppcastItem) {
+    transfer = .unpacking(item.displayVersionString)
+  }
+
+  public func updater(_ updater: SPUUpdater, failedToDownloadUpdate item: SUAppcastItem, error: Error) {
+    transfer = .failed
   }
 
   public func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: Error) {
@@ -513,6 +577,7 @@ extension AppUpdater: SPUUpdaterDelegate {
   }
 
   public func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
+    if transfer != .failed { transfer = nil }
     probing = false
     userDriver.terminalStage = false
     userDriver.eligibleBuild = nil
@@ -792,7 +857,11 @@ final class ChannelUserDriver: NSObject, SPUUserDriver {
   private var stagedAnswer: (choice: PendingChoice, answer: (SPUUserUpdateChoice) -> Void)?
   var terminalStage = false
   var eligibleBuild: String?
-  var progress = TerminalProgress()
+  var onProgress: () -> Void = {}
+  var onReady: (SUAppcastItem) -> Void = { _ in }
+  var progress = TerminalProgress() {
+    didSet { if progress.percent != oldValue.percent { onProgress() } }
+  }
   var onStaged: (SUAppcastItem) -> Void = { _ in }
 
   func joinDownload() {
@@ -831,6 +900,7 @@ final class ChannelUserDriver: NSObject, SPUUserDriver {
       reply(staged ? .dismiss : .install)
       return
     }
+    if staged { onReady(appcastItem) }
     let answer = awaiting(reply, staged: staged)
     let quiet = installsQuietly && staged
     installsQuietly = false
@@ -966,6 +1036,7 @@ final class ChannelUserDriver: NSObject, SPUUserDriver {
       reply(.dismiss)
       return
     }
+    if let item = shownItem, isOnChannel(item) { onReady(item) }
     standard.showReady(toInstallAndRelaunch: awaiting(reply, staged: true))
     leaveOffChannelUpdate()
   }

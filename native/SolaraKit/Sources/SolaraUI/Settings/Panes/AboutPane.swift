@@ -4,22 +4,61 @@ import Observation
 import SwiftUI
 
 public struct UpdaterState: Sendable, Equatable {
+  public enum Activity: Equatable, Sendable {
+    case idle
+    case checking
+    case available(String)
+    case downloading(String, Int?)
+    case unpacking(String, Int?)
+    case ready(String)
+    case failed
+
+    var percent: Int? {
+      switch self {
+      case .downloading(_, let value), .unpacking(_, let value): value
+      default: nil
+      }
+    }
+
+    var title: String? {
+      let suffix = percent.map { ", \($0)%" } ?? ""
+      switch self {
+      case .idle: return nil
+      case .checking: return "Checking for updates…"
+      case .available(let version): return "\(version) is available"
+      case .downloading(let version, _): return "Downloading \(version)\(suffix)"
+      case .unpacking(let version, _): return "Unpacking \(version)\(suffix)"
+      case .ready(let version): return "Ready to install \(version)"
+      case .failed: return "Download failed"
+      }
+    }
+
+    var button: String? {
+      switch self {
+      case .idle: "Check Now"
+      case .ready: "Restart to Update"
+      case .failed: "Try Again"
+      default: nil
+      }
+    }
+  }
+
+  public var activity: Activity
   public var configured: Bool
   public var automaticChecks: Bool
   public var automaticDownloads: Bool
   public var canCheck: Bool
-  public var sessionInProgress: Bool
   public var lastCheck: Date?
   public var version: String
   public var displayVersion: String?
   public var channel: String?
 
-  public init(configured: Bool, automaticChecks: Bool, automaticDownloads: Bool, canCheck: Bool, sessionInProgress: Bool, lastCheck: Date?, version: String, displayVersion: String? = nil, channel: String? = nil) {
+  public init(configured: Bool, automaticChecks: Bool, automaticDownloads: Bool, canCheck: Bool, lastCheck: Date?, version: String, displayVersion: String? = nil, channel: String? = nil, activity: Activity = .idle) {
+    self.activity = activity
     self.configured = configured
     self.automaticChecks = automaticChecks
     self.automaticDownloads = automaticDownloads
     self.canCheck = canCheck
-    self.sessionInProgress = sessionInProgress
     self.lastCheck = lastCheck
     self.version = version
     self.displayVersion = displayVersion
@@ -94,6 +133,8 @@ public protocol AboutServices: AnyObject {
   func setAutomaticUpdateChecks(_ on: Bool) async
   func setAutomaticUpdateDownloads(_ on: Bool) async
   func setUpdateChannel(_ channel: String) async
+  var updaterChanged: Notification.Name { get }
+  func restartToUpdate()
   func checkForUpdates() async
   var updateChecksNote: String? { get }
   func copyText(_ text: String)
@@ -121,6 +162,16 @@ public final class AboutPaneModel: SettingsPaneProvider {
   public func view(_ place: SettingsPlace) -> AnyView { AnyView(AboutPane(model: self)) }
 
   func refreshUpdater() async { updater = .some(await services.updaterState()) }
+
+  func performUpdateAction() async {
+    guard case .some(.some(let state)) = updater else { return }
+    switch state.activity {
+    case .ready: services.restartToUpdate()
+    case .idle, .failed: await services.checkForUpdates()
+    default: return
+    }
+    await refreshUpdater()
+  }
 
   func setUpdater(_ change: (inout UpdaterState) -> Void) {
     guard case .some(.some(var state)) = updater else { return }
@@ -225,6 +276,10 @@ struct AboutPane: View {
         }
       }
     }
+    .task { await model.refreshUpdater() }
+    .onReceive(NotificationCenter.default.publisher(for: model.services.updaterChanged)) { _ in
+      Task { await model.refreshUpdater() }
+    }
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
       Task { await model.refreshUpdater() }
     }
@@ -284,12 +339,19 @@ struct UpdatesSection: View {
         SettingRow(
           "about.checkNow",
           title: "\(app) \(state.displayVersion ?? state.version)",
-          description: ready ? Self.lastCheck(state.lastCheck) : nil
+          description: state.activity.title ?? (ready ? Self.lastCheck(state.lastCheck) : nil)
         ) {
-          Button("Check Now") {
-            Task { await model.services.checkForUpdates(); await model.refreshUpdater() }
+          if let button = state.activity.button {
+            Button(button) { Task { await model.performUpdateAction() } }
+              .disabled(state.activity == .idle && ready && !state.canCheck)
+          } else if let percent = state.activity.percent {
+            ProgressView(value: Double(percent), total: 100)
+              .frame(width: 112)
+          } else if case .available = state.activity {
+            EmptyView()
+          } else {
+            ProgressView().controlSize(.small)
           }
-          .disabled(ready && (!state.canCheck || state.sessionInProgress))
         }
       }
     }

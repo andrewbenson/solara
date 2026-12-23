@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import concurrent.futures
 import functools
 import http.server
 import json
@@ -22,7 +23,7 @@ scripts = repo / ".claude/skills/release/scripts"
 scratch = tempfile.TemporaryDirectory(prefix="up")
 work = Path(scratch.name)
 data = work / "d"
-data.mkdir()
+data.mkdir(mode=0o700)
 (data / ".solara-probe-scratch").touch()
 feed = work / "feed"
 feed.mkdir()
@@ -35,6 +36,10 @@ keychain = Path.home() / "Library/Keychains/workhorse-test-signing.keychain-db"
 
 automatic = "--manual" not in sys.argv
 recording = os.environ.get("SOLARA_UPDATE_RECORDING")
+downloading = threading.Event()
+interrupt = threading.Event()
+resume = threading.Event()
+resume.set()
 
 
 class Feed(http.server.SimpleHTTPRequestHandler):
@@ -43,7 +48,11 @@ class Feed(http.server.SimpleHTTPRequestHandler):
             return super().copyfile(source, output)
         while chunk := source.read(131072):
             output.write(chunk)
+            downloading.set()
+            assert resume.wait(20)
             time.sleep(.06)
+            if interrupt.is_set():
+                return
 
 
 def run(*args):
@@ -103,7 +112,7 @@ public = run(signer, "generate", key)
 run("ditto", source, app)
 plist = app / "Contents/Info.plist"
 info = plistlib.loads(plist.read_bytes())
-info.update(CFBundleIdentifier="network.benson.solara.test" + uuid.uuid4().hex, SUPublicEDKey=public,
+info.update(CFBundleIdentifier="network.benson.solara.test" + uuid.uuid4().hex + ".dev", SUPublicEDKey=public,
             CFBundleVersion="100", CFBundleShortVersionString="0.5.0-nightly.16", ACUpdateChannel="nightly", SUEnableAutomaticChecks=False,
             SUAllowsAutomaticUpdates=True, SUAutomaticallyUpdate=automatic)
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Feed, directory=feed))
@@ -140,13 +149,30 @@ def publish(build, sig):
     </item></channel></rss>""")
 
 
+def inspect_app(name, action, **args):
+    return json.loads(subprocess.check_output([ac, "probe", data, name, json.dumps(dict(action=action, **args))], timeout=20))
+
+
+def check_menu(stage):
+    inspect_app("settings.ui", "open", pane="general")
+    result = inspect_app("update.fixture", "checkMenu")
+    assert result["settings"] and result["stage"] == stage, result
+    assert inspect_app("update.fixture", "state")["menu"] == (stage == "ready")
+    assert inspect_app("settings.ui", "search")["pane"] == "about"
+    print("PASS menu", result, flush=True)
+
+
 server.server_close()
 online = False
 ac = repo / "scripts/agent/ac"
 try:
     home = work / "home"
     home.mkdir(mode=0o700)
-    run(ac, "launch", app, "--data", data, "--onboarded", "--env", f"HOME={home}", "--env",
+    workspace = work / "workspace.json"
+    workspace.write_text(run("node", "--input-type=module", "-e",
+                             'import {session} from "' + (repo / "scripts/lib/instance.mjs").as_uri() + '";'
+                             'console.log(JSON.stringify(session({tabs:[{id:"a",url:"about:blank"}]})))'))
+    run(ac, "launch", app, "--data", data, "--session", workspace, "--onboarded", "--env", f"HOME={home}", "--env",
         f"CFFIXED_USER_HOME={home}", "--env", f"SOLARA_CONFIG_DIR={data}", "--env", "SOLARA_TEST_AGENTS=1", "--env",
         "SOLARA_UPDATE_FEED_URL=" + info["SUFeedURL"], "--env", "SOLARA_LIVE_MOCK=http://127.0.0.1:1")
     wait((data / "Control/cli.key").exists)
@@ -167,19 +193,42 @@ try:
     archive.rename(feed / "missing")
     failure = record(status=2)
     assert "Downloading failed" in failure, failure
+    check_menu("failed")
     (feed / "missing").rename(archive)
     publish(101, bad)
     assert update(status=2) == "failed"
     assert plistlib.loads(plist.read_bytes())["CFBundleVersion"] == "100"
+    time.sleep(2)
     publish(101, signature)
     assert update("--check") == "available"
+    if automatic:
+        downloading.clear()
+        resume.clear()
+        assert inspect_app("update.fixture", "backgroundCheck")["started"]
+        assert downloading.wait(10)
+        check_menu("automatic")
+        interrupt.set()
+        resume.set()
+        wait(lambda: not inspect_app("update.fixture", "state")["busy"], 20)
+        interrupt.clear()
+        check_menu("failed")
     check = record("--check")
     assert "0.5.0-nightly.17" in check and "Less memory" in check and " MB" in check, check
-    session = record()
+    downloading.clear()
+    resume.clear()
+    with concurrent.futures.ThreadPoolExecutor() as executor:
+        running = executor.submit(record)
+        assert downloading.wait(10)
+        try:
+            check_menu("downloading")
+        finally:
+            resume.set()
+        session = running.result(timeout=120)
     percentages = [int(value) for value in re.findall(r"Downloading[^\r\n]*?([0-9]+)%", session)]
     assert len(set(percentages)) >= 3 and percentages == sorted(percentages) and percentages[-1] == 100, session
     assert "Unpacking" in session and "Ready." in session, session
     assert update() == "staged"
+    check_menu("ready")
     assert plistlib.loads(plist.read_bytes())["CFBundleVersion"] == "100"
     if recording:
         restart = record("--restart", "--yes")

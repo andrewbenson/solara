@@ -30,6 +30,12 @@ struct TerminalProgress {
   var total: UInt64?
   private(set) var fraction: Double?
 
+  var percent: Int? {
+    if let fraction { return Int((fraction * 100).rounded()) }
+    guard let received, let total, total > 0 else { return nil }
+    return Int((Double(min(received, total)) / Double(total) * 100).rounded())
+  }
+
   mutating func begin() {
     self = TerminalProgress(received: 0)
   }

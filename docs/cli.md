@@ -64,16 +64,16 @@ Development and unsigned builds cannot update through the command.
 
 ### Legacy access
 
-The legacy DevTools switch in Agents > Terminal retains the existing `cliControl` preference.
+The legacy DevTools switch in Agents > Terminal retains the existing `cliControl` preference. It starts off and preserves explicit choices.
 It grants broad browser access independently of agent permissions. The engine cannot limit
 a Python session by profile or distinguish it from other DevTools clients. The separate
 per-agent execution switch is unavailable. The legacy connection is used by `exec`
-(including its helpers), userscript testing and management, and the Python MCP backend.
+(including its helpers) and the Python MCP backend.
 Explicit test endpoints are separate. Socket commands never retry through DevTools.
 
 ### Socket commands and rollout
 
-Tab, window, profile, sidebar, history, bookmark, download and config commands use the [local control service](control.md).
+Page script, tab, window, profile, sidebar, history, bookmark, download and config commands use the [local control service](control.md).
 They need agent access on and a grant for the terminal.
 Use `solara current url` or `solara current text` for piping. Truncated text warns on stderr.
 Each [catalog row](../apps/cli/solara_cli/commands.json) has a `socket` flag. Enable it when the app
@@ -81,8 +81,8 @@ handler is ready. Until then existing commands keep the routes described below, 
 out of help. The owner-only `exec` session stays local pending separate authorization work. Its grant
 is never a printable command result.
 
-Every socket command accepts `--data-dir DIR` and `--json` after the command name. JSON is the app's
-result object without the wire envelope. Listings include a nonnegative `blockedProfiles` count and
+Socket commands accept `--data-dir DIR` and, except for script install and uninstall, `--json`.
+Script test and list build their own JSON reports. Other JSON results omit the wire envelope. Listings include a nonnegative `blockedProfiles` count and
 only visible rows. Plain text shows one count line when nonzero. Control errors leave stdout empty,
 write a diagnostic to stderr and exit 2. There is no DevTools retry.
 
@@ -163,9 +163,13 @@ Developer requires separate approval for the app and profile. Page JavaScript ca
 - `solara sidebar`, `solara group create|rename|delete`, `solara folder create|rename|delete`, and
   `solara tab move|pin|unpin|rename|reorder` arrange the sidebar (see below).
 - `solara skills install --target general|codex|claude-code|cursor|opencode [--target …] [--project]` installs the
-  agent skill (`solara_cli/skill`: `SKILL.md` and `references/pydoll.md`) into `~/.agents/skills` (general, codex),
+  agent skill (`solara_cli/skill` with its legacy and pydoll references) into `~/.agents/skills` (general, codex),
   `~/.claude/skills`, `~/.cursor/skills` or `~/.config/opencode/skills`; with `--project`, into `./.agents/skills`,
   `./.claude/skills`, `./.cursor/skills` or `./.opencode/skills`. It replaces only its own `solara` folder.
+  With Terminal enabled above Off, Settings > Agents > Terminal offers the same user-level skill for detected
+  Claude Code, Codex and Cursor installations. Review the destination and files before installing or updating.
+  Update replaces the whole folder, including edits. Remove deletes the skill folder. Both check the
+  `SKILL.md` name header. An unrelated folder or symlink is left alone. No MCP registration is needed.
 - `solara mcp [--data-dir DIR] [--profiles A,B] [--allow-actions]` serves MCP tools over stdio for agents such as
   Claude Code, Codex and Cursor. It uses only the existing token control path and Settings opt-in, with no new
   listener. The default tools list tab memory and the sidebar, read tab text/title/URL and screenshots, and read
@@ -332,13 +336,11 @@ looks in the cwd.
 
 - `solara scripts new NAME [--match PATTERN]…` writes `NAME.user.ts` in the cwd (default match
   `https://example.com/*`), never over an existing file.
-- `solara scripts test FILE [--url URL] [--expect JS] [--wait S] [--screenshot PATH] [--keep] [--json] [--data-dir DIR]
-  [--port N] [--ws URL]` finds Solara like `exec` (same exit 2), opens its own background target at `about:blank`,
-  attaches a flat session, turns on Runtime and Page, registers the script with `Page.addScriptToEvaluateOnNewDocument`
-  (no `worldName`: the token policy refuses named worlds), and only then navigates to `--url` (default: the first
-  `@match` whose host has no wildcard, path up to its first `*`). The registered source is a wrapper around the
-  build that applies the `@match`/`@include`/excludes rules, `@noframes` and `@run-at` like the extension would, and
-  reports start/skip/done through `console.debug` with a random marker. Matching is a port of Chromium's
+- `solara scripts test FILE [--url URL] [--expect JS] [--wait S] [--screenshot PATH] [--keep] [--json] [--data-dir DIR]`
+  needs Developer for Terminal and the current normal profile. Solara opens its own background HTTP(S) tab.
+  Use a concrete URL or let the command choose one from the metadata. The test waits for load, then runs in the
+  page world in matching frames it can reach, respecting `@noframes`. It never registers a permanent extension.
+  Matching is a port of Chromium's
   `URLPattern::MatchesURL` (`extensions/common/url_pattern.cc`) and `base::MatchPattern` (`base/strings/pattern.cc`)
   in both the wrapper and Python: canonical hosts without trailing dots (`*.` takes subdomains, never of IP
   addresses), the effective port (`:443` matches `https://example.com/`; no port matches any), the path plus query
@@ -348,34 +350,58 @@ looks in the cwd.
   matching `/foo`. `apps/cli/tests` runs both against cases taken from `url_pattern_unittest.cc` and
   `pattern_unittest.cc`, and they agreed with a real Solara on the glob and percent-encoding cases. Console output and uncaught exceptions count
   as the script's when a stack frame is the script's `sourceURL`; positions map back to the sources through esbuild's
-  source map. Cross-origin iframes are reached by `Target.setAutoAttach` with `waitForDebuggerOnStart`, on the token
-  path too: the token policy attaches a web frame while it waits to commit, so the script runs at its document start.
-  Frames that show an extension's page (a password manager's inline menu, say), a `chrome://` or DevTools page are
-  never attached over the token path; a frame that starts loading one cuts off the page's session, as Chrome does for
-  `chrome.debugger`. The report says how many iframes never reported. After the top frame ran (or skipped) and the page loaded (at most 10 s
-  more, 30 s in all), it listens `--wait` seconds (default 2; Chrome reports unhandled rejections about a second
-  late), retrying `--expect` every 100 ms until `Boolean(value)` is true in the page (the report shows the value too). A
-  first pass that starts and never finishes, in any frame, fails the test; when the top frame's doesn't finish in 30 s
-  the test stops there. Then, in a bounded cleanup, it removes the registration and
-  closes the target it made, unless `--keep`. `@inject-into content` is tested in the page's world, with a warning.
-  Exit 0 ran without uncaught exceptions and `--expect` truthy, 1 otherwise, 2 Solara unreachable.
-- `solara scripts install FILE [--data-dir DIR]`, `solara scripts uninstall NAME [--data-dir DIR]` (by `@name` or id),
-  `solara scripts list [--json] [--data-dir DIR]`. Install and uninstall need control on (the `SolaraControl.json`
-  checks, else the exit-2 line); list doesn't.
+  source map. The test observes console calls and page errors during the run. For `--wait` seconds (default two)
+  it retries the awaited page expression every 100 ms until truthy and keeps listening for errors. It saves a
+  viewport PNG on request and closes its tab unless `--keep`. Exit 0 means the script ran without uncaught
+  exceptions and the optional expectation passed, 1 means build or test failure, 2 means control or access failure.
+- `solara scripts install FILE [--data-dir DIR]` needs Developer for Terminal and every normal profile,
+  including unloaded profiles and profiles sharing an engine. Installing the same name updates it.
+- `solara scripts list [--json] [--data-dir DIR]` needs Read for Terminal. The script inventory is shared.
+  Profile status is withheld when any normal profile is unreadable.
+- `solara scripts uninstall NAME [--data-dir DIR]` removes by name or id. Only the master and Terminal switches
+  are required, even after lowering levels to Off. Explicit removal is the way to stop an installed script.
+
+All four use the local control socket. They ignore `SOLARA_CDP_URL`, reject `--port` and `--ws` and never retry
+through DevTools. **Approved scripts are yours and keep running in normal profiles even if you turn agent access off entirely.**
+Safe mode pauses loading. On the first normal launch after upgrading, Solara keeps a previously loaded
+generation if Legacy access was on and the last matching status shows a loaded or disabled copy.
+Otherwise the files stay on disk and `scripts list` asks you to install them again. Enabling Legacy later
+does not approve them. Reinstall each script you want to run from its trusted source.
+
+### Test limits and the legacy runner
+
+The page tool evaluates up to 16 KiB including the wrapper. A test after load cannot reproduce exact
+`@run-at` timing, early errors or cross-origin injection. Only existing accessible web frames participate,
+and child frame policy can prevent evaluation. The page can interfere with console and error capture.
+Installed scripts retain Chromium’s timing, frame and world rules.
+
+For a separately authorized comparison of those features with Legacy access enabled, save this as
+`compare.py` and use `solara exec -f compare.py --json` with the same data directory selected through
+`SOLARA_DATA_DIR`. This uses the original pre-navigation runner. Never use it to override a denial.
+
+```python
+from solara_cli.endpoint import data_root, require_control
+from solara_cli.scripts_test import run_test
+from solara_cli.userscript import build
+root = data_root()
+script = build("example.user.ts", sourcemap=True, data_dirs=[root])
+report = await run_test(script, "https://example.com/", require_control(root), None, 2, None, False)
+report.to_dict()
+```
 
 ### Install contract with the app
 
 The data dir is `--data-dir`, else `$SOLARA_DATA_DIR`, else `~/Library/Application Support/network.benson.solara`.
 
 1. The CLI takes an exclusive `flock` on `<data dir>/Scripts/.lock` (polled, 30 s deadline). The app takes a shared
-   one while it reads and validates. `Scripts/`, `Scripts/scripts/`, record folders and `extension/` must be real
+   one while it reads and validates. `Scripts/`, `Scripts/scripts/`, record folders and `published/` must be real
    folders the user owns: each is opened with `O_NOFOLLOW`, and everything below works relative to those folder
    descriptors (`renameatx_np`, `openat`, `rmtree(dir_fd=)`), so a planted symlink is refused, not followed.
 2. It keeps its record in `Scripts/scripts/<id>/`: `meta.json` (the parsed metadata, `id`, `world`, `source_file`,
    `installed_at`, `updated_at`), `script.js` (the build) and `source.<ext>` (a copy of the entry file). A new record
    is staged in a temp sibling and only swapped in after the extension built from it validated and was published; if
    that swap fails, the previous extension is swapped back.
-3. It regenerates `Scripts/extension/` in a temp sibling: `manifest.json` with only `manifest_version` 3, `name`
+3. It regenerates `Scripts/published/` in a temp sibling: `manifest.json` with only `manifest_version` 3, `name`
    `<product> Scripts` ("Solara Scripts"), `version` (`1.<generation / 65536>.<generation % 65536>`), `description` and `content_scripts`;
    `js/<id>.js`; and `generation`. Each content script entry has exactly `matches`, `exclude_matches`,
    `include_globs`, `exclude_globs`, `js`, `run_at`, `all_frames` (false with `@noframes`) and `world` (`MAIN` or
@@ -383,27 +409,28 @@ The data dir is `--data-dir`, else `$SOLARA_DATA_DIR`, else `~/Library/Applicati
    one bad script can't make the shared extension unloadable, along with the engine's limits: at most 256 content
    script entries, 256 files per entry, 512 distinct files, and a 256 KB manifest. A script with `@match` gets one entry; one with `@include` gets an entry with `matches` `*://*/*` and
    the globs, excluding its `@match` patterns so no page runs it twice. Entries follow install order. When
-   `extension/` exists the new folder replaces it with `renamex_np(RENAME_SWAP)` and the old one is deleted, so the
-   path never goes missing; a plain rename only when there's none. With no scripts left, `extension/` is removed.
-4. It writes `Scripts/generation` (temp file and rename): one more than the largest of `Scripts/generation`,
-   `extension/generation` and the last reported one. A crashed run is repaired by the next install or
-   uninstall (they rebuild from the records) or `list`: when its data dir was named (`--data-dir`,
-   `$SOLARA_DATA_DIR`) or has a live control file, it takes the lock, rebuilds the extension from the records if
-   they disagree (`manifest.json` entries, the `js/` files and their bytes), and otherwise publishes
-   `Scripts/generation = extension/generation` when the extension is ahead, rebuilds when it is behind, and
-   publishes the next generation when there are no records and no `extension/` but `status.json` still reports the
-   current generation as loaded. Uninstalling the last script writes `Scripts/generation` before it removes
-   `extension/`, so a crash between them looks like an old extension, not a finished uninstall. `list --json` puts
-   any repair in its `repaired` key, never ahead of the JSON. `scripts test` never writes to any `Scripts/` folder,
-   and nothing creates `Scripts/` under a data dir that wasn't named or live. `extension/generation` holds the same number. A bumped generation with
-   no `extension/` means every script was uninstalled.
-5. It drops the lock, then polls `Scripts/status.json` for up to 10 s: `{"generation": N, "profiles": {"<profile>":
+   `published/` exists the new folder replaces it with `renamex_np(RENAME_SWAP)` and the old one is deleted, so the
+   path never goes missing; a plain rename only when there's none. With no scripts left, `published/` is removed.
+4. Under the lock, the command sends the staged folder name, generation and SHA-256 digest to the app.
+   Solara reads the stage independently, checks live access and records its approval in `ScriptApproval.json`
+   alongside `AgentGrants.json`. Uninstall can only drop a script and retain identical code and rules, or
+   remove the extension entirely. The CLI checks the receipt and files before replacing `published/`.
+5. The CLI writes `Scripts/generation` by atomic rename. The number increases beyond both on-disk
+   generations and the last status. With full installation access, `list` can finish an interrupted
+   generation marker for an approved publication. It never approves a rebuild. Any repair message goes
+   in the `repaired` field of `list --json`. A mismatch appears in `status.error` even when profile
+   details are hidden. Individual dormant records carry `needsInstall`.
+6. Before Chromium starts and during reconciliation, Solara checks the published snapshot against the
+   approval and writes the checked bytes into a separate private copy at `Scripts/extension/`, the path
+   reserved by the engine. A changed generation, link, extra file or digest mismatch prevents loading.
+   The app limits the combined JavaScript snapshot to 256 MiB.
+7. The CLI drops the lock, then polls `Scripts/status.json` for up to 10 s: `{"generation": N, "profiles": {"<profile>":
    {"ok": true} | {"error": "…"} | {"disabled": true} | {"removed": true}}}`; `removed` means no scripts are left and the extension is gone from that profile. Exit 0 when every profile loaded or is turned off, 1 on any
    error, 3 when Solara didn't report in 10 s (the outcome is unknown; it may still be loading), and 0 with "loads on
    its next launch" when Solara quit or turned control off while it waited. A newer generation in `status.json` means
    another change replaced this one, and its result is printed.
 
-## How it finds Solara
+## How legacy DevTools finds Solara
 
 1. `--ws URL`, a browser WebSocket URL.
 2. `--port N`, a plain DevTools server on 127.0.0.1 (`/json/version`). For test servers only.
@@ -435,7 +462,7 @@ The app writes `SolaraControl.json` when the setting is on:
 following links and trusts it only when it's a regular file the user owns, mode 0600, and `pid` is alive. It connects
 to `ws://127.0.0.1:P<browser>?token=<token>`; pydoll keeps the query on every `/devtools/page/<id>` URL, so page
 sockets carry the token too. A missing, stale or unsafe file, or a refused connection, prints one line and exits 2:
-`Solara isn't running, or "Legacy access for solara exec and scripts" is off in Settings.` There's no port scanning and no
+`Solara isn't running, or "Legacy access for solara exec" is off in Settings.` There's no port scanning and no
 `/json` fallback on this path. The token never reaches the output: stdout and stderr are redacted as a stream (a token
 split across writes is held back until it's complete), and so are log records and everything a logging handler
 formats, tracebacks included. pydoll's loggers stay at ERROR. The stream holds back only a tail that could start a
@@ -529,10 +556,8 @@ Solara's tarball installs with `--product Solara --repo andrewbenson/solara`, wh
 under that `HOME`. `apps/cli/tests/test_identity.py` covers the current product, verbatim skill installation and
 the Solara installer: `PYTHONPATH=apps/cli python3 -m unittest discover -s apps/cli/tests`.
 
-`solara scripts test` needs a running instance; it reaches cross-origin iframes on both paths, and over `--port` also frames that show an extension's page. Install and the
-helpers need the token path: an instance launched without `SOLARA_REMOTE_DEBUGGING_PORT` (the app doesn't start its
-control server when the port switch is set) and with control on, for example a scratch dir whose `session.json` has
-`"settings": {"cliControl": true}`, opened with `open -g -n --env SOLARA_BACKGROUND=1 --env SOLARA_DATA_DIR=<dir>`.
+Exercise scripts in a hidden scratch instance with Terminal enabled and Legacy access off. For the separate
+legacy runner comparison use the token server with Legacy access enabled and no remote debugging port.
 Unit tests (matching parity with node, import confinement, store rollback and recovery, symlink refusal):
 `python -m unittest discover -s apps/cli/tests` with the locked dependencies installed.
 

@@ -142,6 +142,10 @@ def main(argv: list[str] | None = None) -> int:
         from solara_cli import update
 
         return update.run(args)
+    if args.command == "scripts" and not args.raycast:
+        from solara_cli import scripts_cli
+
+        return scripts_cli.run(args, parser)
     if args.raycast or getattr(args, "control_command", None):
         from solara_cli import adapters
 
@@ -186,10 +190,6 @@ def main(argv: list[str] | None = None) -> int:
         from solara_cli import bug
 
         return bug.run(args)
-    if args.command == "scripts":
-        from solara_cli import scripts_cli
-
-        return scripts_cli.run(args, parser)
     parser.print_help()
     return 0
 

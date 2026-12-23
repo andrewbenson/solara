@@ -192,6 +192,7 @@ public final class UserScriptsSync {
       if cached {
         outcome = done?.outcome
       } else if let refused {
+        applied[target.engine] = nil
         if let unloadPath, !unloadPath.isEmpty {
           let unloaded = await unload(target.engine, path: unloadPath)
           let suffix = unloaded["error"]?.string.map { " (and the loaded copy couldn't be removed: \($0))" } ?? ""
@@ -222,7 +223,9 @@ public final class UserScriptsSync {
     for target in targets {
       for name in target.names where name != "__proto__" { profiles[name] = outcomes[target.engine] }
     }
-    let status: JSONValue = ["generation": .number(generation), "profiles": .object(profiles)]
+    var fields: JSONObject = ["generation": .number(generation), "profiles": .object(profiles)]
+    if let refused { fields["error"] = .string(refused) }
+    let status = JSONValue.object(fields)
     let json = Self.pretty(status)
     guard lastStatus.map({ json.jsEquals($0) }) != true else { return }
     try await host.writeStatus(json)

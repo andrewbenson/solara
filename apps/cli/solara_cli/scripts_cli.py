@@ -1,8 +1,10 @@
+import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
-from solara_cli import identity
+from solara_cli import control, identity, terminal
 
 SCRIPTS_DESCRIPTION = f"""\
 Write userscripts in TypeScript or JavaScript, test them against real pages, and install them so {identity.PRODUCT} runs them.
@@ -21,26 +23,22 @@ tsconfig.json is read). Imports must stay inside the script's own folder, and no
 
 Commands:
   new NAME           scaffold NAME.user.ts in the current directory
-  test FILE          run it once in a background tab of its own and report what it did
-  install FILE       build it and have {identity.PRODUCT} run it (needs "Legacy access for {identity.COMMAND} exec and scripts" on)
-  uninstall NAME     remove an installed script by @name or id
-  list               the installed scripts
+  test FILE          test in a background tab (Developer for Terminal and the current profile)
+  install FILE       install or update (Developer for Terminal and every normal profile)
+  uninstall NAME     remove by @name or id (Terminal access only, even with levels Off)
+  list               list installed scripts (Read for Terminal)
 """
 TEST_DESCRIPTION = f"""\
-Build FILE, open a background tab of its own, register the script at document start, open the page, and report.
+Build FILE and test it in a background web tab. Enable Developer for Terminal and the current
+profile in {identity.PRODUCT} Settings > Agents. Only the local control socket is used.
 
-The script runs where its @match/@include rules say, at its @run-at point, in the top frame and (without @noframes)
-every iframe, cross-origin ones included. The report lists the script's own console output and uncaught exceptions
-(with positions mapped back to your source files), errors the page threw itself, whether it ran in the top frame
-and in iframes, and the --expect value. After the script ran and the page loaded, the test listens for --wait seconds (Chrome
-reports an unhandled promise rejection about a second late), retrying --expect (a JavaScript expression, awaited,
-in the page's world) until it's truthy. The tab closes at the end unless --keep.
-
-@inject-into content runs in the page's world here ({identity.COMMAND} command connections can't create isolated worlds), with
-a warning.
+Tests run after load in the page world. They report matching frames, console output, exceptions
+with source positions and --expect. Exact injection timing and cross-origin frames require the
+separate Legacy access runner described in docs/cli.md. There is no automatic fallback.
+The tab closes unless --keep.
 
 Exit status: 0 the script ran without uncaught exceptions and --expect was truthy, 1 otherwise (build error, the
-page didn't match, an exception, a falsy --expect), 2 {identity.PRODUCT} can't be reached.
+page didn't match, an exception, a falsy --expect), 2 access was refused or {identity.PRODUCT} can't be reached.
 
 Examples:
   {identity.COMMAND} scripts test hide-sidebar.user.ts
@@ -48,12 +46,13 @@ Examples:
   {identity.COMMAND} scripts test x.user.ts --wait 5 --screenshot /tmp/x.png --json
 """
 INSTALL_DESCRIPTION = f"""\
-Build FILE and install it: the CLI keeps a copy under <data dir>/Scripts/scripts/<id>/ and regenerates the
-{identity.PRODUCT} Scripts extension (<data dir>/Scripts/extension/), which {identity.PRODUCT} loads into every profile. Installing a script
+Requires Developer for Terminal and every normal profile in Settings > Agents.
+Build FILE and install it: the CLI keeps a copy under <data dir>/Scripts/scripts/<id>/ and stages the
+extension under Scripts/published. {identity.PRODUCT} loads an approved copy in normal profiles. Installing a script
 with the same @name again updates it. Then it waits up to 10 s for {identity.PRODUCT} to report each profile.
 
 Exit status: 0 loaded (or {identity.PRODUCT} quit and loads it on its next launch), 1 a build or load error, 2 {identity.PRODUCT} isn't
-running or "Legacy access for {identity.COMMAND} exec and scripts" is off, 3 {identity.PRODUCT} didn't answer in 10 s (the outcome is unknown).
+running or access was refused, 3 {identity.PRODUCT} didn't answer in 10 s (the outcome is unknown).
 """
 NEW_TEMPLATE = """\
 // ==UserScript==
@@ -66,10 +65,6 @@ NEW_TEMPLATE = """\
 // ==/UserScript==
 
 console.log({quoted}, "ran on", location.href);
-"""
-ENDPOINT_EPILOG = f"""\
-Endpoint: --ws, else --port (plain DevTools servers only), else $SOLARA_CDP_URL, else
-<data dir>/Chromium/SolaraControl.json with --data-dir or $SOLARA_DATA_DIR, else the installed {identity.PRODUCT}'s.
 """
 UNKNOWN_EXIT = 3
 
@@ -87,7 +82,7 @@ def add_parser(commands, formatter):
     new.add_argument("name", metavar="NAME", help="the script's @name; the file is NAME.user.ts")
     new.add_argument("--match", action="append", metavar="PATTERN", help="an @match pattern; repeat for several (default: https://example.com/*)")
 
-    test = sub.add_parser("test", help="run a script once in a background tab and report", description=TEST_DESCRIPTION, epilog=ENDPOINT_EPILOG, formatter_class=formatter)
+    test = sub.add_parser("test", help="run a script once in a background tab and report", description=TEST_DESCRIPTION, formatter_class=formatter)
     test.add_argument("file", metavar="FILE", help="the .ts or .js userscript")
     test.add_argument("--url", metavar="URL", help="the page to open (default: the first @match without wildcards in its host)")
     test.add_argument("--expect", metavar="JS", help="a JavaScript expression that must end up truthy")
@@ -95,35 +90,57 @@ def add_parser(commands, formatter):
     test.add_argument("--screenshot", metavar="PATH", help="save a PNG of the tab at the end")
     test.add_argument("--keep", action="store_true", help="leave the tab open")
     test.add_argument("--json", action="store_true", help="print the report as JSON")
-    add_endpoint_arguments(test)
+    test.add_argument("--data-dir", metavar="DIR", help="the Solara data directory")
+    test.add_argument("--port", help=argparse.SUPPRESS)
+    test.add_argument("--ws", help=argparse.SUPPRESS)
 
     install = sub.add_parser("install", help=f"install a script so {identity.PRODUCT} runs it", description=INSTALL_DESCRIPTION, formatter_class=formatter)
     install.add_argument("file", metavar="FILE", help="the .ts or .js userscript")
     install.add_argument("--data-dir", metavar="DIR", help=f"the {identity.PRODUCT} data dir (default: $SOLARA_DATA_DIR, else the installed app's)")
 
-    uninstall = sub.add_parser("uninstall", help="remove an installed script", description="Remove an installed script by its @name or id. Exit status as for install.")
+    uninstall = sub.add_parser("uninstall", help="remove an installed script", description="Requires Terminal access only, even with levels Off. Remove an installed script by its @name or id. Exit status as for install.")
     uninstall.add_argument("name", metavar="NAME", help=f"the script's @name or id (see {identity.COMMAND} scripts list)")
     uninstall.add_argument("--data-dir", metavar="DIR", help=f"the {identity.PRODUCT} data dir (default: $SOLARA_DATA_DIR, else the installed app's)")
 
-    listing = sub.add_parser("list", help="list the installed scripts", description=f"List the installed scripts and what {identity.PRODUCT} last reported about them.")
+    listing = sub.add_parser("list", help="list the installed scripts", description=f"Requires Read for Terminal. List the installed scripts and what {identity.PRODUCT} last reported about them.")
     listing.add_argument("--json", action="store_true", help="print JSON")
     listing.add_argument("--data-dir", metavar="DIR", help=f"the {identity.PRODUCT} data dir (default: $SOLARA_DATA_DIR, else the installed app's)")
+    for name, child in sub.choices.items():
+        if name != "new":
+            child.set_defaults(control_command="scripts_" + name)
+            child.allow_abbrev = False
     return scripts
 
 
-def add_endpoint_arguments(parser):
-    parser.add_argument("--data-dir", metavar="DIR", help=f"the {identity.PRODUCT} data dir to find (default: $SOLARA_DATA_DIR, else the installed app's)")
-    parser.add_argument("--port", type=int, metavar="N", help="a plain DevTools server on 127.0.0.1:N (testing)")
-    parser.add_argument("--ws", metavar="URL", help="a browser WebSocket URL")
+def authorize(root, command, arguments=None):
+    from solara_cli.scripts_store import StoreError
+
+    receipt = control.call(command, arguments or {}, root)
+    if receipt.get("refused"):
+        raise StoreError(receipt["refused"])
+    if arguments and receipt.get("approved") != arguments["digest"]:
+        raise StoreError("the app did not approve these scripts; install them again with an updated app")
+    if receipt.get("success") is not True:
+        raise control.ControlError("protocol")
+    return receipt
 
 
 def run(args, parser) -> int:
+    try:
+        return dispatch(args, parser)
+    except control.ControlError as error:
+        complain(f"{identity.COMMAND} scripts: {error}")
+        return 2
+
+
+def dispatch(args, parser):
     command = args.scripts_command
     if command == "new":
         return new(args)
     if command == "test":
         from solara_cli import redact
 
+        stdout, stderr = sys.stdout, sys.stderr
         out = sys.stdout = redact.RedactingStream(sys.stdout)
         err = sys.stderr = redact.RedactingStream(sys.stderr)
         redact.install_log_redaction()
@@ -132,6 +149,7 @@ def run(args, parser) -> int:
         finally:
             out.drain()
             err.drain()
+            sys.stdout, sys.stderr = stdout, stderr
     if command in ("install", "uninstall"):
         return change(args)
     if command == "list":
@@ -141,7 +159,7 @@ def run(args, parser) -> int:
 
 
 def say(text: str) -> None:
-    sys.stdout.write(text + "\n")
+    terminal.emit(text)
     sys.stdout.flush()
 
 
@@ -185,9 +203,12 @@ def test(args) -> int:
     import asyncio
 
     from solara_cli import scripts_test
-    from solara_cli.endpoint import EndpointError, data_root, resolve
+    from solara_cli.endpoint import data_root
     from solara_cli.userscript import ScriptError, build, default_url, url_runs
 
+    if args.port is not None or args.ws is not None:
+        complain("Page scripts require Terminal access. --port and --ws are unsupported.")
+        return 2
     try:
         built = build(args.file, sourcemap=True, data_dirs=[data_root(args.data_dir)])
     except ScriptError as error:
@@ -195,16 +216,12 @@ def test(args) -> int:
     url = args.url or default_url(built.meta)
     if not url:
         return report_build_error(args, "no @match gives a concrete page to open; pass --url URL")
-    if args.wait < 0:
-        return report_build_error(args, "--wait can't be negative")
+    if not math.isfinite(args.wait) or args.wait < 0:
+        return report_build_error(args, "--wait must be finite and nonnegative")
     if not url_runs(built.meta, url):
         built.meta.warnings.append(f"{url} doesn't match the script's @match/@include rules, so it won't run there")
     try:
-        endpoint = resolve(ws=args.ws, port=args.port, data_dir=args.data_dir)
-        report = asyncio.run(scripts_test.run_test(built, url, endpoint, args.expect, args.wait, args.screenshot, args.keep))
-    except EndpointError as error:
-        complain(f"{identity.COMMAND}: {error}")
-        return 2
+        report = asyncio.run(scripts_test.test_page(built, url, data_root(args.data_dir), args.expect, args.wait, args.screenshot, args.keep))
     except KeyboardInterrupt:
         complain(f"{identity.COMMAND} scripts test: interrupted")
         return 130
@@ -227,7 +244,7 @@ def report_build_error(args, message: str) -> int:
 
 
 def change(args) -> int:
-    from solara_cli.endpoint import EndpointError, data_root, require_control
+    from solara_cli.endpoint import data_root
     from solara_cli.scripts_store import Store, StoreError
     from solara_cli.userscript import ScriptError, build
 
@@ -244,24 +261,34 @@ def change(args) -> int:
         if not built.meta.matches and not built.meta.includes:
             complain(f"{identity.COMMAND} scripts: add an @match or @include line so the script runs somewhere")
             return 1
-    try:
-        require_control(root)
-    except EndpointError as error:
-        complain(f"{identity.COMMAND}: {error}")
-        return 2
+    receipt = authorize(root, args.control_command)
+
+    def confirm(arguments):
+        nonlocal receipt
+        receipt = authorize(root, args.control_command, arguments)
+
     store = Store(root)
     try:
         with store:
+            active = None
+            if "approvedIDs" in receipt:
+                active = set(receipt["approvedIDs"])
+            elif "hasScripts" in receipt:
+                active = store.published_ids() if receipt["hasScripts"] and store.extension_present() else set()
             if built is not None:
-                record, generation = store.apply(add=built)
+                record, generation = store.apply(add=built, authorize=confirm, active=active)
                 summary = f"{'updated' if record.get('updated') else 'installed'} {describe(record)}"
             else:
                 found = store.find(args.name)
                 if found is None:
-                    names = ", ".join(m.get("name", m["id"]) for m in store.installed()) or "none"
-                    complain(f"{identity.COMMAND} scripts: no installed script is named {args.name!r} (installed: {names})")
+                    complain(f"{identity.COMMAND} scripts: no installed script is named {args.name!r}")
                     return 1
-                record, generation = store.apply(remove=found["id"])
+                if active and found["id"] not in active:
+                    confirm({})
+                    store.commit_record(None, found["id"], removing=True)
+                    say(f"removed unapproved script {found['id']}")
+                    return 0
+                record, generation = store.apply(remove=found["id"], authorize=confirm, active=active)
                 summary = f"uninstalled {record.get('name')} ({record['id']})"
             removed_all = not store.extension_present()
         say(summary)
@@ -269,8 +296,8 @@ def change(args) -> int:
 
         def alive() -> bool:
             try:
-                require_control(root)
-            except EndpointError:
+                control.endpoint(root)
+            except (control.ControlError, OSError):
                 return False
             return True
 
@@ -286,6 +313,17 @@ def change(args) -> int:
     if outcome == "timeout":
         say(f"{identity.PRODUCT} hasn't reported generation {generation} after 10 s: the outcome is unknown, it may still be applying it (see {identity.COMMAND} scripts list)")
         return UNKNOWN_EXIT
+    try:
+        visible = (built is not None or receipt.get("showProfiles") is True) and authorize(root, "scripts_list").get("showProfiles") is True
+    except control.ControlError:
+        visible = False
+    if status and status.get("error"):
+        complain(status["error"])
+        return 1
+    if not visible:
+        _, failed = profile_lines(status)
+        say("Profile details hidden. " + ("A load failed." if failed else "Change reported."))
+        return int(failed)
     if outcome == "superseded":
         say(f"a newer change (generation {status.get('generation')}) replaced this one; {identity.PRODUCT} reported that one:")
         removed_all = False
@@ -299,6 +337,8 @@ def describe(record: dict) -> str:
 
 
 def profile_lines(status: dict, removed: bool = False) -> tuple[list[str], bool]:
+    if isinstance(status, dict) and status.get("error"):
+        return [status["error"]], True
     profiles = status.get("profiles") if isinstance(status, dict) else None
     lines, failed = [], False
     if not isinstance(profiles, dict) or not profiles:
@@ -328,38 +368,40 @@ def print_profiles(status: dict, removed: bool = False) -> int:
 
 
 def listing(args) -> int:
-    from solara_cli.endpoint import EndpointError, data_root, explicit_data_root, require_control
+    from solara_cli.endpoint import data_root
     from solara_cli.scripts_store import Store, StoreError, repair_if_present
 
     root = data_root(args.data_dir)
-    trusted = explicit_data_root(args.data_dir) is not None
-    if not trusted:
-        try:
-            require_control(root)
-            trusted = True
-        except EndpointError:
-            trusted = False
+    receipt = authorize(root, args.control_command)
     note = None
-    if trusted:
+    needs_install = receipt.get("needsInstall") is True
+    if not needs_install and receipt.get("repair") is True:
         try:
-            note = repair_if_present(root)
+            note = repair_if_present(root, authorize=lambda: authorize(root, "scripts_install"))
         except (StoreError, OSError) as error:
             complain(f"{identity.COMMAND} scripts: can't check the installed scripts ({error})")
             return 1
         if note and not args.json:
             say(f"repaired: {note}")
-    store = Store(data_root(args.data_dir))
+    store = Store(root)
     try:
         store.open(False)
         scripts = store.installed()
         generation = store.generation()
-        status = store.status()
+        status = store.status() if receipt.get("showProfiles") is True else None
         removed = generation > 0 and not store.extension_present()
+        if not needs_install and scripts and store.extension_present():
+            active = store.published_ids()
+            for script in scripts:
+                if script["id"] not in active:
+                    script["needsInstall"] = True
     except (StoreError, OSError) as error:
         complain(f"{identity.COMMAND} scripts: {error}")
         return 1
     finally:
         store.close()
+    if needs_install:
+        status = {"error": "These scripts are not approved. Install them again with solara scripts install FILE."}
     if args.json:
         say(json.dumps({"scripts": scripts, "generation": generation, "status": status, "repaired": note}, indent=2, ensure_ascii=False))
         return 0
@@ -367,8 +409,12 @@ def listing(args) -> int:
         say("no scripts installed")
     for record in scripts:
         say(describe(record))
+        if record.get("needsInstall"):
+            say("  Not approved. Install this script again.")
         say(f"  source: {record.get('source_file')}")
-    if generation:
+    if needs_install:
+        say(status["error"])
+    elif generation and receipt.get("showProfiles") is True:
         reported = status.get("generation") if status else None
         if reported == generation:
             lines, _ = profile_lines(status, removed)

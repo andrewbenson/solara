@@ -179,10 +179,10 @@ native_stamp() {
       apps/browser/macos apps/browser/assets scripts/lib/native-engine.py scripts/lib/native-project.py \
       scripts/lib/export-developer-id.sh scripts/lib/icloud-document-entitlements.py \
       'packages/*/ios/*' packages/shell/docktile \
-      packages/solaracore/scripts/embed.sh packages/solaracore/scripts/stage-framework.sh packages/solaracore/scripts/ubo.sh \
+      packages/solaracore/scripts/embed.sh packages/solaracore/scripts/stage-framework.sh packages/solaracore/scripts/ubo.sh 'packages/solaracore/scripts/ubo-*.mjs' \
       packages/solaracore/scripts/ubol.sh packages/solaracore/scripts/embed-ubol.sh 'packages/solaracore/scripts/ubol-*.mjs' scripts/lib/evalArgs.mjs \
       packages/solaracore/extensions \
-      packages/solaracore/scripts/signing engine/solaracore/src/solara/core/public packages/solaracore/prebuilt-engines.tsv packages/solaracore/scripts/write-engine-pair.sh packages/shell/scripts/bundle-cli-installer.sh apps/cli/install.sh apps/cli/solara_cli/commands.json apps/cli/solara_cli/control.json \
+      packages/solaracore/scripts/signing engine/solaracore/src/solara/core/public packages/solaracore/prebuilt-engines.tsv packages/solaracore/scripts/write-engine-pair.sh packages/shell/scripts/bundle-cli-installer.sh apps/cli/install.sh apps/cli/solara_cli/skill apps/cli/solara_cli/skills.py apps/cli/solara_cli/identity.py apps/cli/solara_cli/commands.json apps/cli/solara_cli/control.json \
       native/SolaraKit/Package.swift native/SolaraKit/Package.resolved native/SolaraKit/Sources
   ) | python3 -c '
 import hashlib, os, sys

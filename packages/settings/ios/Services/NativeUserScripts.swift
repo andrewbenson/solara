@@ -43,7 +43,7 @@ final class NativeUserScripts: UserScriptsHost {
 
   private func stateChanged(_ state: BrowserState) {
     guard !SolaraCoreHost.safeMode else { return }
-    sync.sync(enabled: state.settings["cliControl"]?.bool ?? false, targets: UserScriptsSync.targets(state).filter { NativeProfileLoading.isLoaded($0.engine) })
+    sync.sync(enabled: true, targets: UserScriptsSync.targets(state).filter { NativeProfileLoading.isLoaded($0.engine) })
   }
 
   func watch(_ on: Bool) {
@@ -52,7 +52,7 @@ final class NativeUserScripts: UserScriptsHost {
 
   func read() async throws -> UserScriptsFolder {
     await withCheckedContinuation { continuation in
-      UserScripts.work.async { continuation.resume(returning: UserScriptsFolder(UserScripts.shared.read())) }
+      UserScripts.work.async { continuation.resume(returning: UserScriptsFolder(UserScripts.shared.read { try ScriptApproval(root: $0).reconcile() })) }
     }
   }
 

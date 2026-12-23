@@ -355,7 +355,7 @@ final class NativeCliControl: AgentSettings {
         throw CommandError("Sidebar control requires the native workspace.")
       }
       guard store.displayState.settings["cliControl"]?.bool == true else {
-        throw CommandError("Let the solara command control Solara is off in Settings.")
+        throw CommandError("Legacy access for solara exec is off in Settings > Agents > Terminal.")
       }
       return try store.cliSidebar(JSONValue.parse(request)).text()
     } catch {

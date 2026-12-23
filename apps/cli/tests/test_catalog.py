@@ -19,7 +19,10 @@ class Catalog(unittest.TestCase):
         self.assertLessEqual(set(expected.split()), rows.keys())
         for row in rows.values():
             with self.subTest(row=row["name"]):
-                self.assertIn(row["access"], ("read", "act", "developer"))
+                if row["name"] == "scripts_uninstall":
+                    self.assertEqual(row["access"], "off")
+                else:
+                    self.assertIn(row["access"], ("read", "act", "developer"))
                 self.assertEqual(row["annotations"]["readOnlyHint"], row["access"] == "read")
                 self.assertEqual(row["title"], row["annotations"]["title"])
                 schema = row["inputSchema"]
@@ -30,7 +33,8 @@ class Catalog(unittest.TestCase):
     def test_owner_requirements_are_separate_from_levels(self):
         rows = commands.TABLE
         self.assertEqual({name: row["access"] for name, row in rows.items() if row.get("ownerOnly")},
-                         {"config_get": "read", "config_list": "read", "config_set": "act", "bug": "read", "exec": "act", "update_check": "read", "update": "act", "update_restart": "act", "update_status": "read"})
+                         {"scripts_test": "developer", "scripts_install": "developer", "scripts_uninstall": "off", "scripts_list": "read",
+                          "config_get": "read", "config_list": "read", "config_set": "act", "bug": "read", "exec": "act", "update_check": "read", "update": "act", "update_restart": "act", "update_status": "read"})
         self.assertEqual({name for name, row in rows.items() if row.get("requiresExec")}, {"exec"})
 
     def test_visibility(self):

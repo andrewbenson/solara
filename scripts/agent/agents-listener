@@ -27,6 +27,7 @@ endpoint = directory / "v1.sock"
 policy = root / "AgentGrants.json"
 terminal = directory / "cli.key"
 held = threading.Event()
+private_result = []
 registration = str(uuid.uuid4()).upper()
 helper = app / "Contents/Helpers/solara-mcp"
 home = root / "home"
@@ -62,6 +63,10 @@ class Page(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if self.path == "/private-script":
+            body = b"""<body><script>onload=()=>setTimeout(()=>fetch('/observed/'+(document.body.dataset.privacy||'absent')),500)</script></body>"""
+        if self.path.startswith("/observed/"):
+            private_result.append(self.path)
         if self.path == "/tools":
             body = b"""<input><button onclick="document.title='clicked'">Run</button>
             <label><input type="checkbox">Agree</label><a href="/next">Next</a>"""
@@ -122,10 +127,10 @@ def register(enabled=True):
     wait(lambda: (directory / (registration + ".key")).exists() == enabled)
 
 
-def update(level="read", enabled=True, profiles=None):
+def update(level="read", enabled=True, profiles=None, cap=None):
     data = json.loads(policy.read_bytes())
     data["enabled"] = enabled
-    data["clients"]["terminal"]["cap"] = "developer" if level == "developer" else "act"
+    data["clients"]["terminal"]["cap"] = cap or ("developer" if level == "developer" else "act")
     data["profiles"]["default"]["level"] = level
     for profile, access in (profiles or {}).items():
         data["profiles"][profile]["level"] = access
@@ -336,6 +341,79 @@ class Listener(unittest.TestCase):
             self.assertEqual(call("sidebar")["groups"][0]["name"], "Renamed")
             call("group", "delete", group)
             self.assertEqual(call("sidebar")["groups"], [])
+        finally:
+            update()
+
+    def scripts(self, *args, code=0):
+        result = subprocess.run([sys.executable, "-m", "solara_cli", "scripts", *args, "--data-dir", root],
+                                cwd=cli, capture_output=True, text=True, timeout=45)
+        self.assertEqual(result.returncode, code, (args, result.stdout, result.stderr))
+        return result.stdout
+
+    def source(self, name):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        sources = Path(temporary.name)
+        file = sources / f"{name}.user.js"
+        file.write_text(f"// ==UserScript==\n// @name {name}\n// @match http://127.0.0.1/*\n// ==/UserScript==\ndocument.body.dataset.{name} = 'yes'")
+        return file
+
+    def test_04_scripts(self):
+        def inventory():
+            return [row["name"] for row in json.loads(self.scripts("list", "--json"))["scripts"]]
+
+        first, second = self.source("one"), self.source("two")
+        self.open("scripts")
+        try:
+            for level in ("off", "read", "act", "developer"):
+                update(level, cap=level)
+                time.sleep(.4)
+                denied = 0 if level == "developer" else 2
+                self.scripts("list", "--json", code=2 if level == "off" else 0)
+                self.scripts("test", first, "--url", self.url + "trial", "--expect", "document.body.dataset.one === 'yes'",
+                        "--wait", "1", "--json", code=denied)
+                self.scripts("install", first, code=denied)
+            self.assertEqual(inventory(), ["one"])
+            other = json.loads(command("createProfile", {"name": "Scripts"}))
+            try:
+                wait(lambda: other in json.loads(policy.read_bytes())["profiles"])
+                self.scripts("install", second, code=2)
+                update("developer", profiles={other: "developer"})
+                time.sleep(.4)
+                self.scripts("install", second)
+                self.assertEqual(inventory(), ["one", "two"])
+                publication = root / "Scripts" / "published"
+                def entries():
+                    return json.loads((publication / "manifest.json").read_bytes())["content_scripts"]
+                survivor = entries()[1]
+                bundle = publication / survivor["js"][0]
+                before = bundle.read_bytes()
+                self.open("both")
+                self.assertEqual(subprocess.check_output([ac, "page", root, self.url + "both",
+                    "document.body.dataset.one + document.body.dataset.two"]).strip(), b"yesyes")
+                update("off", cap="off")
+                time.sleep(.4)
+                self.scripts("uninstall", "one")
+                update("read")
+                time.sleep(.4)
+                self.assertEqual(inventory(), ["two"])
+                self.assertEqual(entries(), [survivor])
+                self.assertEqual(bundle.read_bytes(), before)
+                self.open("remaining")
+                self.assertEqual(subprocess.check_output([ac, "page", root, self.url + "remaining",
+                    "String(document.body.dataset.one) + document.body.dataset.two"]).strip(), b"undefinedyes")
+                self.scripts("uninstall", "two")
+                self.assertEqual(inventory(), [])
+                for cap in ("act", "developer"):
+                    update("developer", profiles={other: "developer"})
+                    time.sleep(.4)
+                    self.scripts("install", first)
+                    update(cap, cap=cap)
+                    time.sleep(.4)
+                    self.scripts("uninstall", "one")
+                    self.assertEqual(inventory(), [])
+            finally:
+                command("deleteProfile", other)
         finally:
             update()
 
@@ -602,7 +680,14 @@ class Listener(unittest.TestCase):
 
     def test_08_private(self):
         self.read("url")
+        update("developer")
+        self.scripts("install", self.source("privacy"))
+        update()
         window = json.loads(command("createWindow", {"incognito": True, "url": self.url}))
+        command("newTab", window, {"url": self.url + "private-script"})
+        wait(lambda: private_result)
+        self.assertEqual(private_result, ["/observed/absent"])
+        self.scripts("uninstall", "privacy")
         hidden = json.loads(command("newTab", window, {"url": self.url + "tools"}))
         time.sleep(.6)
         listing = self.invoke("sidebar")
@@ -724,10 +809,42 @@ class Listener(unittest.TestCase):
     def test_09_off(self):
         self.open("tools")
         tab = next(row["id"] for row in self.invoke("tabs")["tabs"] if row["url"] == self.url + "tools")
+        update("developer")
+        self.scripts("install", self.source("persistent"))
+        self.open("before-off")
+        self.assertEqual(subprocess.check_output([ac, "page", root, self.url + "before-off",
+            "document.body.dataset.persistent"], timeout=10).strip(), b"yes")
         self.stops(tab, lambda: update("developer", enabled=False))
         wait(lambda: not endpoint.exists())
         self.read("url", denied=True)
         self.read("text", denied=True)
+
+        def restart(path):
+            subprocess.run([ac, "quit", root], check=True, timeout=60)
+            report = root / "Scripts/status.json"
+            previous = report.stat().st_mtime_ns
+            subprocess.run([ac, "launch", app, *isolated, "--data", root, "--onboarded"], check=True, timeout=540)
+            wait(lambda: report.stat().st_mtime_ns != previous)
+            status = json.loads(report.read_bytes())
+            if path == "approved":
+                self.assertTrue(status["profiles"]["Personal"]["ok"])
+            else:
+                self.assertTrue(status["error"])
+            self.assertFalse(endpoint.exists())
+            command("newTab", "w1", {"url": self.url + path})
+            def page(expression):
+                return subprocess.check_output([ac, "page", root, self.url + path, expression], timeout=10).strip()
+            wait(lambda: page("document.readyState") == b"complete")
+            marker = "document.body.dataset.persistent || 'absent'"
+            if path == "approved":
+                wait(lambda: page(marker) == b"yes")
+            return page(marker)
+
+        self.assertEqual(restart("approved"), b"yes")
+        bundle, = (root / "Scripts/published/js").glob("*.js")
+        bundle.write_text("document.body.dataset.persistent = 'changed'")
+        self.assertEqual(restart("changed"), b"absent")
+        self.assertFalse((root / "Scripts/extension").exists())
 
 
 unittest.main(verbosity=2)

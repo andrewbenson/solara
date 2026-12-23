@@ -168,3 +168,18 @@ import Testing
   }
 
 }
+
+extension SettingsTests {
+  @Test func legacyAccessRequiresExplicitOptIn() throws {
+    #expect(!BrowserState().settings.bool("cliControl"))
+    #expect(Settings.hydrated(from: nil)["cliControl"] == false)
+    #expect(!Settings(values: [:]).bool("cliControl"))
+    #expect(Settings.hydrated(from: [:])["cliControl"] == false)
+    let old = try JSONValue.parse(#"{"appearance":"dark","defaultProfileId":"work"}"#)
+    #expect(Settings.hydrated(from: old)["cliControl"] == false)
+    for value in [false, true] {
+      let saved = Settings.hydrated(from: ["appearance": "dark", "cliControl": .bool(value)])
+      #expect(Settings.hydrated(from: saved.json).bool("cliControl") == value)
+    }
+  }
+}

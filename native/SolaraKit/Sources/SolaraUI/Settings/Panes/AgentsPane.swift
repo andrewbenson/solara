@@ -41,6 +41,29 @@ public final class AgentsPaneModel: SettingsPaneProvider {
   var saveFailed = false
   var review: AgentReview?
   var appNote: String?
+  var skillReview: SkillReview?
+  var skillNote: String?
+  var skill = AgentSkill.bundled
+
+  var skillApps: [AgentApp] {
+    let current = policy
+    guard current.enabled, let terminal = current.clients["terminal"], terminal.cap != .off, let skill else { return [] }
+    return AgentApp.allCases.filter { skill.folder($0, home: home) != nil && $0.detected(home) }
+  }
+
+  func applySkill(_ review: SkillReview) {
+    skillReview = nil
+    guard skillApps.contains(review.app), let skill, skill.folder(review.app, home: home) == review.folder else {
+      skillNote = "Access or the app changed. Check Terminal access and try again."
+      return
+    }
+    do {
+      try skill.apply(review.folder, expected: review.state, remove: review.remove)
+      skillNote = "Restart \(review.app.rawValue) to pick up the change."
+    } catch {
+      skillNote = "Couldn’t safely change the skill. Check \(review.folder.path)."
+    }
+  }
   let home: URL
   let helper = Bundle.main.bundleURL.appending(path: "Contents/Helpers/solara-mcp").path
 
@@ -288,6 +311,14 @@ private struct AgentsPane: View {
           }
         }
         .disabled(!policy.enabled)
+        if let skill = model.skill {
+          ForEach(model.skillApps, id: \.self) { app in
+            if let folder = skill.folder(app, home: model.home) {
+              skillRow(app, folder, skill.state(folder))
+            }
+          }
+          if let note = model.skillNote { Text(note).foregroundStyle(.secondary).textSelection(.enabled) }
+        }
         if let advanced = context?.panes[.advanced] as? AdvancedPaneModel {
           let services = advanced.services
           let store = advanced.store
@@ -304,7 +335,7 @@ private struct AgentsPane: View {
             }
           }
           let on = store.bool("cliControl")
-          SettingRow("agents.exec", description: .text("Legacy DevTools access for Python and scripts bypasses agent limits. " + AdvancedPaneModel.serverNote(on: on, server: services.cliServer))) {
+          SettingRow("agents.exec", description: .text("Legacy DevTools access for Python and the old MCP server bypasses agent limits. " + AdvancedPaneModel.serverNote(on: on, server: services.cliServer))) {
             Toggle("", isOn: store.toggle("cliControl"))
               .labelsHidden()
               .toggleStyle(.settingsSwitch)
@@ -342,7 +373,54 @@ private struct AgentsPane: View {
         }
       }.padding(24).frame(width: 480)
     }
-    .onDisappear { model.pending = nil; model.review = nil }
+    .sheet(item: Binding(get: { model.skillReview }, set: { model.skillReview = $0 })) { review in
+      VStack(alignment: .leading, spacing: 14) {
+        Text("\(review.action) the Solara skill for \(review.app.rawValue)?").font(.headline)
+        Text(review.folder.path).textSelection(.enabled)
+        if review.remove {
+          Text("Remove this entire skill folder and its contents. Terminal permissions stay the same.")
+        } else if let skill = model.skill {
+          if review.state == .older { Text("This replaces the entire skill folder, including local edits.") }
+          ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+              ForEach(skill.files.keys.sorted(), id: \.self) { name in
+                Text(name).bold()
+                Text(verbatim: skill.files[name] ?? "").font(.system(.body, design: .monospaced)).textSelection(.enabled)
+              }
+            }
+          }.frame(height: 330)
+        }
+        HStack {
+          Spacer()
+          Button("Cancel") { model.skillReview = nil }.keyboardShortcut(.cancelAction)
+          Button(review.action, role: review.remove ? .destructive : nil) { model.applySkill(review) }
+        }
+      }.padding(24).frame(width: 550)
+    }
+    .onDisappear { model.pending = nil; model.review = nil; model.skillReview = nil }
+  }
+
+  private func skillRow(_ app: AgentApp, _ folder: URL, _ state: AgentSkill.State) -> some View {
+    let description = switch state {
+    case .missing: "Not installed"
+    case .installed: "Installed"
+    case .older: "Older or modified copy"
+    case .foreign: "Another folder is in the way. Solara will leave it alone."
+    }
+    func review(_ remove: Bool) {
+      model.skillReview = SkillReview(app: app, folder: folder, state: state, remove: remove)
+    }
+    return SettingRow(title: "Solara skill for \(app.rawValue)", description: .text(description)) {
+      HStack {
+        if state == .missing || state == .older {
+          Button(state == .missing ? "Install…" : "Update…") { review(false) }
+        }
+        if state == .installed || state == .older {
+          Button("Remove…", role: .destructive) { review(true) }
+        }
+        if state == .foreign { Text(folder.path).textSelection(.enabled) }
+      }
+    }
   }
 
   private func accessSwitch(_ anchor: String, id: String, on: Bool, set: @escaping (Bool) -> Void) -> some View {

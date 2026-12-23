@@ -315,3 +315,57 @@ extension AgentsPaneTests {
     #expect(try Data(contentsOf: file) == changed)
   }
 }
+
+extension AgentsPaneTests {
+  @Test func skillOfferAndReviewRequireTerminal() throws {
+    let service = try AgentFixture()
+    defer { service.clean() }
+    let model = AgentsPaneModel(service, home: service.root)
+    let skill = AgentSkill(header: "---\nname: solara\n",
+      folders: ["claude-code": ".claude/skills/solara", "codex": ".agents/skills/solara", "cursor": ".cursor/skills/solara"],
+      files: ["SKILL.md": "---\nname: solara\n---\nNew", "references/legacy.md": "Reference"])
+    model.skill = skill
+    for app in AgentApp.allCases {
+      let config = service.root.appending(path: app.relativePath)
+      try FileManager.default.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try Data().write(to: config)
+    }
+    #expect(model.skillApps.isEmpty)
+    model.enable(true)
+    #expect(model.skillApps.isEmpty)
+    model.terminal(true)
+    #expect(model.skillApps == [.code, .codex, .cursor])
+    #expect(skill.folder(.desktop, home: service.root) == nil)
+    #expect(skill.folder(.vscode, home: service.root) == nil)
+    let folder = try #require(skill.folder(.code, home: service.root))
+    let file = folder.appending(path: "SKILL.md")
+    let review = SkillReview(app: .code, folder: folder, state: .missing, remove: false)
+    model.skillReview = review
+    #expect(skill.state(folder) == .missing)
+    model.enable(false)
+    model.applySkill(review)
+    #expect(skill.state(folder) == .missing)
+    model.enable(true)
+    model.applySkill(review)
+    #expect(skill.state(folder) == .installed)
+    try Data((skill.header + "old").utf8).write(to: file)
+    #expect(skill.state(folder) == .older)
+    try skill.apply(folder, expected: .older, remove: false)
+    #expect(skill.state(folder) == .installed)
+    try Data("unrelated".utf8).write(to: file)
+    #expect(skill.state(folder) == .foreign)
+    for remove in [true, false] {
+      #expect(throws: Error.self) { try skill.apply(folder, expected: .installed, remove: remove) }
+      #expect(try Data(contentsOf: file) == Data("unrelated".utf8))
+    }
+    try FileManager.default.removeItem(at: file)
+    try FileManager.default.createSymbolicLink(at: file, withDestinationURL: folder.appending(path: "references/legacy.md"))
+    #expect(skill.state(folder) == .foreign)
+    try FileManager.default.removeItem(at: file)
+    try Data(skill.header.utf8).write(to: file)
+    try skill.apply(folder, expected: .older, remove: true)
+    #expect(skill.state(folder) == .missing)
+    model.choose(.off, for: .client("terminal"))
+    #expect(model.skillApps.isEmpty)
+  }
+}

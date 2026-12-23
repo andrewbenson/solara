@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { nativeTest as test, declaration, runNative, source } from "../test-native/safe-host/run.mjs";
 
-test("the Swift script service refuses automatic synchronization in safe mode even with CLI enabled", () => {
+test("the Swift script service syncs independently of legacy access and refuses in safe mode", () => {
   const text = source("packages/settings/ios/Services/NativeUserScripts.swift");
   const production = ["func startWhenReady(", "private func stateChanged("].map((name) => declaration(text, name)).join("\n");
   for (const result of runNative("UserScriptsDriver.swift", production, [], true)) {
     assert.equal(result.subscriptions, result.safe ? 0 : 1);
-    assert.deepEqual(result.sync, result.safe ? [] : [true]);
+    assert.deepEqual(result.sync, result.safe ? [] : [true, true, true]);
   }
 });
 

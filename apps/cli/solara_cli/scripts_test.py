@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from solara_cli import identity
+from solara_cli import commands, control, identity
 from solara_cli.cdp import Cdp, CdpError, ConnectionLost
 from solara_cli.endpoint import NOT_REACHABLE, Endpoint, EndpointError
 from solara_cli.redact import redact
@@ -75,6 +75,7 @@ class Report:
     warnings: list = field(default_factory=list)
     error: str | None = None
     kept: str | None = None
+    after_load: bool = False
 
     @property
     def ran(self) -> bool:
@@ -461,6 +462,201 @@ async def cleanup(cdp: Cdp, run: Run, target: str | None, script_id: str | None,
     await cdp.close()
 
 
+PAGE_PROBE = r"""
+(() => {
+const events = [], undo = [];
+const record = (...row) => {
+  if (events.length < 200) events.push(row);
+  else if (events.length === 200) events.push(["overflow"]);
+};
+const show = value => {
+  try { return (typeof value === "object" ? JSON.stringify(value) : String(value)).slice(0, 2000); }
+  catch { return "[object]"; }
+};
+const visit = (w, top) => {
+  let href;
+  try { href = w.location.href; } catch { record("missing"); return; }
+  if (!/^https?:\/\//i.test(href)) { record("missing"); return; }
+  const verdict = match(rules, href);
+  if (verdict !== "run") record("skip", top, href, verdict);
+  else {
+    const failed = (e, ours) => record("error", top, String(e?.stack || e).slice(0, 4000), ours);
+    const error = e => failed(e.error || e.message, false);
+    const rejected = e => failed(e.reason, false);
+    w.addEventListener("error", error);
+    w.addEventListener("unhandledrejection", rejected);
+    undo.push(() => {
+      w.removeEventListener("error", error);
+      w.removeEventListener("unhandledrejection", rejected);
+    });
+    for (const level of ["log","info","warn","error","debug","trace","dir","table","group","groupEnd"]) {
+      const original = w.console[level];
+      const log = (...args) => {
+        record("log", top, new Error().stack, level, args.map(show).join(" ").slice(0, 2000));
+        return original.apply(w.console, args);
+      };
+      w.console[level] = log;
+      undo.push(() => { if (w.console[level] === log) w.console[level] = original; });
+    }
+    record("start", top, href);
+    try {
+      if (top) script();
+      else w.eval("\n\n(" + script.toString() + ")()\n//# sourceURL=" + source);
+    } catch (e) { failed(e, true); }
+    record("done", top, href);
+  }
+  if (!rules.noframes) for (let i = 0; i < w.frames.length; i++) visit(w.frames[i], false);
+};
+const finish = () => {
+  clearTimeout(timer);
+  delete window[key];
+  for (const restore of undo) { try { restore(); } catch {} }
+  return events;
+};
+const timer = setTimeout(finish, lifetime);
+window[key] = finish;
+try { visit(window, true); } catch (e) { finish(); throw e; }
+return location.href;
+})()
+"""
+
+
+def probe(run, wait):
+    head = "(() => {\nfunction script() {\n"
+    run.map = SourceMap(run.build.sourcemap, 3)
+    run.body = range(3, 3 + len(run.build.js.splitlines()))
+    return (head + run.build.js + "\n}\n" +
+            f"const match = {MATCHER}, rules = {json.dumps(rules(run.build.meta))};\n"
+            f"const key = '{run.mark}', source = '{run.source_url}', lifetime = {wait * 1000 + 35000};\n"
+            f"return {PAGE_PROBE.strip()}\n}})()\n//# sourceURL={run.source_url}")
+
+
+def collect(run, events):
+    report = run.report
+    if not isinstance(events, list):
+        raise control.ControlError("protocol")
+    for row in events:
+        if row == ["overflow"]:
+            report.error = "The test exceeded 200 events. Its report is incomplete."
+            continue
+        if row == ["missing"]:
+            report.warnings.append("An inaccessible frame was skipped. Cross-origin testing requires the separate Legacy access runner.")
+            continue
+        if not isinstance(row, list) or len(row) < 3 or type(row[1]) is not bool or not isinstance(row[2], str):
+            raise control.ControlError("protocol")
+        kind, top, text, *data = row
+        if kind in ("skip", "start", "done"):
+            report.frames.append(dict(state=kind, top=top, url=text, detail=data[0] if data else None))
+            continue
+        at = next((run.mapped(int(line) - 1, int(col) - 1) for line, col in run.location.findall(text)
+                   if int(line) - 1 in run.body), None)
+        entry = dict(frame=None if top else "iframe")
+        if at:
+            entry["at"] = at
+        if kind == "error":
+            entry["text"] = clip(run.map_text(text))
+            if at or data == [True]:
+                report.exceptions.append(entry)
+            elif len(report.page_errors) < MAX_PAGE_ERRORS:
+                report.page_errors.append(entry)
+        elif kind == "log" and len(data) == 2 and all(isinstance(item, str) for item in data):
+            if at:
+                report.console.append(dict(entry, level=data[0], text=clip(run.map_text(data[1]))))
+            else:
+                report.page_console += 1
+        else:
+            raise control.ControlError("protocol")
+
+
+async def test_page(build, url, root, expect, wait, screenshot, keep):
+    report = Report(script=str(build.path), url=url, run_at=build.meta.run_at, after_load=True)
+    report.warnings.extend(build.meta.warnings + build.warnings)
+    report.warnings.append("Testing after load in the page world. Exact @run-at timing, early page errors and cross-origin frames require the separate Legacy access runner.")
+    if build.meta.world == "ISOLATED":
+        report.warnings.append("@inject-into content runs in the page world for this test.")
+    run = Run(build, url, report)
+    expression = probe(run, wait)
+    check = EXPECT_WRAPPER.format(expression=expect) if expect is not None else None
+    if check is not None:
+        check = f"typeof window['{run.mark}'] === 'function' && ({check}).catch(e => ({{error: String(e)}}))"
+    limit = commands.TABLE["evaluate"]["inputSchema"]["properties"]["expression"]["x-maxUtf8Bytes"]
+    if max(len(expression.encode()), len((check or "").encode())) > limit:
+        report.error = "Test exceeds the page tool’s 16 KiB expression limit. Larger tests require the separate Legacy access runner."
+        return report
+    loop = asyncio.get_running_loop()
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+        loop.add_signal_handler(signum, asyncio.current_task().cancel)
+    opened = control.call("scripts_test", {"url": url}, root)
+    target = opened.get("id")
+    if opened.get("success") is not True or not isinstance(target, str) or not target:
+        raise control.ControlError("protocol")
+
+    def evaluate_page(js):
+        return control.call("evaluate", {"target_id": target, "expression": js}, root)["value"]
+
+    finish = f"window['{run.mark}']()"
+    active = False
+    try:
+        deadline = time.monotonic() + RUN_TIMEOUT
+        while True:
+            try:
+                if evaluate_page("document.readyState === 'complete' && /^https?:$/.test(location.protocol)") is True:
+                    break
+            except control.ControlError as error:
+                if error.code not in ("no_page", "not_found"):
+                    raise
+            if time.monotonic() >= deadline:
+                report.error = "No loaded HTTP(S) page appeared within 30 seconds."
+                return report
+            await asyncio.sleep(EXPECT_POLL)
+        report.final_url = evaluate_page(expression)
+        active = True
+        deadline = time.monotonic() + wait
+        if check is not None:
+            while True:
+                try:
+                    value = evaluate_page(check)
+                except control.ControlError as error:
+                    if error.code != "invalid_arguments":
+                        raise
+                    value = {"error": "Invalid --expect expression"}
+                if value is False:
+                    report.error = "The test document changed before --expect finished."
+                    return report
+                if not isinstance(value, dict):
+                    raise control.ControlError("protocol")
+                report.expect = dict(value, expression=expect)
+                if value.get("truthy") or time.monotonic() >= deadline:
+                    break
+                await asyncio.sleep(EXPECT_POLL)
+        await asyncio.sleep(max(0, deadline - time.monotonic()))
+        active = False
+        collect(run, evaluate_page(finish))
+        if screenshot:
+            shot = control.call("screenshot_tab", {"id": target}, root)
+            try:
+                if shot.get("mimeType") != "image/png":
+                    raise ValueError("expected PNG")
+                data = base64.b64decode(shot["data"], validate=True)
+                path = Path(screenshot).expanduser()
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+                report.screenshot = str(path)
+            except (ValueError, OSError, KeyError, TypeError) as error:
+                report.warnings.append(f"no screenshot: {error}")
+        return report
+    finally:
+        if keep:
+            report.kept = target
+        try:
+            if not keep:
+                control.call("close_tab", {"id": target}, root)
+            elif active:
+                evaluate_page(finish)
+        except control.ControlError as error:
+            report.warnings.append(f"Could not clean up the test tab: {error}")
+
+
 def format_report(report: Report) -> str:
     lines = [f"warning: {warning}" for warning in report.warnings]
     lines.append(f"url: {report.final_url or report.url}")
@@ -473,7 +669,7 @@ def format_report(report: Report) -> str:
         elif last["state"] == "start":
             lines.append(f"top frame: ran at {report.run_at}, but its first pass never finished")
         else:
-            lines.append(f"top frame: ran at {report.run_at}")
+            lines.append("top frame: ran after load" if report.after_load else f"top frame: ran at {report.run_at}")
     elif not report.error:
         lines.append("top frame: the script never ran")
     if sub:

@@ -868,5 +868,53 @@
     "inputSchema": {"type": "object", "properties": {"target_id": {"type": "string", "minLength": 1, "maxLength": 256}, "width": {"type": "integer", "minimum": 1, "maximum": 4096}, "height": {"type": "integer", "minimum": 1, "maximum": 4096}, "mobile": {"type": "boolean", "default": false}, "duration_ms": {"type": "integer", "minimum": 100, "maximum": 10000, "default": 1000}}, "required": ["target_id", "width", "height"], "additionalProperties": false},
     "outputSchema": {"type": "object", "properties": {"success": {"type": "boolean"}}, "required": ["success"], "additionalProperties": false},
     "annotations": {"title": "Emulate a viewport", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true}
+  },
+  {
+    "name": "scripts_test",
+    "cli": "scripts test",
+    "socket": true,
+    "ownerOnly": true,
+    "access": "developer",
+    "result": "receipt",
+    "title": "Test page scripts",
+    "description": "Open a background web tab for a page script in the current normal profile.",
+    "inputSchema": {"type": "object", "properties": {"url": {"type": "string", "minLength": 1, "maxLength": 8192}}, "required": ["url"], "additionalProperties": false},
+    "annotations": {"title": "Test page scripts", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true}
+  },
+  {
+    "name": "scripts_install",
+    "cli": "scripts install",
+    "socket": true,
+    "ownerOnly": true,
+    "access": "developer",
+    "result": "receipt",
+    "title": "Install page scripts",
+    "description": "Authorize publishing a page script in every normal profile.",
+    "inputSchema": {"type": "object", "properties": {"generation": {"type": "integer", "minimum": 1, "maximum": 8999999999999999}, "digest": {"type": "string", "minLength": 64, "maxLength": 64}, "stage": {"type": "string", "maxLength": 23}}, "required": [], "additionalProperties": false},
+    "annotations": {"title": "Install page scripts", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}
+  },
+  {
+    "name": "scripts_uninstall",
+    "cli": "scripts uninstall",
+    "socket": true,
+    "ownerOnly": true,
+    "access": "off",
+    "result": "receipt",
+    "title": "Uninstall page scripts",
+    "description": "Authorize removal with Terminal enabled, regardless of profile levels.",
+    "inputSchema": {"type": "object", "properties": {"generation": {"type": "integer", "minimum": 1, "maximum": 8999999999999999}, "digest": {"type": "string", "minLength": 64, "maxLength": 64}, "stage": {"type": "string", "maxLength": 23}}, "required": [], "additionalProperties": false},
+    "annotations": {"title": "Uninstall page scripts", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}
+  },
+  {
+    "name": "scripts_list",
+    "cli": "scripts list",
+    "socket": true,
+    "ownerOnly": true,
+    "access": "read",
+    "result": "receipt",
+    "title": "List page scripts",
+    "description": "Read the shared page script inventory.",
+    "inputSchema": {"type": "object", "properties": {}, "required": [], "additionalProperties": false},
+    "annotations": {"title": "List page scripts", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
   }
 ]

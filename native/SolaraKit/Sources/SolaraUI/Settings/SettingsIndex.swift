@@ -575,9 +575,9 @@ public struct SettingsIndex: Sendable {
           Row(key: "profiles", title: "Profile access", keywords: ["off", "read", "act", "developer", "permissions", "limits"]),
         ]),
         Section(section: "Terminal", rows: [
-          Row(key: "terminal", title: "Allow access from Terminal", description: "Use the \(cli) command with the profiles allowed above.", keywords: ["cli", "command line"]),
+          Row(key: "terminal", title: "Allow access from Terminal", description: "Use the \(cli) command with the profiles allowed above.", keywords: ["cli", "command line", "skills", "scripts"]),
           Row(key: "cliInstall", title: "The \(cli) command", keywords: ["cli", "terminal", "install"]),
-          Row(key: "exec", title: "Legacy access for \(cli) exec and scripts", keywords: ["python", "scripts", "devtools", "automation"]),
+          Row(key: "exec", title: "Legacy access for \(cli) exec", keywords: ["python", "devtools", "automation"]),
         ]),
       ],
       .advanced: [

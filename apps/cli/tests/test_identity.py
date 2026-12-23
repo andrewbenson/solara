@@ -47,6 +47,45 @@ class Product(unittest.TestCase):
             os.environ["SOLARA_DATA_DIR"] = str(self.home / "scratch")
             self.assertEqual(endpoint.data_root(), self.home / "scratch")
 
+    def test_skill_payload_matches_all_app_destinations_and_files(self):
+        import json
+
+        root = Path(__file__).resolve().parents[1]
+        payload = json.loads(subprocess.check_output([sys.executable, "-B", "-m", "solara_cli.skills"], cwd=root))
+        self.assertEqual(set(payload["folders"]), {"codex", "cursor", "claude-code"})
+        for target, relative in payload["folders"].items():
+            self.assertEqual(skills.destination(target, False), Path.home() / relative)
+        self.assertEqual(payload["files"], {str(path.relative_to(skills.skill_source())): path.read_text()
+                                          for path in skills.skill_source().rglob("*.md")})
+        self.assertTrue(payload["files"]["SKILL.md"].startswith(payload["header"]))
+
+    def test_skill_identity_and_update(self):
+        folder = self.home / "solara"
+        self.assertFalse(skills.is_ours(folder))
+        skills.install_into(folder)
+        file = folder / "SKILL.md"
+        self.assertTrue(skills.is_ours(folder))
+        file.write_text(skills.HEADER + "old")
+        self.assertTrue(skills.is_ours(folder))
+        skills.install_into(folder)
+        self.assertEqual(file.read_text(), skills.app_skill()["files"]["SKILL.md"])
+        for foreign in (b"another skill", b"---\nname: solara-other\n", b"\xff"):
+            file.write_bytes(foreign)
+            self.assertFalse(skills.is_ours(folder))
+            with self.assertRaises(FileExistsError):
+                skills.install_into(folder)
+            self.assertEqual(file.read_bytes(), foreign)
+        file.unlink()
+        file.symlink_to(skills.skill_source() / "SKILL.md")
+        self.assertFalse(skills.is_ours(folder))
+        with self.assertRaises(FileExistsError):
+            skills.install_into(folder)
+        link = self.home / "other"
+        link.symlink_to(skills.skill_source())
+        self.assertFalse(skills.is_ours(link))
+        with self.assertRaises(FileExistsError):
+            skills.install_into(link)
+
     def test_the_skill_installs_its_source_verbatim(self):
         with mock.patch.object(Path, "home", lambda: self.home), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(skills.install(["claude-code"], False), 0)

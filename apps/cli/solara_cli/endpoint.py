@@ -11,7 +11,7 @@ from solara_cli import identity
 from solara_cli.redact import add_secret
 
 NOT_REACHABLE = (
-    f"{identity.PRODUCT} isn't running, or \"Legacy access for {identity.COMMAND} exec and scripts\" is off in Settings."
+    f"{identity.PRODUCT} isn't running, or \"Legacy access for {identity.COMMAND} exec\" is off in Settings."
 )
 CONTROL_FILE = "SolaraControl.json"
 _BROWSER_PATH = re.compile(r"^/devtools/browser/[0-9A-Za-z-]{1,128}$")

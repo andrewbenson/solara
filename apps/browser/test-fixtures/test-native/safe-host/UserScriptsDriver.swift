@@ -49,6 +49,8 @@ MainActor.assumeIsolated {
     let scripts = NativeUserScripts()
     scripts.startWhenReady()
     scripts.change(BrowserState(settings: ["cliControl": Setting(bool: true)]))
+    scripts.change(BrowserState(settings: ["cliControl": Setting(bool: false)]))
+    scripts.change(BrowserState(settings: [:]))
     results.append(["safe": safe, "subscriptions": NativeStoreHandle.subscriptions, "sync": scripts.sync.requested])
   }
 }

@@ -53,9 +53,11 @@ struct ControlSocketTests {
     let path = root.appending(path: "Control/v1.sock").path
     for client in ["agent", "raycast"] {
       let key = try server.rotate(client)
-      for name in Array(ControlWire.updates.keys) + ["config_get", "config_set", "config_list", "bug", "_mcp_tools"] {
+      for name in Array(ControlWire.updates.keys) + ["config_get", "config_set", "config_list", "bug", "_mcp_tools",
+        "scripts_install", "scripts_test", "scripts_list", "scripts_uninstall"] {
         let arguments: JSONValue = switch name {
         case "update_restart": ["build": "2"]
+        case "scripts_test": ["url": "https://example.test/"]
         case "config_get": ["key": "appearance"]
         case "config_set": ["key": "showFullUrl", "value": "true"]
         default: [:]
@@ -398,5 +400,47 @@ struct ControlSocketTests {
     try grants.update { $0.enabled = false }
     try server.refresh()
     #expect(!FileManager.default.fileExists(atPath: path.path))
+  }
+}
+
+extension ControlSocketTests {
+  @Test func scriptAccessAndTargets() throws {
+    let store = Store(state: BrowserState())
+    let window = try #require(try store.dispatch(Command("createWindow", [])).result?.string)
+    var state = store.state
+    state.ui.focusedWindowId = window
+    state.profiles["shared"] = Profile(id: "shared", name: "Shared", color: "blue", icon: nil, createdAt: 2, dataId: "default")
+    state.profileOrder.append("shared")
+    let web: JSONObject = ["url": "https://example.test/"]
+    let levels: [ControlHandler: AgentAccess] = [.scripts_test: .developer, .scripts_install: .developer, .scripts_list: .read, .scripts_uninstall: .off]
+    for (handler, level) in levels {
+      #expect(handler.minimum == level)
+      #expect(handler.ownerOnly)
+      var other = ControlPlan(handler: handler, args: [:], state: state, available: ["default", "shared"], owner: false)
+      #expect(throws: ControlRefusal.denied) { try other.resolve() }
+    }
+    var install = ControlPlan(handler: .scripts_install, args: [:], state: state, available: ["default"], owner: true)
+    #expect(throws: ControlRefusal.denied) { try install.resolve() }
+    var allowed = ControlPlan(handler: .scripts_install, args: [:], state: state, available: ["default", "shared"], owner: true)
+    _ = try allowed.resolve()
+    #expect(allowed.profiles == ["default", "shared"])
+    for handler in [ControlHandler.scripts_list, .scripts_uninstall] {
+      var plan = ControlPlan(handler: handler, args: [:], state: state, available: [], owner: true)
+      _ = try plan.resolve()
+      #expect(plan.profiles.isEmpty)
+    }
+    var test = ControlPlan(handler: .scripts_test, args: web, state: state, available: ["default"], owner: true)
+    guard case .commands(let commands, _) = try test.resolve() else { throw ControlRefusal.unsupported }
+    #expect(commands.first?.args.last == ["background": true, "url": "https://example.test/"])
+    #expect(test.profiles == ["default"])
+    var blocked = ControlPlan(handler: .scripts_test, args: web, state: state, available: ["shared"], owner: true)
+    #expect(throws: ControlRefusal.denied) { try blocked.resolve() }
+    for url in ["chrome://settings", "chrome-extension://abc/index.html", "file:///private", "javascript:alert(1)"] {
+      var invalid = ControlPlan(handler: .scripts_test, args: ["url": .string(url)], state: state, available: ["default"], owner: true)
+      #expect(throws: ControlRefusal.invalid_arguments) { try invalid.resolve() }
+    }
+    try store.dispatch(Command("createWindow", [["incognito": true]]))
+    var hidden = ControlPlan(handler: .scripts_test, args: web, state: store.state, available: ["default"], owner: true)
+    #expect(throws: ControlRefusal.not_found) { try hidden.resolve() }
   }
 }

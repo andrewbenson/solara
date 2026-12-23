@@ -5,11 +5,12 @@ import shlex
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
-from solara_cli import cli, commands
+from solara_cli import cli, commands, control
 from test_control import Peer
 
 
 URL = "https://example.invalid/"
+SCRIPT_COMMANDS = {"scripts_install", "scripts_test", "scripts_list", "scripts_uninstall"}
 CASES = {
     "click": ("tab click T button", dict(target_id="T", selector="button")),
     "type_text": ("tab type T input cats", dict(target_id="T", selector="input", text="cats")),
@@ -99,8 +100,8 @@ class SocketCommands(Peer):
         return status, out.getvalue(), err.getvalue()
 
     def test_gates(self):
-        self.assertEqual({n for n, row in commands.TABLE.items() if row["socket"]}, (set(CASES) | {"update", "update_check", "update_restart", "update_status"}))
-        self.assertEqual(set(CASES), commands.TABLE.keys() - {"exec", "update", "update_check", "update_restart", "update_status"})
+        self.assertEqual({n for n, row in commands.TABLE.items() if row["socket"]}, (set(CASES) | SCRIPT_COMMANDS | {"update", "update_check", "update_restart", "update_status"}))
+        self.assertEqual(set(CASES), commands.TABLE.keys() - SCRIPT_COMMANDS - {"exec", "update", "update_check", "update_restart", "update_status"})
         self.assertIn("bookmarks", cli.build_parser().format_help())
         self.assertIn("downloads", cli.build_parser().format_help())
         legacy_routes(self, "list_bookmarks", "list_downloads")
@@ -108,6 +109,28 @@ class SocketCommands(Peer):
         self.enable("list_bookmarks")
         self.assertIn("bookmarks", cli.build_parser().format_help())
         self.assertNotIn("downloads", cli.build_parser().format_help())
+
+    def test_script_approval_arguments_reach_the_socket(self):
+        for name in ("scripts_install", "scripts_uninstall"):
+            args = {"stage": ".extension-0123456789ab", "generation": 9, "digest": "a" * 64}
+            self.serve(lambda _: {"result": {"success": True, "approved": args["digest"]}})
+            self.assertEqual(control.call(name, args, self.root)["approved"], args["digest"])
+            self.assertEqual(self.request["arguments"], args)
+            for change in ({"generation": 0}, {"digest": "short"}, {"stage": "x" * 24}):
+                with self.assertRaises(control.ControlError):
+                    control.call(name, {**args, **change}, self.root)
+
+    def test_page_scripts_are_terminal_only(self):
+        self.assertTrue(SCRIPT_COMMANDS.isdisjoint(tool["name"] for tool in commands.tools(True, developer=True)))
+        for name in SCRIPT_COMMANDS:
+            args = {"url": URL} if name == "scripts_test" else {}
+            with self.subTest(name=name):
+                self.serve(lambda _: {"result": {"success": True}})
+                self.assertEqual(commands.TABLE[name]["cli"], name.replace("_", " "))
+                self.assertEqual(control.call(name, args, self.root), {"success": True})
+                self.assertEqual((self.request["command"], self.request["arguments"]), (name, args))
+                with self.assertRaises(control.ControlError):
+                    control.call(name, {"profile": "hidden"}, self.root)
 
     def test_catalog(self):
         self.enable(*CASES)

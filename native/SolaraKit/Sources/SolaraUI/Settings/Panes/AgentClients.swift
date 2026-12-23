@@ -60,7 +60,7 @@ struct AgentEdit {
   #endif
   private static let limit = 4194304
 
-  private static func directory(_ file: URL, create: Bool) throws -> Int32 {
+  static func directory(_ file: URL, create: Bool) throws -> Int32 {
     var fd = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
     guard fd >= 0 else { throw CocoaError(.fileReadNoPermission) }
     for name in file.deletingLastPathComponent().pathComponents.dropFirst() {
@@ -267,4 +267,96 @@ struct AgentReview: Identifiable {
   let name: String
   let snippet: String
   let edit: AgentEdit?
+}
+
+struct AgentSkill: Decodable {
+  let header: String
+  let folders: [String: String]
+  let files: [String: String]
+
+  static let bundled: AgentSkill? = {
+    guard let url = Bundle.main.url(forResource: "solara-skill", withExtension: "json"),
+      let data = try? Data(contentsOf: url) else { return nil }
+    return try? JSONDecoder().decode(Self.self, from: data)
+  }()
+
+  func folder(_ app: AgentApp, home: URL) -> URL? {
+    let target: String
+    switch app {
+    case .code: target = "claude-code"
+    case .codex: target = "codex"
+    case .cursor: target = "cursor"
+    default: return nil
+    }
+    return folders[target].map { home.appending(path: $0) }
+  }
+
+  enum State: Equatable {
+    case missing, installed, older, foreign
+  }
+
+  func state(_ folder: URL) -> State {
+    do {
+      let parent = try AgentEdit.directory(folder, create: false)
+      guard parent >= 0 else { return .missing }
+      defer { close(parent) }
+      var info = stat()
+      guard fstatat(parent, folder.lastPathComponent, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
+        return errno == ENOENT ? .missing : .foreign
+      }
+      guard info.st_mode & S_IFMT == S_IFDIR, info.st_uid == getuid(),
+        let data = try AgentEdit.read(folder.appending(path: "SKILL.md")),
+        let text = String(data: data, encoding: .utf8),
+        text.replacingOccurrences(of: "\r\n", with: "\n").hasPrefix(header) else { return .foreign }
+      for (name, source) in files {
+        if try AgentEdit.read(folder.appending(path: name)) != Data(source.utf8) { return .older }
+      }
+      return .installed
+    } catch { return .foreign }
+  }
+
+  func apply(_ folder: URL, expected: State, remove: Bool) throws {
+    let error = CocoaError(.fileWriteUnknown)
+    guard expected != .foreign, !remove || expected != .missing, state(folder) == expected else { throw error }
+    let fd = try AgentEdit.directory(folder, create: !remove)
+    guard fd >= 0 else { throw error }
+    defer { close(fd) }
+    let manager = FileManager.default
+    let temp = folder.deletingLastPathComponent().appending(path: ".solara-skill-" + UUID().uuidString)
+    let name = folder.lastPathComponent
+    let stage = temp.lastPathComponent
+    if !remove {
+      guard mkdirat(fd, stage, 0o700) == 0 else { throw error }
+      do {
+        for (path, text) in files {
+          let file = temp.appending(path: path)
+          try manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+          try Data(text.utf8).write(to: file, options: .withoutOverwriting)
+        }
+        guard state(temp) == .installed, state(folder) == expected else { throw error }
+        let mode = expected == .missing ? RENAME_EXCL : RENAME_SWAP
+        guard renameatx_np(fd, stage, fd, name, UInt32(mode)) == 0 else { throw error }
+      } catch {
+        try? manager.removeItem(at: temp)
+        throw error
+      }
+      if expected == .missing { return }
+    } else {
+      guard renameatx_np(fd, name, fd, stage, UInt32(RENAME_EXCL)) == 0 else { throw error }
+    }
+    guard state(temp) == expected else {
+      _ = renameatx_np(fd, stage, fd, name, UInt32(remove ? RENAME_EXCL : RENAME_SWAP))
+      throw error
+    }
+    try manager.removeItem(at: temp)
+  }
+}
+
+struct SkillReview: Identifiable {
+  let id = UUID()
+  let app: AgentApp
+  let folder: URL
+  let state: AgentSkill.State
+  let remove: Bool
+  var action: String { remove ? "Remove" : state == .older ? "Update" : "Install" }
 }

@@ -10,6 +10,7 @@ enum ControlHandler: String, CaseIterable {
   case list_bookmarks, add_bookmark, move_bookmark, rename_bookmark, remove_bookmark
   case list_downloads, pause_download, resume_download, cancel_download
   case click, type_text, fill_form, console, network, evaluate, emulate
+  case scripts_test, scripts_install, scripts_uninstall, scripts_list
   case config_get, config_list, config_set, bug
 
   var pageTool: Bool {
@@ -19,11 +20,13 @@ enum ControlHandler: String, CaseIterable {
     }
   }
 
-  var ownerOnly: Bool { self == .config_get || self == .config_list || self == .config_set || self == .bug }
+  var ownerOnly: Bool { [.config_get, .config_list, .config_set, .bug, .scripts_test, .scripts_install, .scripts_uninstall, .scripts_list].contains(self) }
 
   var minimum: AgentAccess {
     switch self {
-    case .evaluate, .emulate: .developer
+    case .scripts_uninstall: .off
+    case .scripts_list: .read
+    case .scripts_test, .scripts_install, .evaluate, .emulate: .developer
     case .console, .network, .current_url, .current_text, .list_tabs, .list_windows, .list_profiles, .list_sidebar, .list_pins, .search_history, .find,
       .read_tab, .screenshot_tab, .list_bookmarks, .list_downloads, .config_get, .config_list, .bug: .read
     default: .act
@@ -104,6 +107,17 @@ struct ControlPlan {
       guard args["awake"] != true || args["asleep"] != true else { throw ControlRefusal.invalid_arguments }
       profiles = try selector().map { [$0] } ?? available
       return .listing(profiles, blockedCount)
+    case .scripts_install:
+      profiles = Set(state.profileOrder.filter { !Ids.isIncognitoProfile($0) })
+      guard !profiles.isEmpty, profiles.isSubset(of: available) else { throw ControlRefusal.denied }
+      return .preview
+    case .scripts_uninstall, .scripts_list:
+      return .preview
+    case .scripts_test:
+      let target = try window(state.ui.focusedWindowId)
+      guard let url = args["url"], available.contains(target.profileId) else { throw ControlRefusal.denied }
+      profiles = [target.profileId]
+      return .commands([Command("newTab", [.string(target.id), ["background": true, "url": url]])], nil)
     case .bug:
       let target = try window(state.ui.focusedWindowId)
       profiles = [target.profileId]

@@ -41,7 +41,7 @@ The app creates and rotates independent opaque high-entropy grants. Verify peer 
 
 ## Dispatch and results
 
-The ordered levels are `off < read < act < developer`. Each command's `access` is its minimum level. Off denies every command. Read permits approved reads. Act adds mutations. Developer also permits approved page debugging operations. A higher level never confers owner status.
+The ordered levels are `off < read < act < developer`. Each command's `access` is its minimum level. Off denies profile access. The owner can still remove an installed script while Terminal is enabled. Read permits approved reads. Act adds mutations. Developer also permits approved page debugging operations. A higher level never confers owner status.
 
 - Start with the local master switch off. New normal profiles and new client caps start at Read. Use the lower of the live profile level and client cap. A client scope can narrow the normal profiles further. An empty selection allows none. Deny private windows, blocked or unknown profiles, unknown clients and unreadable policy data. Never reuse a deleted profile's level or scope membership.
 - Require the owner's terminal identity separately for `ownerOnly` rows. This includes `bug`, `config_get` and `config_list` (Read), `config_set` (Act) and `exec` (Act). The `requiresExec` flag also requires the separate live owner switch, initially off. No client grant includes execution. Authorize only a local Python session and never accept source over this socket. MCP annotations confer no privileges. No command changes grants, hook approvals or the exec toggle.
@@ -52,6 +52,28 @@ The ordered levels are `off < read < act < developer`. Each command's `access` i
 Bookmark and download data are shared by engine profile. All profiles sharing the data must grant the requested level. A bookmark move accepts a URL node and a folder in the same catalog. Removal only accepts URL nodes. Sidebar folder deletion uses `delete_folder` and keeps its pins. Download rows contain only id, profileId, filename, state and paused.
 
 Config uses the focused normal profile, falling back to the default profile when no window is focused. File-controlled values carry `source: "config.json"` on get and an `overridden` key list on list. A set on a file-controlled key returns `success: false` with that source. No file path or underlying value is returned.
+
+## Page scripts
+
+The four owner-only socket requests are excluded from MCP and Raycast. `scripts_test` takes one web URL and
+opens a background tab with Developer for Terminal and the focused normal profile. Subsequent evaluate,
+screenshot and close calls use its returned Solara ID and the ordinary live page checks. No source goes
+through the script authorization requests.
+
+`scripts_install` checks Developer for the terminal and the complete normal profile order, including lazy and
+shared profiles. `scripts_list` requires terminal Read. `scripts_uninstall` needs an enabled terminal grant
+even if its limit is Off. An empty install or uninstall request checks access only.
+The second request under the store lock carries `stage`, `generation` and `digest`. For each relative
+path in byte order, hash the UTF-8 path, a NUL and the raw SHA-256 of the file together in one SHA-256
+stream. The lower-case hex result covers the manifest, generation file and every referenced bundle.
+The last removal uses an empty stage and the digest of the empty stream.
+
+Solara validates the stage without following links, rechecks live grants and saves the generation,
+digest and ordered script fingerprints with the same ownership, mode and atomic replacement as grants.
+Only a matching `approved` receipt allows publication. Removal compares retained script hashes and
+manifest entries with the saved approval. The watcher loads a private copy of the checked bytes.
+`scripts_list` reports `needsInstall` on a mismatch and gates profile detail with `showProfiles`.
+At full installation access, `repair` allows finishing the generation marker for an approved publication.
 
 ## Page tools
 

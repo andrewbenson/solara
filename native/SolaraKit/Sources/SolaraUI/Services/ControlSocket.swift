@@ -364,6 +364,15 @@ public final class ControlSocket {
     }.map(\.id))
     do {
       let work = try plan.resolve()
+      if handler == .scripts_list || handler == .scripts_uninstall {
+        let normal = snapshot.profileOrder.filter { !Ids.isIncognitoProfile($0) }
+        let levels = normal.map { id in
+          snapshot.profiles[id].map { policy.level(client: client, profile: $0, incognito: false) } ?? .off
+        }
+        let minimum = levels.min() ?? .off
+        plan.receipt["showProfiles"] = .bool(minimum >= .read)
+        if handler == .scripts_list { plan.receipt["repair"] = .bool(minimum == .developer) }
+      }
       guard plan.profiles.isSubset(of: available) else {
         let readable = plan.profiles.allSatisfy { id in
           guard let profile = snapshot.profiles[id] else { return false }
@@ -379,6 +388,7 @@ public final class ControlSocket {
           DispatchTime.now() < c.deadline, let state = self.state() else { return false }
         let live = self.grants.read()
         guard live.enabled, let grant = live.clients[client], grant.registration == self.registrations[client], grant.cap >= request.access else { return false }
+        if handler == .scripts_install && state.profileOrder != snapshot.profileOrder { return false }
         if case .page(let page) = work {
           guard let current = try? ControlPage(state, tabID: request.tabID), samePage ? page.matches(current) : page.sharesTab(current),
             state.windows[page.window]?.profileId == snapshot.windows[page.window]?.profileId,
@@ -440,7 +450,43 @@ public final class ControlSocket {
           download(action, item.id)
         }
         confirmDownload(item, action, request.id, c)
-      case .preview: reply(request.id, c, result: .object(plan.receipt))
+      case .preview:
+        let scripts = ScriptApproval(root: grants.file.deletingLastPathComponent())
+        if handler == .scripts_list {
+          let receipt = plan.receipt
+          Task { @MainActor [weak self, weak c] in
+            let needsInstall = await Task.detached { scripts.needsInstall() }.value
+            guard let self, let c, c.allowed() else { return }
+            var result = receipt
+            result["needsInstall"] = .bool(needsInstall)
+            self.reply(request.id, c, result: .object(result))
+          }
+        } else if (handler == .scripts_install || handler == .scripts_uninstall) && !request.arguments.isEmpty {
+          guard let stage = request.arguments["stage"]?.string, let digest = request.arguments["digest"]?.string,
+            let generation = request.arguments["generation"]?.int else { throw ControlRefusal.invalid_arguments }
+          let removing = handler == .scripts_uninstall
+          let receipt = plan.receipt
+          Task { @MainActor [weak self, weak c] in
+            let approval = await Task.detached {
+              try? scripts.check(stage: stage, generation: generation, digest: digest, removing: removing)
+            }.value
+            guard let self, let c, c.allowed() else { return }
+            var result = receipt
+            if let approval, (try? scripts.save(approval)) != nil {
+              result["approved"] = .string(digest)
+            } else {
+              result = ["success": false, "refused": .string(ScriptApproval.refusal)]
+            }
+            self.reply(request.id, c, result: .object(result))
+          }
+        } else {
+          if handler == .scripts_install {
+            plan.receipt["approvedIDs"] = JSONValue(scripts.approvedIDs)
+          } else if handler == .scripts_uninstall {
+            plan.receipt["hasScripts"] = .bool(scripts.hasScripts)
+          }
+          reply(request.id, c, result: .object(plan.receipt))
+        }
       case .sleep(let ids):
         guard let sleep = HeavyTabs.controlSleep else { fail(.denied); return }
         Task { @MainActor [weak self, weak c] in

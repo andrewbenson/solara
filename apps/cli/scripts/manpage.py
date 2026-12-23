@@ -5,9 +5,9 @@ from datetime import date
 from solara_cli import __version__, cli, commands, identity
 
 
-LEGACY = ("exec", "mcp", "scripts test", "scripts install", "scripts uninstall")
+LEGACY = ("exec", "mcp")
 OPEN = (
-    "", "bug", "mcp install", "scripts new", "scripts list", "skills install",
+    "", "bug", "mcp install", "scripts new", "skills install",
 )
 
 
@@ -42,6 +42,8 @@ def usage(parser, actions):
 
 def access(parser, path):
     name = parser.get_default("control_command")
+    if name == "scripts_uninstall":
+        return "Terminal access only (even with levels Off)"
     if name:
         return commands.TABLE[name]["access"].title()
     if path == "update":
@@ -119,8 +121,13 @@ Read permits queries. Act adds changes. Developer allows page JavaScript,
 viewport emulation and network headers and bodies (\-\-include\-bodies).
 Installation grants no access.
 .PP
-Legacy access for {command} exec and scripts uses DevTools independently of these
-levels and cannot be limited by profile. Only the legacy Python MCP server uses that access.
+Page script tests require Developer in the current profile. Installation requires
+Developer in every normal profile. Both require Developer for Terminal.
+Tests run after load and cannot inject at document start or into cross-origin frames.
+Approved scripts keep running with agent access off. Reinstall unapproved scripts from trusted source.
+.PP
+Legacy access for {command} exec starts off. It also serves the old Python MCP
+server and bypasses profile limits. Page scripts never use this endpoint.
 .SH EXIT STATUS
 0 on success, 1 for local errors or failed code, 2 for usage, control or
 connection errors, and 3 for an unconfirmed userscript change.
@@ -139,7 +146,7 @@ Active CLI installation.
 Override the default data directory. An explicit \-\-data\-dir takes precedence.
 .TP
 .B SOLARA_CDP_URL
-WebSocket endpoint for exec and scripts test unless \-\-ws or \-\-port is given.
+WebSocket endpoint for exec unless \-\-ws or \-\-port is given.
 .SH EXAMPLES
 .nf
 {command} current url

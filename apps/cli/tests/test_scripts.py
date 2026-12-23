@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -10,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from solara_cli import browsing, cli, endpoint, identity, scripts_store, scripts_test, urlmatch, userscript
+from solara_cli import browsing, cli, control, endpoint, identity, scripts_store, scripts_test, urlmatch, userscript
 from solara_cli.scripts_store import Store, StoreError
 from solara_cli.userscript import Meta, ScriptError, build, parse_meta, url_runs
 
@@ -302,6 +304,66 @@ class Stores(unittest.TestCase):
         path.write_text(source)
         return userscript.Build(parse_meta(source, path.name), source, path, "console.log(1);\n", None, [])
 
+    def test_staged_digest_covers_names_bytes_and_generation(self):
+        files = {"generation": b"1\n", "manifest.json": b"{}", "js/a.js": b"ok"}
+        digest = scripts_store.extension_digest(files)
+        self.assertEqual(digest, "5d6c3e2cafcf11ddc635eb19b4b1f9aeb622796f0ff30be8e1805926b6fe987b")
+        for path in files:
+            self.assertNotEqual(digest, scripts_store.extension_digest({**files, path: files[path] + b" "}))
+        files["js/b.js"] = files.pop("js/a.js")
+        self.assertNotEqual(digest, scripts_store.extension_digest(files))
+
+    def test_legacy_off_reinstall_does_not_enable_other_records(self):
+        with Store(self.root) as store:
+            store.apply(add=self.built("a"))
+            store.apply(add=self.built("b"))
+            store.apply(add=self.built("a"), active=set())
+            self.assertEqual(store.published_ids(), {"a"})
+            self.assertEqual([s["id"] for s in store.installed()], ["a", "b"])
+            before = (store.path / "published/manifest.json").read_bytes()
+            self.assertIsNone(store.repair(authorize=mock.Mock(side_effect=AssertionError)))
+            self.assertEqual((store.path / "published/manifest.json").read_bytes(), before)
+
+    def test_swap_after_approval_cannot_publish(self):
+        with Store(self.root) as store:
+            store.apply(add=self.built("a"))
+            for attack in ("replace", "symlink", "hardlink", "extra", "manifest", "generation"):
+                def swap(change):
+                    folder = store.path / change["stage"]
+                    script = folder / "js/a.js"
+                    if attack == "replace":
+                        script.write_bytes(b"changed")
+                    elif attack in ("hardlink", "symlink"):
+                        script.unlink()
+                        target = store.path / "scripts/a/script.js"
+                        (os.link if attack == "hardlink" else os.symlink)(target, script)
+                    elif attack == "extra":
+                        (folder / "extra").touch()
+                    else:
+                        (folder / ("manifest.json" if attack == "manifest" else "generation")).write_bytes(b"changed")
+
+                with self.subTest(attack=attack), self.assertRaises(StoreError):
+                    store.apply(add=self.built("b"), authorize=swap)
+                self.assertEqual(store.extension_generation(), 1)
+                self.assertEqual([s["id"] for s in store.installed()], ["a"])
+
+    def test_uninstall_refusal_keeps_both_records_and_old_generation(self):
+        with Store(self.root) as store:
+            store.apply(add=self.built("a"))
+            store.apply(add=self.built("b"))
+            (store.path / "scripts/a/script.js").write_bytes(b"changed")
+
+            def refuse(change):
+                self.assertEqual(change["generation"], 3)
+                self.assertEqual(change["digest"], scripts_store.staged_digest(store.root_fd, change["stage"]))
+                self.assertEqual((store.path / change["stage"] / "js/a.js").read_bytes(), b"changed")
+                raise StoreError("changed retained script")
+
+            with self.assertRaisesRegex(StoreError, "changed retained"):
+                store.apply(remove="b", authorize=refuse)
+            self.assertEqual(store.extension_generation(), 2)
+            self.assertEqual([s["id"] for s in store.installed()], ["a", "b"])
+
     def test_install_uninstall_generations(self):
         with Store(self.root) as store:
             _, first = store.apply(add=self.built("a"))
@@ -318,10 +380,10 @@ class Stores(unittest.TestCase):
     def test_failed_publish_rolls_back(self):
         with Store(self.root) as store:
             store.apply(add=self.built("a"))
-            before = (self.root / "Scripts" / "extension" / "manifest.json").read_text()
+            before = (self.root / "Scripts" / "published" / "manifest.json").read_text()
             with mock.patch.object(Store, "commit_record", side_effect=OSError("boom")), self.assertRaises(OSError):
                 store.apply(add=self.built("b"))
-            self.assertEqual((self.root / "Scripts" / "extension" / "manifest.json").read_text(), before)
+            self.assertEqual((self.root / "Scripts" / "published" / "manifest.json").read_text(), before)
             self.assertEqual([m["id"] for m in store.installed()], ["a"])
             self.assertEqual(store.generation(), 1)
         leftovers = [p for p in os.listdir(self.root / "Scripts") if p.startswith(".") and p != ".lock"]
@@ -379,7 +441,7 @@ class Stores(unittest.TestCase):
     def test_repair_rebuilds_a_mismatch(self):
         with Store(self.root) as store:
             store.apply(add=self.built("a"))
-        shutil.rmtree(self.root / "Scripts" / "extension")
+        shutil.rmtree(self.root / "Scripts" / "published")
         self.assertIn("rebuilt", scripts_store.repair_if_present(self.root))
         with Store(self.root) as store:
             self.assertTrue(store.extension_present())
@@ -415,7 +477,7 @@ class Stores(unittest.TestCase):
     def test_repair_republishes_a_stranded_uninstall(self):
         with Store(self.root) as store:
             store.apply(add=self.built("a"))
-        shutil.rmtree(self.root / "Scripts" / "extension")
+        shutil.rmtree(self.root / "Scripts" / "published")
         shutil.rmtree(self.root / "Scripts" / "scripts" / "a")
         (self.root / "Scripts" / "status.json").write_text(json.dumps({"generation": 1, "profiles": {"Personal": {"ok": True}}}))
         self.assertIn("uninstall", scripts_store.repair_if_present(self.root))
@@ -466,9 +528,6 @@ class ReadOnlyDefaults(unittest.TestCase):
         shutil.rmtree(self.root, ignore_errors=True)
 
     def run_cli(self, *argv) -> int:
-        import contextlib
-        import io
-
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return cli.main(list(argv))
 
@@ -501,15 +560,18 @@ class ReadOnlyDefaults(unittest.TestCase):
     def test_list_repairs_only_a_trusted_data_dir(self):
         self.crash()
         before = self.snapshot()
-        self.assertEqual(self.run_cli("scripts", "list"), 0)
+        self.assertEqual(self.run_cli("scripts", "list"), 2)
+        self.assertEqual(self.run_cli("scripts", "list", "--data-dir", str(self.default)), 2)
         self.assertEqual(self.snapshot(), before)
-        self.assertEqual(self.run_cli("scripts", "list", "--data-dir", str(self.default)), 0)
+        with mock.patch.object(control, "call", return_value={"success": True, "repair": False}):
+            self.assertEqual(self.run_cli("scripts", "list"), 0)
+        self.assertEqual(self.snapshot(), before)
+        with mock.patch.object(control, "call", return_value={"success": True, "repair": True}):
+            self.assertEqual(self.run_cli("scripts", "list", "--data-dir", str(self.default)), 0)
         self.assertEqual((self.default / "Scripts" / "generation").read_text().strip(), "1")
 
-    def test_list_json_is_pure_json(self):
-        import contextlib
-        import io
-
+    @mock.patch.object(control, "call", return_value={"success": True, "repair": True})
+    def test_list_json_is_pure_json(self, call):
         self.crash()
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
@@ -517,10 +579,171 @@ class ReadOnlyDefaults(unittest.TestCase):
         data = json.loads(out.getvalue())
         self.assertIn("published", data["repaired"])
 
-    def test_list_without_scripts_creates_nothing(self):
+    @mock.patch.object(control, "call", return_value={"success": True, "repair": False})
+    def test_list_without_scripts_creates_nothing(self, call):
         self.assertEqual(self.run_cli("scripts", "list"), 0)
         self.assertEqual(self.run_cli("scripts", "list", "--data-dir", str(self.default)), 0)
         self.assertFalse((self.default / "Scripts").exists())
+
+    def test_refusals_never_use_devtools_or_mutate(self):
+        self.crash()
+        before = self.snapshot()
+        os.environ["SOLARA_CDP_URL"] = "ws://localhost/devtools/browser/ignored"
+        source = self.script.read_text()
+        built = userscript.Build(parse_meta(source, self.script.name), source, self.script, "console.log(1);", None, [])
+        with mock.patch.object(userscript, "build", return_value=built), mock.patch.object(endpoint, "resolve", side_effect=AssertionError), \
+                mock.patch.object(endpoint, "require_control", side_effect=AssertionError):
+            for op, args in [("install", [str(self.script)]), ("test", [str(self.script)]), ("list", []), ("uninstall", ["s"])]:
+                for reason in ("denied", "unauthorized", "unavailable", "unsupported", "protocol", "timeout"):
+                    with self.subTest(op=op, reason=reason), mock.patch.object(control, "call", side_effect=control.ControlError(reason)) as call:
+                        self.assertEqual(self.run_cli("scripts", op, *args), 2)
+                        call.assert_called_once_with("scripts_" + op, {"url": "https://example.com/"} if op == "test" else {}, self.default)
+                        self.assertEqual(self.snapshot(), before)
+            for flag in ("--ws", "--port"):
+                with mock.patch.object(control, "call", side_effect=AssertionError):
+                    self.assertEqual(self.run_cli("scripts", "test", str(self.script), flag, "1"), 2)
+
+    def test_upgrade_list_reports_unapproved_files_without_repair(self):
+        self.crash()
+        before = self.snapshot()
+        for needs_install in (False, True):
+            receipt = {"success": True, "needsInstall": needs_install, "repair": needs_install, "showProfiles": False}
+            for flags in ([], ["--json"]):
+                out = io.StringIO()
+                with mock.patch.object(control, "call", return_value=receipt) as call, contextlib.redirect_stdout(out):
+                    self.assertEqual(cli.main(["scripts", "list", *flags]), 0)
+                    call.assert_called_once_with("scripts_list", {}, self.default)
+                self.assertEqual("install them again" in out.getvalue().lower(), needs_install)
+                if flags:
+                    self.assertEqual(bool(json.loads(out.getvalue())["status"]), needs_install)
+                self.assertEqual(self.snapshot(), before)
+
+    def test_wrong_digest_receipt_cannot_remove(self):
+        self.crash()
+        before = self.snapshot()
+        with mock.patch.object(control, "call", return_value={"success": True, "approved": "0" * 64}):
+            self.assertEqual(self.run_cli("scripts", "uninstall", "s"), 1)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_hidden_profiles_still_report_digest_failure(self):
+        self.crash()
+        failure = {"generation": 2, "error": "Scripts changed. Install them again.", "profiles": {}}
+        err = io.StringIO()
+        with mock.patch.object(control, "call", return_value={"success": True, "approved": scripts_store.extension_digest({})}), \
+                mock.patch.object(Store, "wait_status", return_value=("reported", failure)), \
+                contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["scripts", "uninstall", "s"]), 1)
+        self.assertIn("Install them again", err.getvalue())
+
+    def test_revocation_before_publish_keeps_existing_copy(self):
+        self.crash()
+        before = self.snapshot()
+        with mock.patch.object(control, "call", side_effect=[{"success": True}, control.ControlError("denied")]):
+            self.assertEqual(self.run_cli("scripts", "uninstall", "s"), 2)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_removal_hides_profile_details_and_preserves_statuses(self):
+        for outcome, code in [("timeout", 3), ("quit", 0), ("reported", 1)]:
+            self.crash()
+            expected_generation = int((self.default / "Scripts/published/generation").read_text()) + 1
+            status = {"generation": 2, "profiles": {"hidden": {"error": "private"}}}
+            out = io.StringIO()
+            with mock.patch.object(control, "call", return_value={"success": True, "showProfiles": False, "approved": scripts_store.extension_digest({})}) as call, \
+                    mock.patch.object(Store, "wait_status", return_value=(outcome, status)), contextlib.redirect_stdout(out):
+                self.assertEqual(cli.main(["scripts", "uninstall", "s"]), code)
+                expected = [mock.call("scripts_uninstall", {}, self.default),
+                            mock.call("scripts_uninstall", {"generation": expected_generation,
+                                      "digest": scripts_store.extension_digest({}), "stage": ""}, self.default)]
+                self.assertEqual(call.call_args_list, expected)
+                self.assertNotIn("private", out.getvalue())
+                self.assertNotIn("hidden:", out.getvalue())
+
+    def test_install_checks_again_under_lock_and_waits_for_status(self):
+        source = self.script.read_text()
+        built = userscript.Build(parse_meta(source, self.script.name), source, self.script, "console.log(1);", None, [])
+        status = {"generation": 1, "profiles": {"Personal": {"ok": True}}}
+        with mock.patch.object(userscript, "build", return_value=built), \
+                mock.patch.object(control, "call", side_effect=lambda cmd, args, root: {"success": True, "showProfiles": True, "approved": args.get("digest")}) as call, \
+                mock.patch.object(Store, "wait_status", return_value=("reported", status)):
+            self.assertEqual(self.run_cli("scripts", "install", str(self.script)), 0)
+            self.assertEqual([item.args[0] for item in call.call_args_list], ["scripts_install", "scripts_install", "scripts_list"])
+        before = self.snapshot()
+        with mock.patch.object(userscript, "build", return_value=built), \
+                mock.patch.object(control, "call", side_effect=[{"success": True}, control.ControlError("denied")]):
+            self.assertEqual(self.run_cli("scripts", "install", str(self.script)), 2)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_list_rechecks_before_crash_repair(self):
+        self.crash()
+        before = self.snapshot()
+        with mock.patch.object(control, "call", side_effect=[{"success": True, "repair": True}, control.ControlError("denied")]) as call:
+            self.assertEqual(self.run_cli("scripts", "list", "--json"), 2)
+            self.assertEqual(call.call_args.args[0], "scripts_install")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_page_denial_and_failed_expect_close_only_own_tab(self):
+        source = self.script.read_text()
+        built = userscript.Build(parse_meta(source, self.script.name), source, self.script, "console.log(1);", None, [])
+        url = "https://example.com/"
+        for code, rest in [(2, [control.ControlError("denied")]),
+                           (1, [{"value": True}, {"value": url}, {"value": {"truthy": False, "value": 0}},
+                                {"value": [["start", True, url], ["done", True, url]]}])]:
+            replies = [{"success": True, "id": "ours"}, *rest, {"success": True}]
+            with mock.patch.object(userscript, "build", return_value=built), mock.patch.object(control, "call", side_effect=replies) as call:
+                self.assertEqual(self.run_cli("scripts", "test", str(self.script), "--expect", "0", "--wait", "0"), code)
+                self.assertEqual(call.call_args, mock.call("close_tab", {"id": "ours"}, self.default))
+
+    def test_page_tools_only(self):
+        source = self.script.read_text()
+        built = userscript.Build(parse_meta(source, self.script.name), source, self.script, "console.log(1);", None, [])
+        url = "https://example.com/"
+        shot = self.work / "shot.png"
+        for keep in (True, False):
+            results = [{"success": True, "id": "T"}, {"value": True}, {"value": url}, {"value": {"truthy": True, "value": 1}},
+                       {"value": [["start", True, url], ["done", True, url], ["missing"]]},
+                       {"mimeType": "image/png", "data": "YWJj"}, {"success": True}]
+            out = io.StringIO()
+            with mock.patch.object(userscript, "build", return_value=built), mock.patch.object(control, "call", side_effect=results) as calls, \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(cli.main(["scripts", "test", str(self.script), "--wait", "0", "--expect", "1", "--json",
+                                           "--screenshot", str(shot)] + (["--keep"] if keep else [])), 0)
+            report = json.loads(out.getvalue())
+            self.assertEqual(report["kept_target"], "T" if keep else None)
+            self.assertTrue(report["expect"]["truthy"])
+            self.assertIn("Cross-origin", report["warnings"][-1])
+            self.assertEqual(shot.read_bytes(), b"abc")
+            self.assertEqual([item.args[0] for item in calls.call_args_list],
+                             ["scripts_test"] + ["evaluate"] * 4 + ["screenshot_tab"] + ([] if keep else ["close_tab"]))
+
+    def test_probe_maps_console_and_exceptions(self):
+        source = self.script.read_text() + 'throw new Error("test error");\n'
+        built = userscript.Build(parse_meta(source, self.script.name), source, self.script, source, None, [])
+        report = scripts_test.Report(script=str(self.script), url="https://example.com/")
+        run = scripts_test.Run(built, report.url, report)
+        program = """
+globalThis.window = globalThis;
+globalThis.location = {href: "https://example.com/"};
+globalThis.addEventListener = globalThis.removeEventListener = () => {};
+const vm = require("node:vm");
+const child = vm.createContext({location, frames: [], console: {log() {}}, addEventListener, removeEventListener});
+child.eval = js => vm.runInContext(js, child);
+globalThis.frames = [child, {get location() {throw Error("foreign");}}];
+console.log = () => {};
+const orig = console.log;
+vm.runInThisContext(process.argv[1]);
+process.stdout.write(JSON.stringify(window[process.argv[2]]()));
+if (orig !== console.log) throw Error();
+"""
+        expression = "(\n" + scripts_test.probe(run, 0) + "\n)"
+        events = json.loads(subprocess.check_output(["node", "-e", program, expression, run.mark], timeout=5))
+        scripts_test.collect(run, events)
+        self.assertTrue(report.ran)
+        self.assertFalse(report.ok)
+        self.assertIn("(compiled):5:", report.console[0]["at"])
+        self.assertIn("(compiled):6:", report.exceptions[0]["at"])
+        self.assertEqual([row["frame"] for row in report.console], [None, "iframe"])
+        self.assertEqual([row["frame"] for row in report.exceptions], [None, "iframe"])
+        self.assertIn("Cross-origin", report.warnings[-1])
 
 
 class Deadlines(unittest.TestCase):

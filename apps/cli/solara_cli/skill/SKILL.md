@@ -68,6 +68,13 @@ solara config get warnBeforeQuitting
 solara config set warnBeforeQuitting true
 ```
 
+## Page scripts
+Only use these from an authorized Terminal. Ask before installing, updating or removing a script.
+`solara scripts list --json` needs Read. Testing needs Developer for Terminal and the current
+profile. Tests run after load and can miss frames. Installation needs Developer for Terminal
+and every normal profile. Removal needs Terminal access alone. Installed scripts keep running
+even with agent access off. Reinstall unapproved scripts only from reviewed source.
+
 ## When a request fails
 
 Stop and tell the user what failed and what remains undone. For denied access,

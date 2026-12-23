@@ -60,6 +60,10 @@ class ControlTests(Peer):
 
     def test_denial_names_the_level_and_where_to_set_it(self):
         cases = [
+            ("scripts_install", {}, False, ("Developer", "every normal profile")),
+            ("scripts_test", {"url": "https://example.com/"}, False, ("Developer", "Terminal", "profile")),
+            ("scripts_uninstall", {}, False, ("Terminal",)),
+            ("scripts_list", {}, False, ("Read", "Terminal > Access limit")),
             ("update", {}, False, ("Act", "Terminal > Access limit")),
             ("update_check", {}, False, ("Read", "Terminal > Access limit")),
             ("update_status", {"preview": True}, False, ("Act", "Terminal > Access limit")),

@@ -42,6 +42,10 @@ class Manual(unittest.TestCase):
         self.assertIn("--check requires Read", self.entries["solara update"])
         self.assertIn("Act", self.entries["solara update"])
         self.assertIn("none", self.entries["solara skills install"])
+        for command, level in [("test", "Developer"), ("install", "Developer"), ("list", "Read"), ("uninstall", "Terminal access only")]:
+            entry = self.entries["solara scripts " + command]
+            self.assertIn(level, entry)
+            self.assertNotIn("legacy access", entry)
 
     def test_nothing_the_command_lacks(self):
         parsers = {}

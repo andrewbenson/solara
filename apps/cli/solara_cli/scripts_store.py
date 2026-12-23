@@ -1,6 +1,7 @@
 import ctypes
 import errno
 import fcntl
+import hashlib
 import json
 import os
 import secrets
@@ -22,7 +23,7 @@ MAX_MANIFEST = 256 * 1024
 MAX_ENTRIES = 256
 MAX_FILES_PER_ENTRY = 256
 MAX_FILES = 512
-EXTENSION = "extension"
+EXTENSION = "published"
 GENERATION = "generation"
 STATUS = "status.json"
 SOURCE_SUFFIXES = (".ts", ".mts", ".js", ".mjs")
@@ -65,7 +66,8 @@ def read_file(dir_fd: int, name: str) -> bytes | None:
             raise StoreError(f"{name} is a symbolic link") from None
         raise
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
             raise StoreError(f"{name} isn't a regular file")
         chunks = []
         size = 0
@@ -156,6 +158,34 @@ def read_int(dir_fd: int | None, name: str) -> int:
         return 0
     text = (data or b"").decode("utf-8", "replace").strip()
     return int(text) if text.isdigit() else 0
+
+
+def extension_digest(files: dict[str, bytes]) -> str:
+    digest = hashlib.sha256()
+    for path, content in sorted(files.items()):
+        digest.update(path.encode() + b"\0" + hashlib.sha256(content).digest())
+    return digest.hexdigest()
+
+
+def staged_digest(parent: int, folder: str) -> str:
+    fd = open_dir(parent, folder, False)
+    try:
+        if set(os.listdir(fd)) != {"manifest.json", GENERATION, "js"}:
+            raise StoreError("unexpected files in the scripts extension")
+        files = {name: read_file(fd, name) for name in ("manifest.json", GENERATION)}
+        js = open_dir(fd, "js", False)
+        try:
+            for name in os.listdir(js):
+                if not name.endswith(".js"):
+                    raise StoreError("unexpected file in the scripts extension")
+                files["js/" + name] = read_file(js, name)
+        finally:
+            os.close(js)
+        if None in files.values():
+            raise StoreError("a staged script disappeared")
+        return extension_digest(files)
+    finally:
+        os.close(fd)
 
 
 class Store:
@@ -308,7 +338,8 @@ class Store:
         os.close(fd)
         return name, record
 
-    def build_extension(self, records: list[tuple[dict, str]], generation: int) -> str:
+    def build_extension(self, records: list[tuple[dict, str]], generation: int) -> tuple[str, str]:
+        files = {}
         name, fd = staging_dir(self.root_fd, "extension")
         try:
             os.mkdir("js", 0o755, dir_fd=fd)
@@ -324,6 +355,7 @@ class Store:
                     if script is None:
                         raise StoreError(f"{meta['id']} has no script.js; reinstall it")
                     write_file(js_fd, f"{meta['id']}.js", script)
+                    files[f"js/{meta['id']}.js"] = script
                     entries.extend(manifest_entries(meta_from_record(meta), f"js/{meta['id']}.js"))
             finally:
                 os.close(js_fd)
@@ -338,6 +370,8 @@ class Store:
             text = (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
             if len(text) > MAX_MANIFEST:
                 raise StoreError(f"the generated manifest would be {len(text)} bytes, over the {MAX_MANIFEST} limit; uninstall some scripts")
+            files["manifest.json"] = text
+            files[GENERATION] = f"{generation}\n".encode()
             write_file(fd, "manifest.json", text)
             write_file(fd, GENERATION, f"{generation}\n".encode())
         except BaseException:
@@ -345,7 +379,7 @@ class Store:
             remove_tree(self.root_fd, name)
             raise
         os.close(fd)
-        return name
+        return name, extension_digest(files)
 
     def publish_extension(self, staged: str | None) -> str | None:
         present = exists(self.root_fd, EXTENSION)
@@ -373,7 +407,18 @@ class Store:
         elif staged is not None and exists(self.root_fd, EXTENSION):
             remove_tree(self.root_fd, EXTENSION)
 
-    def apply(self, add: Build | None = None, remove: str | None = None) -> tuple[dict, int]:
+    def published_ids(self) -> set[str]:
+        fd = open_dir(self.root_fd, EXTENSION, False)
+        try:
+            js = open_dir(fd, "js", False)
+            try:
+                return {name[:-3] for name in os.listdir(js) if name.endswith(".js")}
+            finally:
+                os.close(js)
+        finally:
+            os.close(fd)
+
+    def apply(self, add: Build | None = None, remove: str | None = None, *, authorize=None, active=None) -> tuple[dict, int]:
         current = self.installed()
         generation = self.next_generation()
         staged_record = None
@@ -388,11 +433,17 @@ class Store:
         else:
             record = None
             plan = [(m, m["id"]) for m in current]
+        if active is not None:
+            plan = [(meta, folder) for meta, folder in plan if folder == staged_record or meta["id"] in active]
         staged_extension = None
         old_extension = None
         published = False
         try:
-            staged_extension = self.build_extension(plan, generation) if plan else None
+            staged_extension, digest = self.build_extension(plan, generation) if plan else (None, extension_digest({}))
+            if authorize:
+                authorize({"generation": generation, "digest": digest, "stage": staged_extension or ""})
+                if staged_extension and staged_digest(self.root_fd, staged_extension) != digest:
+                    raise StoreError("scripts changed after approval; install them again")
             if not plan and self.extension_present():
                 write_atomic(self.root_fd, GENERATION, f"{generation}\n".encode())
             old_extension = self.publish_extension(staged_extension)
@@ -466,8 +517,15 @@ class Store:
             os.close(fd)
         return True
 
-    def repair(self) -> str | None:
+    def repair(self, authorize=None) -> str | None:
         records = self.installed()
+        if authorize:
+            published = self.extension_generation()
+            if published <= self.generation():
+                return None
+            authorize()
+            write_atomic(self.root_fd, GENERATION, f"{published}\n".encode())
+            return f"a run stopped before publishing generation {published}; published it"
         if not self.consistent(records):
             _, generation = self.apply()
             return f"the installed scripts and the extension disagreed; rebuilt it as generation {generation}"
@@ -553,7 +611,7 @@ def validate_manifest(manifest: dict, js_files: set[str]) -> None:
             fail("bad run_at, world or all_frames")
 
 
-def repair_if_present(data_root: Path) -> str | None:
+def repair_if_present(data_root: Path, *, authorize=None) -> str | None:
     store = Store(data_root)
     try:
         if not store.open(False) or store.records_fd is None and not store.extension_present() and not store.generation():
@@ -561,6 +619,6 @@ def repair_if_present(data_root: Path) -> str | None:
         store.lock()
         if store.records_fd is None:
             store.records_fd = open_dir(store.root_fd, "scripts", True)
-        return store.repair()
+        return store.repair(authorize)
     finally:
         store.close()

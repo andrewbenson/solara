@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import tempfile
@@ -5,6 +6,7 @@ from pathlib import Path
 
 from solara_cli import identity
 
+HEADER = f"---\nname: {identity.COMMAND}\n"
 TARGETS = {
     "general": (".agents/skills", ".agents/skills"),
     "codex": (".agents/skills", ".agents/skills"),
@@ -20,10 +22,13 @@ def skill_source() -> Path:
 
 def is_ours(folder: Path) -> bool:
     try:
-        head = (folder / "SKILL.md").read_text(encoding="utf-8")[:200]
-    except OSError:
+        file = folder / "SKILL.md"
+        if folder.is_symlink() or file.is_symlink() or not file.is_file() or file.stat().st_nlink != 1:
+            return False
+        head = file.read_text(encoding="utf-8")[:200]
+    except (OSError, UnicodeError):
         return False
-    return head.startswith(f"---\nname: {identity.COMMAND}\n")
+    return head.startswith(HEADER)
 
 
 def destination(target: str, project: bool) -> Path:
@@ -62,3 +67,16 @@ def install(targets: list[str], project: bool) -> int:
             continue
         print(f"{', '.join(names)}: {folder}")
     return status
+
+
+def app_skill():
+    source = skill_source()
+    return {
+        "header": HEADER,
+        "folders": {key: str(Path(TARGETS[key][0]) / identity.COMMAND) for key in ("claude-code", "codex", "cursor")},
+        "files": {str(path.relative_to(source)): path.read_text(encoding="utf-8") for path in sorted(source.rglob("*.md"))},
+    }
+
+
+if __name__ == "__main__":
+    print(json.dumps(app_skill()))

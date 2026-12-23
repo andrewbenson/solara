@@ -39,15 +39,27 @@ public struct AgentGrants {
   }
 
   public func load() throws -> AgentPolicy {
+    try PrivateAgentFile(file: file).load(AgentPolicy.self)
+  }
+
+  private func save(_ policy: AgentPolicy) throws {
+    try PrivateAgentFile(file: file).save(policy)
+  }
+}
+
+struct PrivateAgentFile {
+  let file: URL
+
+  func load<T: Decodable>(_ type: T.Type) throws -> T {
     let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
     guard attributes[.type] as? FileAttributeType == .typeRegular,
       attributes[.ownerAccountID] as? UInt32 == getuid(),
       attributes[.referenceCount] as? Int == 1,
       attributes[.posixPermissions] as? Int == 0o600 else { throw CocoaError(.fileReadNoPermission) }
-    return try JSONDecoder().decode(AgentPolicy.self, from: Data(contentsOf: file))
+    return try JSONDecoder().decode(type, from: Data(contentsOf: file))
   }
 
-  private func save(_ policy: AgentPolicy) throws {
+  func save<T: Encodable>(_ policy: T) throws {
     try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
       attributes: [.posixPermissions: 0o700])
     let temporary = file.appendingPathExtension(UUID().uuidString)

@@ -177,6 +177,14 @@ public final class NativeStore: Sendable {
       storeConfig.profileDataTombstones = profileDataTombstones
       for note in launch.report.notes { NSLog("[store] %@", note) }
       var state = launch.state
+      if !safeMode {
+        let scripts = ScriptApproval(root: folder)
+        do { try scripts.prepare(legacy: state.settings.bool("cliControl")) }
+        catch {
+          NSLog("[scripts] couldn't check installed scripts, leaving them off: %@", String(describing: error))
+          scripts.stop()
+        }
+      }
       state.caches.systemDark = UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
       let configLocation = NativeConfigFiles.prepare(safeMode: safeMode)
       let (configured, configContents) = NativeConfigFiles.applyAtLaunch(configLocation, to: state)

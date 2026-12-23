@@ -1,5 +1,8 @@
 # React Native removal inventory
 
+This is a historical audit. The fallback and its launch switches were removed in 0.5.0.
+Use [Testing](../testing.md) for current checks.
+
 Release-path findings: `209d9238fde4ce41ee612fe2d99851ab69a177f3` on main (0.3.4), audited 2026-11-13.
 Source counts and deletion audit: HEAD `16842518b5dd59bbf148713b51e3f284c38e5655`, recounted 2026-11-14 after the extensions, Downloads, toolbar backdrop and no-shell group ports.
 

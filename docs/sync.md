@@ -1,15 +1,19 @@
 # Sync
 
-End-to-end-encrypted sync uses a shared folder. The default for new sync chains and pairing
-is iCloud Drive › Solara Sync. Dropbox, a NAS or a USB drive can still carry a folder you
-choose yourself.
+Sync encrypts your data end to end. New setups default to iCloud Drive › Solara Sync.
+You can also choose your own shared folder. Leave custom folders in place.
 
-To move an existing iCloud chain to iCloud Drive › Solara, let iCloud Drive finish syncing and
-update every Mac to Solara 0.5.0-nightly.8 or later. Open Settings › Sync › Move to the Solara
-Folder and review the devices before confirming. An installation on the exact default path
-follows automatically unless Solara recorded that it chose the folder in the picker. Macs
-with that recorded choice can confirm the move in Settings. Macs using a different folder
-keep using it.
+### Moving and removing the old iCloud folder
+
+1. Update every Mac to 0.5.0. Open Solara on each and let iCloud Drive and Solara finish syncing.
+   Older versions write to Solara Sync and miss changes published in the new folder.
+2. In Settings › Sync choose Move to the Solara Folder… if offered. Review the devices and confirm.
+   Macs using the default path follow the move. If you picked that path manually, confirm there too.
+3. Let each Mac sync again. Check that Settings › Sync shows iCloud Drive › Solara on every Mac
+   and that the tabs match. If any Mac still uses Solara Sync, keep both folders.
+4. In Finder, copy iCloud Drive › Solara Sync to a location outside iCloud Drive.
+5. Delete only the old Solara Sync folder at the top level of iCloud Drive. Keep Solara, the folder
+   with the app icon. Delete My Sync Data in Settings would remove the synced data itself.
 
 ### Moving an existing iCloud chain
 
@@ -358,7 +362,7 @@ receipt, and a recent inconclusive read of an unknown or changed file still hold
 
 ### Order
 
-Bookmark folders and the pinned container are ordered by fractional positions (`order.ts`,
+Bookmark folders and the pinned container are ordered by fractional positions (`Order.swift`,
 base 62, never ending in "0"). A move changes the moved item's position only. Positions are
 assigned by keeping the longest increasing run of known positions, so two Macs reordering
 different items merge. Equal positions (two inserts in the same place) sort by id and are
@@ -626,81 +630,32 @@ Settings › Sync. Dia puts sync in Account › Sync, with the section icon
 
 ## Which engine runs
 
-From 0.4.11 every build runs sync on the Swift engine (`native/SolaraKit/Sources/SolaraSync`, driven by
-`packages/sync/ios/SyncSession.swift`); before that only nightly builds did, and stable ran the TypeScript engine
-below. `SOLARA_NATIVE_SYNC=0` selects the TypeScript fallback for an installation that still has a monolithic
-checkpoint (docs/kill-switches.md › Sync). Once the Mac saves a segmented checkpoint, it keeps running Swift even
-with the override set. The engines share the same sync folder format, so Macs running either engine can sync together. When Swift claims sync it takes over what JS left pending: the
-saved outbox, journalled batches (`sync-journal.nns`, `sync-journal-b-*`) published once under their own seqs, the
-password ledger and a join committed but not yet bootstrapped. JS taking over from Swift counts a batch Swift marked
-`publication: 1` as published only when the folder holds the same batch. The default
-`upgrade-handover-e2e.mjs` starts with two Swift peers. One quits with unpublished edits
-to a bookmark, settings, the profile, its theme and history, then starts the upgraded
-bundle with that same data directory. The test verifies convergence and a single publication
-of each edit. A launch that finds its local state damaged (a batch or delta file empty or unreadable, a delta gap, an unreadable state)
-is repaired by Swift in that same launch, exactly as JS's load repairs it (`NativeSyncCheckpointStorage.admitLive`
-with `repairing`, `LegacySyncRecovery.load` with `repairing`). If a segmented checkpoint loses a part, Swift
-rebuilds from the sync folder with the same device identity and pending journal. Password sync holds an unreadable
-ledger without replacing it. Stop remains available. A repair refusal can select JS only for a monolithic checkpoint
-(docs/kill-switches.md › Sync). `upgrade-handover-e2e.mjs` repairs a damaged batch and
-then an unreadable state holding a pending batch, and `rn-off-test.mjs sync` repairs a damaged batch, an empty delta
-of a lost compaction, an unparsable delta and an unreadable state with React Native off, and a repair killed between
-two removals.
-
-Swift drives Swift sync by itself, the same with React Native on or off (`SyncModule.startNativeSync`, run by native
-launch's `sync` step). It decides the engine (one decision per launch, which JS's `decideSyncEngine` awaits too), and when the latch picks Swift it waits for the workspace store, makes
-one owner with its own `SyncSession` and claims it. That owner schedules every cycle (`NativeSyncScheduler`: 15 s after
-the last one, a busy backoff, 500 ms after wake and after a profile the last cycle waited for loads, 3 s after a theme
-acknowledgement, at once after an installation change or a pairing request), runs it in Swift and publishes Settings'
-presentation, remote tabs included. Turning sync on, joining, Stop, Delete Sync Data, Remove from Sync and pairing
-completion all go to that owner, which then refreshes and schedules. JS never claims, schedules or runs a Swift cycle:
-with React Native on it waits for the owner (`nativeSyncStarted`), forwards its actions to it, and mirrors what Swift
-sends (`nativeSyncPresentation`, `nativeSyncProjection`) into `useSync` and its copy of `sync.json` for its callers; a
-React Native reload doesn't touch the owner. A damaged local state is repaired by the owner's first cycle, the same with
-React Native on or off. With React Native off a launch whose latch picks JS for a monolithic installation syncs nothing, logs "sync needs React Native this launch" once and shows sync as unavailable in
-Settings, and leaves the state untouched for a launch with React Native on.
+Swift is the only sync engine. `packages/sync/ios/SyncModule.swift` starts the driver when the
+workspace store is available. `packages/sync/ios/SyncSession.swift` runs the session. The cycle,
+checkpoint and recovery code lives in `native/SolaraKit/Sources/SolaraSync`. The old React Native
+and TypeScript switches no longer select another engine.
 
 ## Cycle
 
-The JS engine (`apps/browser/src/sync/engine.ts`, the `=0` fallback and repair launches) runs a cycle 15 s after the
-last one, 3 s after a bookmark, settings, profile or group edit, and on Sync Now; Swift sync's triggers are under
-"Which engine runs". A cycle:
-1. Checks the chain folder: gone means reset elsewhere; the folder missing means offline.
-2. Syncs the app scope and links profiles.
-3. Syncs each synced profile's scope, publishing, flushing, pulling, and then publishing and
-   applying per adapter.
-4. Compacts when due.
-5. Saves `sync.json` (in the app's data folder): links, settings of sync and the last seq written
-   per scope; and the sealed state: the replica, base, version vectors and known files.
+The driver schedules sync, handles pairing and installation changes and publishes status to Settings.
+A cycle reconciles the app and profile scopes, applies remote changes, publishes local edits and saves
+a checkpoint. An unavailable iCloud folder can mean files are still arriving. Check Settings › Sync
+before making changes to the folder.
 
 ### The saved state on disk
 
-- `sync-state.nns` is the full state, a compaction. Besides the scopes it holds `~n` (a counter that only goes up),
-  `~epoch` (random, new at every compaction) and `~device`. An older build skips those keys.
-- Each later save writes only what changed since the last one landed, as
-  `sync-state-d-<device>-<n>-<epoch>-<g>.nns` with `g` = 1, 2, ...: per scope, the changed and removed keys of
-  `records`, `base` and `files`, the small fields that changed, and a long list of keys (`unapplied`) as what left
-  and what joined. Each is sealed for its own name, so a delta can't be replayed as another.
-- A compaction happens on the first save after a launch, after 200 deltas or 1 MB of them, after an hour, when a
-  scope is added, removed or replaced, when the device changes (turning on, joining) and after a gap. Its deltas
-  are removed one compaction later, so a power cut that keeps the removal but loses the new full state still finds
-  the previous state's deltas.
-- At load, deltas of the full state's `n` and `epoch` are replayed in order. One from another device, or more than
-  one compaction old, is deleted. A full state with no `~n` (an older build saved it) deletes every delta. A
-  missing `g`, a delta that doesn't open or doesn't apply, a delta of a later `n` or another epoch (a lost
-  compaction), or a name under the delta prefix that doesn't parse (a newer build's) is a gap: replay stops there,
-  every scope rebuilds as after a lost state, the ledger migration waits for a full cycle as it does then, and the
-  next save compacts.
-- An older build reads only `sync-state.nns`, at most one compaction old, and takes the rolled-back path below.
-- Stop clears the full state and every delta; a delta that lands after that belongs to a dead generation and is
-  deleted at the next load.
+`NativeSyncCheckpointStorage.swift` handles older checkpoints and recovery.
+`NativeSyncCheckpointParts.swift` stores a sealed manifest and separate parts by scope.
+A save can reuse unchanged parts. Keep the manifest, parts and pending journal together.
+If a part is missing, recovery can rebuild from the shared folder while retaining the device and
+pending work. If repair fails, sync pauses. Stop remains available.
 
 ### After a load: lost and rolled-back state
 
 The saved state can come back older than the folder (a lost save, a restored backup) or not at
 all (unreadable, foreign, malformed). Either way its base no longer says what this Mac published,
 so a plain diff would send stale local values over newer edits made elsewhere. The guard around
-each scope's cycle (`guard` in `engine.ts`) holds that back.
+each scope's cycle (`NativeSyncRecoveryGuard.swift`) holds that back.
 
 - **What this Mac had.** At launch, before the state loads (so edits made while locked count), the
   engine notes what each adapter extracts, for every data type except history and passwords when
@@ -755,7 +710,7 @@ each scope's cycle (`guard` in `engine.ts`) holds that back.
 
 Native pairing bootstrap, key/installation recovery, stop settlement and lifecycle/file intake run immediately,
 including when no browser window exists. Layout Patch 10e admits optional discovery/refresh polling from the native
-post-chrome idle signal installed before React starts. A visible pairing surface or explicit pairing action promotes
+post-chrome idle signal. A visible pairing surface or explicit pairing action promotes
 its work immediately. Closing the last usable browser window revokes optional admission; active sessions, terminal
 cleanup and durable recovery keep their existing timers and deadlines. A fresh disabled installation without a sync
 folder does not acquire a recovery timer merely because that optional folder is absent.
@@ -812,7 +767,7 @@ unlock restores eligibility without making automatic identical-key recovery call
     are now wrapped.
   - Two instances launched in the same millisecond made the same store ids: `newId` now has a
     random part.
-- Pairing end to end: `METRO_PORT=<your Metro> node packages/sync/scripts/pairing-e2e.mjs <Debug .dev app> [work dir]
+- Pairing end to end: `node packages/sync/scripts/pairing-e2e.mjs <Debug .dev app> [work dir]
   [--only=<case,…>] [--keep] [--require-all]` drives a trusted Mac and a joining Mac, two hidden instances with
   their own data folders, through one scratch sync folder, using the typed probes (`onboarding.sync`,
   `sync.enable`, `pairing.trusted.*`). Its scanner's unit tests:

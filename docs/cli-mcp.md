@@ -8,7 +8,7 @@ For the bundled helper, `open_tab` accepts a web `url`, a `search` string, or ne
 
 ## Legacy `solara mcp`
 
-The following describes the Python server. Settings can replace a standard read-only installation after review.
+The Python server requires “Legacy access for solara exec” in Settings › Agents › Terminal. This separate switch bypasses the app and profile limits above. Settings can replace a standard read-only installation after review.
 
 `solara mcp [--data-dir DIR] [--profiles A,B] [--allow-actions]` serves MCP over
 newline-delimited UTF-8 JSON-RPC on stdin/stdout. It opens no listener. Diagnostics

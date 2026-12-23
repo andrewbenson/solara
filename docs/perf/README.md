@@ -4,6 +4,10 @@ How to measure Solara and gate a release on it. Every script prints its flags wi
 documents the same flags, so you don't need to read the rest of a script to run it. Results from past
 comparisons: [0.2.19 → 0.2.20](0.2.19-to-0.2.20.md), [0.2.22 → 0.2.23](0.2.22-to-0.2.23.md), [0.2.23 → 0.2.24](0.2.23-to-0.2.24.md), [0.2.24 → 0.2.25](0.2.24-to-0.2.25.md), [0.2.25 → 0.2.26](0.2.25-to-0.2.26.md), [0.2.26 → 0.2.27](0.2.26-to-0.2.27.md). The React Native-off comparison starts with [0.5.0 native tooling](0.5.0-native-tooling.md).
 
+For 0.5.0, use [the native gate](#gating-a-release) and [the release ratchet](#in-the-release-gate).
+The app no longer includes React Native, Metro or a JavaScript bundle. Instructions below for React
+instrumentation, JS scenarios and bundle swaps apply only to archived builds that include those components.
+
 ## Files
 
 All of them are in `apps/browser/scripts/perf/`.
@@ -30,7 +34,7 @@ All of them are in `apps/browser/scripts/perf/`.
 | `ratchet.mjs`, `ratchet.json` | ratchet | Ceilings on counts that can only go down, and the commands that check, lower and rebuild them. |
 | `ratchet-app.js`, `ops.mjs`, `ratchet-proof.mjs` | ratchet | The `launch` scenario the ratchet adds to js-bench, the historical builtin-call counter, and the before/after proof that counts track wall-clock. |
 
-The app side of the JS benches is `apps/browser/src/lib/perfProbe.ts`. It only turns on in an isolated instance
+In archived builds the app side of the JS benches was `perfProbe.ts`. It ran only in an isolated instance
 whose data folder holds a `perf-probe` file.
 
 The native bench defaults to React Native off in Debug and Release. It ad hoc signs an app copy under an isolated
@@ -64,9 +68,8 @@ before the rename hold `Solara.app` instead, so the commands below find the cont
 1. **Build the candidate with `scripts/release.sh <v> --rc`.** That gives you `dist/<v>-rc/export/Solara.app`.
    A local Release build is a different app: it's unstripped (about 18 MB against 8.9 MB) and has no secure
    timestamp or notarization ticket, so its launch numbers don't stand for what ships.
-2. **Use the apps' default native layout with React Native off.** A native comparison keeps each copy's resources
-   and works across the native API versions used by React Native-off builds. For a fallback comparison, use `--react-native`
-   and pass version-matched `--bundle` and `--control-bundle` if the two native APIs differ.
+2. **Use each app's native layout.** Keep both copies' own resources. Omit `--react-native`,
+   `--bundle` and `--control-bundle` for the 0.4.11 to 0.5.0 comparison.
 3. **Interleave the two apps.** Run both in one native-bench process with `--control`. It alternates which app
    runs first in each round so both see the same machine.
 4. **Use a quiet machine.** Before starting, check `ps` for other agents' builds, benches and test instances. When
@@ -112,7 +115,7 @@ before the rename hold `Solara.app` instead, so the commands below find the cont
 6. **Clean up.** Afterwards, run `scripts/agent/unregister-builds` and delete your out dir.
 
 ```sh
-V=0.2.23 PREV=0.2.22 OUT=<your scratch dir>/gate
+V=0.5.0 PREV=0.4.11 OUT="$(mktemp -d)/gate"
 scripts/release.sh $V --rc
 CAND=dist/$V-rc/export/Solara.app CONTROL=$(ls -d dist/$PREV/export/*.app)
 node apps/browser/scripts/perf/native-bench.mjs --out $OUT/nb --port 9478 \
@@ -146,6 +149,11 @@ new window, idle CPU and wakeups at 1 and 20 tabs, memory. Not on 0.2.17 (kept i
 (`newtabkey`, `navigate`), the frame rig, the js-bench and ratchet counts.
 
 ## The ratchet
+
+For the current app, follow [In the release gate](#in-the-release-gate). The earlier count-based
+workflow below explains archived reports. The runner rejects `--instr` and uses the native app for `run`.
+
+### Historical count-based workflow
 
 Wall-clock can't gate a release by itself: the same build moves ±20% between runs on a busy Mac, and a gate that cries
 wolf gets ignored. Counts don't move: React commits, renders, store updates, native→JS tasks, timers and document writes
@@ -274,15 +282,8 @@ again shows up here at once: `switchTabs.subNotified` grows by the row count per
 
 Step 4b of the release skill: `ratchet.mjs run --own --app dist/<v>-rc/export/Solara.app` must print `ratchet: ok` before
 publishing. Both seed sizes must restore and load a page, create a tab, navigate it, switch back, open a separate window,
-close the tab and window, and quit cleanly. Run the benchmark-bundle
-mode to get a JS report for `ratchet.mjs lower`.
-
-The shipped gate retires the old JavaScript counters. Startup, idle, tab switch, page load and open/close have
-native counterparts in native-bench or the seeded ratchet. Typing, pointer hover, scroll, profile swipe,
-store-update and persistence measurements in js-bench use the React Native harness, and their React commits,
-selectors, timers and store counters cannot measure Swift UI work. Their historical reports and fallback runner
-remain available. The new native scenarios check behavior and leave performance ceilings to the measured
-native rows and the existing Node counters.
+close the tab and window, and quit cleanly. Omit `--bundle`, `--lib` and `--native-work`.
+The native ratchet checks behavior. Use native-bench for the comparison with the previous stable release.
 
 ### Historical Node instruction counts
 
@@ -360,7 +361,7 @@ a special case, cache or deferral that saves under 0.5 ms an action isn't worth 
 | `a3c9eff4` mounted set | +4 −1 | ~n²/2 string compares per switch | keep (simpler than before) |
 | `33e88e6f` page progress out of the store | +84 −13 (incl. preload hunks swept in) | 2 fewer store updates per load | keep |
 | `099fc058`, `cbfeb1ab`, `9b7eab76` narrower reads, memo leaves | +71 −51 | renders 414 → 134 per page load; 45 → 25 per key | keep (unproven family) |
-| `7184f7e8`, `e261559a` deferred sidebar rows | +146 −90 | first commit mounts 2757 → 1150 | keep; `scripts/layout-shift-test.mjs` holds the no-shift rule |
+| `7184f7e8`, `e261559a` deferred sidebar rows | +146 −90 | first commit mounts 2757 → 1150 | keep; `apps/browser/scripts/layout-shift-test.mjs` holds the no-shift rule |
 | `d7e6372a`, `bdee6047` legacy-file launch work | +69 −10 | 400 ms of bundle evaluation, but only on a launch with an old history.json / bookmarks.json | see below |
 | `be2ca8f7` update prewarm | +94 | 130–190 ms on an update's first launch | keep |
 | `9947002f` field timing listener | +9 −2 | µs per store update | historical; local perf marks now own the listener |
@@ -430,7 +431,6 @@ What it does not see: the render server and the GPU. A frame the main thread del
 offscreen pass for a shadow or blur) is not counted; the layout and mount counters and the code are where those are
 looked for. Over-budget counts are noisy; the layout, mount and React counts repeat to the digit, which is why
 `frames-ratchet.json` holds ceilings for those only (`node apps/browser/scripts/perf/frames-phase.mjs check <results.json>`).
-Results and the fix list: [frames.md](frames.md).
 
 **cpu-cap.** `scripts/agent/cpu-cap` puts our processes on background QoS (efficiency cores) and pauses the busiest while
 the Mac is over its cap. Timings from a run it touched are not a user's: the table has a row that counts the runs under
@@ -438,6 +438,8 @@ cap and one for runs it paused the instance in (those timings are invalid; rerun
 conditions and lean on the counts.
 
 ### js-bench
+
+This section applies only to archived React Native builds.
 
 js-bench reports `<scenario>.<metric>` lines (medians across runs). The header of `js-bench.mjs` lists the report's
 shape.

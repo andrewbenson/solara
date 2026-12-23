@@ -33,7 +33,7 @@ app doesn't allow, and allows none by default, so every shipped build (all on Sp
 every copy on Stable sees only stable items. A copy on Nightly allows `nightly` (`allowedChannels(for:)` in
 `packages/shell/ios/Updater.swift`) and so gets the newest of both.
 
-- **Which channel a copy is on.** Settings › General › "Update channel" (Stable / Nightly), kept in the defaults key
+- **Which channel a copy is on.** Settings › About › "Update channel" (Stable / Nightly), kept in the defaults key
   `ACUpdateChannel`. Until the user picks, it's the channel of the build that first ran: the `ACUpdateChannel` key in
   `Info.plist`, which `release.sh --channel nightly` sets to `nightly` (the build setting `AC_UPDATE_CHANNEL`). It's
   written at the first launch, so a nightly copy stays on Nightly after it updates to a stable build. Switching to
@@ -281,7 +281,7 @@ Everything that names the app comes from one file, `apps/browser/macos/Identity.
 | `AC_RELEASE_REPO` | release.sh and the release skill's scripts (`gh`, the feed, download URLs, the Source line), About's and Settings' source links, Send Feedback, where the CLI's installer downloads, where `fetch-engine.sh` and `publish-engine.sh` find prebuilt engines | `andrewbenson/solara` |
 | `AC_NOTES_URL` | the page opened after an update, Help › Release Notes, the appcast's notes link | `https://github.com/andrewbenson/solara/releases` |
 | `AC_SWITCHES_URL` | the kill-switch file read at launch; empty never fetches, so every switch stays on | empty |
-| `AC_APP_ICON` | `ASSETCATALOG_COMPILER_APPICON_NAME`, so the `.appiconset` in `Assets.xcassets` that becomes the bundle's icon (`CFBundleIconName`, `<name>.icns`), the DMG's volume icon and the Dock tile plug-in's artwork. With `SolaraIcon`, Settings › Appearance › App Icon offers Classic and Calm; any other name offers only the bundle's icon. The in-app copy of the icon (onboarding, What's New, the check-in banner) is `apps/browser/assets/app-icon-solara.png` (`apps/browser/src/lib/appIcon.ts`) | `SolaraIcon` (the Outrun synthwave sun, `docs/brand/solara`) |
+| `AC_APP_ICON` | `ASSETCATALOG_COMPILER_APPICON_NAME`, so the `.appiconset` in `Assets.xcassets` that becomes the bundle's icon (`CFBundleIconName`, `<name>.icns`), the DMG's volume icon and the Dock tile plug-in's artwork. With `SolaraIcon`, Settings › Appearance › App Icon offers Classic and Calm; any other name offers only the bundle's icon. The in-app copy of the icon (onboarding, What's New, the check-in banner) is `apps/browser/assets/app-icon-solara.png` | `SolaraIcon` (the Outrun synthwave sun, `docs/brand/solara`) |
 
 `PRODUCT_NAME` is `$(AC_PRODUCT_NAME)`, so the bundle (`Solara.app` in `dist/<v>/export/`), its executable and the dSYM
 are named after the product. Scripts take the name from the identity (`scripts/identity.sh`, `scripts/lib/identity.mjs`)

@@ -450,15 +450,19 @@ class Listener(unittest.TestCase):
             command("closeTabs", [tab])
 
     def test_04_tool_navigation(self):
-        self.open("tools")
-        tab = next(row["id"] for row in self.invoke("tabs")["tabs"] if row["url"] == self.url + "tools")
+        wait(lambda: policy.exists() and "terminal" in json.loads(policy.read_bytes())["clients"])
         update("act")
         try:
-            self.assertTrue(self.invoke("tab", "click", tab, "a")["success"])
-            wait(lambda: self.invoke("tab", "read", tab)["url"] == self.url + "next")
+            for _ in range(12):
+                self.open("tools")
+                tab = next(row["id"] for row in self.invoke("tabs")["tabs"] if row["url"] == self.url + "tools")
+                try:
+                    self.assertTrue(self.invoke("tab", "click", tab, "a")["success"])
+                    wait(lambda: self.invoke("tab", "read", tab)["url"] == self.url + "next")
+                finally:
+                    command("closeTabs", [tab])
         finally:
             update()
-            command("closeTabs", [tab])
 
     def stops(self, tab, change):
         update("developer")

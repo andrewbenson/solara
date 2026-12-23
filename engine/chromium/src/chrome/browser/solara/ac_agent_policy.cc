@@ -91,7 +91,7 @@ std::string ConsoleText(std::string_view source) {
   static const base::NoDestructor<re2::RE2> url(R"((://[^\s?#"']*)[?#][^\s"']*)");
   static const base::NoDestructor<re2::RE2> relative(R"((/[^\s?#"']*[?#])[^\s"']+)");
   static const base::NoDestructor<re2::RE2> query(R"(([?&#])[^\s"']*=[^\s"']*)");
-  static const base::NoDestructor<re2::RE2> login(R"((://)[^\s/@"']+@)");
+  static const base::NoDestructor<re2::RE2> login(R"((://)[^\s/?#@"']+@)");
   static const base::NoDestructor<re2::RE2> token(
       R"((?i)bearer\s+[^\s"']+|basic\s+[a-z0-9+/=]{12,}|eyj[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]*)");
   static const base::NoDestructor<re2::RE2> block(R"((?s)-----BEGIN .*?(?:-----END [^\r\n]*|$))");
@@ -105,8 +105,8 @@ std::string ConsoleText(std::string_view source) {
     text = base::WriteJson(*parsed).value_or("");
   }
   re2::RE2::GlobalReplace(&text, *block, kHidden);
-  HideFields(text, false);
   re2::RE2::GlobalReplace(&text, *login, R"(\1[redacted]@)");
+  HideFields(text, false);
   re2::RE2::GlobalReplace(&text, *url, R"(\1?[redacted])");
   re2::RE2::GlobalReplace(&text, *relative, R"(\1[redacted])");
   re2::RE2::GlobalReplace(&text, *query, R"(\1[redacted])");

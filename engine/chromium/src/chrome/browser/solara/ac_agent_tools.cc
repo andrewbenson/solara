@@ -278,6 +278,10 @@ class Work final : public content::DevToolsAgentHostClient,
            Resolve(profile, session_, stamp) == web_contents() && stamp == stamp_;
   }
 
+  bool LeftAfterActing() const {
+    return acted_ && left_ && field_ >= fields_.size();
+  }
+
   bool Live() const {
     auto* tab = web_contents();
     auto* frame = document_.AsRenderFrameHostIfValid();
@@ -309,14 +313,17 @@ class Work final : public content::DevToolsAgentHostClient,
     Stop(false);
   }
   void DidStartNavigation(content::NavigationHandle* navigation) override {
-    if (navigation->IsInPrimaryMainFrame() && !acted_)
-      Stop(false);
+    if (!navigation->IsInPrimaryMainFrame())
+      return;
+    if (!acted_)
+      return Stop(false);
+    left_ = left_ || navigation->IsRendererInitiated();
   }
-  void PrimaryPageChanged(content::Page&) override { Stop(false); }
+  void PrimaryPageChanged(content::Page&) override { Stop(LeftAfterActing()); }
   void WebContentsDestroyed() override { Stop(false); }
   void AgentHostClosed(Host*) override {
     host_ = nullptr;
-    Stop(false);
+    Stop(LeftAfterActing());
   }
 
   void Send(int id, std::string_view method, base::DictValue params) {
@@ -425,7 +432,7 @@ class Work final : public content::DevToolsAgentHostClient,
     if (id == 3 && result && result->Find("exceptionDetails"))
       return Fail("invalid_arguments");
     if (!result || result->Find("exceptionDetails"))
-      return Stop(false);
+      return Stop(id == 3 && !result && LeftAfterActing());
     if (id == 1) {
       if (command_ == "evaluate")
         return Evaluate();
@@ -618,6 +625,7 @@ class Work final : public content::DevToolsAgentHostClient,
   base::OneShotTimer sample_;
   bool stopped_ = false;
   bool acted_ = false;
+  bool left_ = false;
   bool bodies_ = false;
   int duration_ = 0;
   int context_ = 0;

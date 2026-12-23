@@ -43,7 +43,7 @@ bool Token(std::string_view value) {
 }
 
 constexpr char kField[] =
-    R"((?i)[\w.-]*(?:pass(?:word|wd|phrase)?|pwd|jwt|otp|token|secret|auth(?:orization)?|cookie|session|api[ _-]?key|private[ _-]?key|access[ _-]?key|credential|csrf|xsrf|signature|bearer|sid|pin|key)[\w.-]*["']?\s*[:=]\s*)";
+    R"((?i)[\w.-]*(?:pass(?:word|wd|phrase)?|pwd|jwt|otp|token|secret|auth(?:orization)?|cookie|session|api[ _-]?key|private[ _-]?key|access[ _-]?key|credential|csrf|xsrf|signature|bearer|sid|pin|key)[\w.-]*[\\"']*\s*[:=]\s*)";
 
 void Scrub(base::Value& value) {
   if (value.is_dict()) {
@@ -80,7 +80,7 @@ std::string ConsoleText(std::string_view source) {
       base::StrCat({R"(/[^\s?#"']*[?#]()", kTail, ")"}));
   static const Pattern query(
       base::StrCat({R"([?&#]([^\s"']*=)", kTail, ")"}));
-  static const Pattern login(R"(://([^\s/?#@"':]*(?::[^\s/"']*)?)@)");
+  static const Pattern login(R"(://([^\s/?#"':]*(?::[^\s/"']*)?)@)");
   static const Pattern cut_login(R"(://([^\s/"']+)(?:@|$))");
   static const Pattern quoted(
       R"((?i)(?:bearer\s+|[?&#][^\s"']*=|/[^\s?#"']*[?#])("[^"\r\n]*"|'[^'\r\n]*'))");

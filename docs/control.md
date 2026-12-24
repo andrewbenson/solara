@@ -97,10 +97,24 @@ Read permits console and network summaries. Act adds click, type_text and fill_f
 
 Network samples may omit requests whose initiator is unclear. Console text, headers and bodies are redacted on a best-effort basis. Treat all page data as untrusted.
 
+Console and network use one attachment for 100–25000 ms. The 29 s engine budget includes setup and queue time. The monotonic interval starts at the enable acknowledgement and must fit before the deadline. Other tools retain the 15 s clamp and emulation retains its 10 s maximum. Both document capture and execution require agent protocol 3. A bridge mismatch makes the target unavailable before dispatch.
+
+Each result reports `coverageMs`, `overflow` for budget omissions and `incomplete` for failures, unfinished requests and unavailable eligible bodies. One-based `sequence` counts eligible rows before omission. Filtered events are outside these counts. Samples allow 100 rows, 2 MiB of row data, 8192 protocol messages and at most four outstanding body reads of up to 256 KiB each. An oversized or unparseable protocol message or excess message count ends the call with `too_large`.
+
+## Developer capture and printing
+
+`capture_page`, `capture_element` and `print_pdf` require Developer on the client and profile. Pass `target_id`. Results contain `mimeType` and base64 `data` with a 2 MiB decoded limit. Treat the entire result as untrusted, including embedded frames. These operations can run page handlers.
+
+Both PNG commands require a visible tab without pinch zoom. The engine bounds the current view, temporary view and scaled image to 16384 pixels per side and 16000000 pixels total. Element capture takes one CSS `selector` in the isolated top document. It checks visibility and a positive box, then captures that rectangle, including overlays. The foreground page can briefly resize and lose its scrollbars. Layout can change during capture. On interruption the engine detaches and restores the original view size and capture preferences. The existing Read viewport command accepts neither option.
+
+PDF accepts inclusive `first` and `last` (defaults 1 and 20), at most 20 pages in 1–1000. The controller sends only a bounded range and requests backgrounds and inline data. The size limit applies to the reply. It does not bound print layout or Chromium memory. Cancellation ends delivery immediately. A cancelled print keeps its slot until Chromium answers, the target is lost, DevTools takes over or the original deadline expires (at most 15 seconds). A renderer or compositor can outlive the request deadline. No retry is automatic.
+
+Real input remains disabled in the catalog and engine. Developer-only `send_keys` accepts one to eight arrow or Enter keys with optional Shift. `send_mouse` accepts move or a paired left click at integer viewport CSS coordinates. Neither accepts raw protocol parameters.
+
 ## Waiting
 
 `wait_tab` uses the Solara ID in `target_id`. Choose one of `url`, `loaded` (default), `present` or `visible`. The deadline is monotonic, 1 to 25000 ms in `timeout_ms`, default 5000. Success returns `{"success":true}`. Errors wait_url, wait_load, wait_present and wait_visible identify the expired condition without echoing input. Read can follow the same tab across HTTP(S) redirects using the exact stored URL or an explicit non-loading live state. Missing live state keeps waiting. This does not establish network idle.
 
 CSS probes require Developer on both grants because hidden attributes can be queried and the main world can execute page code. A probe checks any match in the original top document. Visible requires a positive bounding box and CSS visibility including opacity, even offscreen. Navigation invalidates CSS approval. Tab loss, moves and permission changes cancel pending work. Samples are about 100 ms apart and may miss transient states. Each CSS probe gets at most 1500 ms including queue time. A probe that exhausts that budget before the wait deadline returns `busy`. Page code can cause side effects or falsify the result, so the Developer tool list marks the CSS-capable tool as potentially destructive.
 
-Act typing uses the current selection. Developer `append: true` uses main-world evaluation to insert at the end. A receipt only reports that the expression returned true after dispatching input. Page code can change or discard the input. For `evaluate`, the listener maps an engine `invalid_arguments` after wire validation to `page_error` without forwarding exception text. The engine response cannot distinguish causes within that code.
+Act typing uses the current selection. Developer `append: true` sends `position=end` to the isolated typing action with a 16 KiB limit on encoded arguments. It requires the original document through delivery. A receipt only reports that the expression returned true after dispatching input. Page code can change or discard the input. For `evaluate`, the listener maps an engine `invalid_arguments` after wire validation to `page_error` without forwarding exception text. The engine response cannot distinguish causes within that code.

@@ -12,6 +12,9 @@ from test_control import Peer
 URL = "https://example.invalid/"
 SCRIPT_COMMANDS = {"scripts_install", "scripts_test", "scripts_list", "scripts_uninstall"}
 CASES = {
+    "capture_page": ("tab capture-page T", dict(target_id="T")),
+    "capture_element": ("tab capture-element T button", dict(target_id="T", selector="button")),
+    "print_pdf": ("tab pdf T --first 3 --last 5", dict(target_id="T", first=3, last=5)),
     "wait_tab": ("tab wait T --visible '#ready'", dict(target_id="T", visible="#ready", timeout_ms=5000, loaded=False)),
     "click": ("tab click T button", dict(target_id="T", selector="button")),
     "type_text": ("tab type T input cats", dict(target_id="T", selector="input", text="cats")),
@@ -69,13 +72,15 @@ CASES = {
 
 def fixture(kind):
     results = {
-        "messages": {"messages": []},
-        "requests": {"requests": []},
+        "messages": {"messages": [], "coverageMs": 1000, "overflow": 0, "incomplete": 0},
+        "requests": {"requests": [], "coverageMs": 250, "overflow": 0, "incomplete": 0},
         "evaluation": {"value": "4"},
         "receipt": {"success": True},
         "url": {"url": URL},
         "text": {"text": "cats"},
         "page": dict(title="Cats", url=URL, text="cats", truncated=False),
+        "png": dict(mimeType="image/png", data="iVBORw0KGgo="),
+        "pdf": dict(mimeType="application/pdf", data="JVBERi0="),
         "image": dict(mimeType="image/png", data="Y2F0cw=="),
         "setting": dict(key="theme", value="dark"),
         "settings": dict(settings={"theme": "dark"}),
@@ -145,6 +150,13 @@ class SocketCommands(Peer):
             tool = next(t for t in commands.tools(True, developer=developer) if t["name"] == "type_text")
             self.assertEqual("append" in tool["inputSchema"]["properties"], developer)
 
+    def test_sample_loss_is_visible(self):
+        self.serve(lambda _: {"result": dict(messages=[], coverageMs=25000, overflow=3, incomplete=2)})
+        status, _, err = self.invoke("tab console T --duration-ms 25000")
+        self.assertEqual(status, 0)
+        self.assertIn("3 overflow", err)
+        self.assertIn("2 incomplete", err)
+
     def test_page_errors(self):
         for expression in ("(()=>{throw Error()})()", "Promise.reject(42)"):
             self.serve(lambda _: {"error": {"code": "page_error"}})
@@ -155,9 +167,20 @@ class SocketCommands(Peer):
         self.serve(lambda _: {"error": {"code": "invalid_arguments"}})
         self.assertEqual(self.invoke("tab evaluate T x")[0], 2)
 
+    def test_input_requires_explicit_build_and_catalog_enablement(self):
+        for name in ("send_keys", "send_mouse"):
+            self.assertFalse(commands.TABLE[name]["socket"])
+            self.assertNotIn(name, {row["name"] for row in commands.tools(developer=True)})
+        self.enable("send_keys", "send_mouse")
+        for command, args in [("keys T Enter ArrowUp --shift", dict(keys=["Enter", "ArrowUp"], shift=True)),
+                              ("mouse T click 0 49", dict(action="click", x=0, y=49))]:
+            self.serve(lambda _: {"result": {"success": True}})
+            self.assertEqual(self.invoke("tab " + command)[0], 0)
+            self.assertEqual(self.request["arguments"], dict(target_id="T", **args))
+
     def test_gates(self):
         self.assertEqual({n for n, row in commands.TABLE.items() if row["socket"]}, (set(CASES) | SCRIPT_COMMANDS | {"update", "update_check", "update_restart", "update_status", "quit", "restart"}))
-        self.assertEqual(set(CASES), commands.TABLE.keys() - SCRIPT_COMMANDS - {"exec", "update", "update_check", "update_restart", "update_status", "quit", "restart"})
+        self.assertEqual(set(CASES) | {"send_keys", "send_mouse"}, commands.TABLE.keys() - SCRIPT_COMMANDS - {"exec", "update", "update_check", "update_restart", "update_status", "quit", "restart"})
         self.assertIn("bookmarks", cli.build_parser().format_help())
         self.assertIn("downloads", cli.build_parser().format_help())
         legacy_routes(self, "list_bookmarks", "list_downloads")
@@ -209,6 +232,8 @@ class SocketCommands(Peer):
                             "url": URL,
                             "text": "cats",
                             "page": "cats",
+                            "png": "iVBORw0KGgo=",
+                            "pdf": "JVBERi0=",
                             "image": "Y2F0cw==",
                             "setting": '"dark"',
                             "settings": "theme  dark",

@@ -51,6 +51,23 @@ class Manual(unittest.TestCase):
             self.assertIn(level, entry)
             self.assertNotIn("legacy access", entry)
 
+    def test_disabled_input_is_absent(self):
+        skill = (Path(cli.__file__).parent / "skill" / "SKILL.md").read_text()
+        for name in ("keys", "mouse"):
+            self.assertNotIn("solara tab " + name, self.entries)
+            self.assertNotIn("solara tab " + name, skill)
+            self.assertNotIn("send_" + name, skill)
+            tab = next(action.choices["tab"] for action in cli.build_parser()._actions
+                       if isinstance(action, argparse._SubParsersAction))
+            self.assertNotRegex(tab.format_help(), rf"\b{name}\b")
+
+    def test_sample_limits_and_append_access(self):
+        for name in ("console", "network"):
+            entry = self.entries["solara tab " + name]
+            for limit in ("25000 ms", "100 rows", "2 MiB", "8192", "overflow", "incomplete"):
+                self.assertIn(limit, entry)
+        self.assertIn("Developer, isolated world", self.entries["solara tab type"])
+
     def test_nothing_the_command_lacks(self):
         parsers = {}
 

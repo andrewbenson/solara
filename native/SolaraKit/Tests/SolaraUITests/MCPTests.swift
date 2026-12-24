@@ -124,6 +124,9 @@ struct MCPTests {
     #expect(read["tools"]?.array?.first?["description"]?.string?.contains("untrusted") == true)
     #expect(act["tools"]?.array?.first { $0["name"] == "delete_folder" }?["description"]?.string?.contains("Ask") == true)
     #expect(read.text().contains("console"))
+    for name in ["console", "network"] {
+      #expect(try properties(read, name)["duration_ms"]?["maximum"] == 25000)
+    }
     #expect(!read.text().contains("include_bodies"))
     #expect(!act.text().contains("evaluate"))
     let click: JSONValue = ["target_id": .string(tab), "selector": "button"]
@@ -146,7 +149,7 @@ struct MCPTests {
     }
     try server.refresh()
     let developer = try await request(b, "tools/list")
-    #expect(developer["tools"]?.array?.count == 47)
+    #expect(developer["tools"]?.array?.count == 50)
     let hints = try #require(developer["tools"]?.array?.first { $0["name"] == "wait_tab" }?["annotations"])
     #expect(hints["readOnlyHint"] == false && hints["destructiveHint"] == true && hints["idempotentHint"] == false)
     #expect(try properties(developer, "wait_tab")["visible"] != nil)
@@ -154,6 +157,12 @@ struct MCPTests {
     #expect(try properties(developer, "type_text")["append"] != nil)
     #expect(developer.text().contains("include_bodies"))
     #expect(developer.text().contains("evaluate"))
+    for name in ["capture_page", "capture_element", "print_pdf"] {
+      #expect(!act.text().contains(name))
+      #expect(developer.text().contains(name))
+    }
+    #expect(!developer.text().contains("send_keys"))
+    #expect(!developer.text().contains("send_mouse"))
     for replace in [true, false] {
       let (arrival, signal) = AsyncStream<Void>.makeStream()
       arrived = signal
@@ -173,7 +182,7 @@ struct MCPTests {
         try server.refresh()
         #expect(cancelled == started)
       }
-      finish(#"{"messages":[{"level":"log","args":["late"]}]}"#)
+      finish(#"{"coverageMs":1000,"overflow":0,"incomplete":0,"messages":[{"sequence":1,"level":"log","args":["late"]}]}"#)
       let late = try await task.value
       #expect(late["isError"] == true)
       #expect(!late.text().contains("late"))

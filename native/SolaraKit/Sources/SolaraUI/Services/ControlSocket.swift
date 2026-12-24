@@ -647,29 +647,11 @@ public final class ControlSocket {
     poll()
   }
 
-  static func appendExpression(_ args: JSONObject) throws -> String {
+  static func appendArguments(_ args: JSONObject) throws -> JSONObject {
     guard let selector = args["selector"], let text = args["text"] else { throw ControlRefusal.invalid_arguments }
-    let expression = """
-      ((selector,text) => {
-        const active = document.activeElement
-        if (document.querySelector(':active') || (document.hasFocus() && (active?.isContentEditable ||
-          active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ||
-          active instanceof HTMLSelectElement || active?.shadowRoot?.activeElement))) return 'busy'
-        const nodes = document.querySelectorAll(selector)
-        const node = nodes[0]
-        if (nodes.length !== 1 || node.matches(':disabled') || node.readOnly ||
-          !(node instanceof HTMLTextAreaElement || (node instanceof HTMLInputElement &&
-            ['text','search','tel','url','password','email'].includes(node.type)))) return false
-        const end = node.value.length
-        if (node.maxLength >= 0 && end + text.length > node.maxLength) return false
-        if (node.selectionStart === null) node.value += text
-        else node.setRangeText(text,end,end,'end')
-        node.dispatchEvent(new InputEvent('input',{bubbles:true,composed:true,inputType:'insertText',data:text}))
-        return true
-      })(\(selector.text()),\(text.text()))
-      """
-    guard expression.utf8.count <= 16384 else { throw ControlRefusal.too_large }
-    return expression
+    let arguments: JSONObject = ["selector": selector, "text": text, "position": "end"]
+    guard JSONValue.object(arguments).text().utf8.count <= 16384 else { throw ControlRefusal.too_large }
+    return arguments
   }
 
   private func serveTool(_ page: ControlPage, _ request: ControlWire.Request, _ c: Connection, level: AgentAccess,
@@ -684,25 +666,18 @@ public final class ControlSocket {
     if request.command == "type_text" { arguments["append"] = nil }
     if append {
       guard request.access == .developer, level == .developer else { throw ControlRefusal.denied }
-      arguments = ["expression": .string(try Self.appendExpression(arguments))]
+      arguments = try Self.appendArguments(arguments)
     }
     let lease = c.beginWork(tabId: page.id, cancel: cancelTool)
     let now = DispatchTime.now().uptimeNanoseconds
     guard c.deadline.uptimeNanoseconds > now else { closeConnection(c); return }
     let remaining = Int((c.deadline.uptimeNanoseconds - now) / 1_000_000)
     guard remaining > 0 else { closeConnection(c); return }
-    target.run(append ? "evaluate" : request.command, arguments, level, lease, remaining, approved) { [weak self, weak c] raw in
+    target.run(request.command, arguments, level, lease, remaining, approved) { [weak self, weak c] raw in
       guard let self, let c, self.connections[c.fd] === c, c.endWork(lease) else { return }
       guard c.allowed() else { self.closeConnection(c); return }
       do {
-        let result = try self.wire.toolResult(raw, for: request, evaluating: append)
-        if append {
-          if result["value"] == "busy" { throw ControlRefusal.busy }
-          guard result["value"] == true else { throw ControlRefusal.invalid_arguments }
-          self.reply(request.id, c, result: ["success": true])
-        } else {
-          self.reply(request.id, c, result: result)
-        }
+        self.reply(request.id, c, result: try self.wire.toolResult(raw, for: request))
       } catch {
         self.reply(request.id, c, error: error as? ControlRefusal ?? .denied)
       }

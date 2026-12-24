@@ -112,11 +112,15 @@ Use the Solara ID from `solara tabs` in a loaded Chromium HTTP(S) tab. The blue 
 
 | Minimum | Command |
 |---|---|
-| Read | `solara tab console ID` or `solara tab network ID`. Both accept `--duration-ms 1000` (100–10000). Console previews may run getters. |
+| Read | `solara tab console ID` or `solara tab network ID`. Both accept `--duration-ms 1000` (100–25000). Console previews may run getters. |
 | Act | `solara tab click ID SELECTOR`, `solara tab type ID SELECTOR TEXT`, or `solara tab fill-form ID '{"selector":"input","value":"cats"}'`. Each CSS selector must match one element. Pass one JSON argument per field. Earlier changes can persist after an error. |
 | Developer | `solara tab evaluate ID 'document.title'`, `solara tab emulate ID WIDTH HEIGHT [--mobile] [--duration-ms N]`, or `solara tab network ID --include-bodies`. |
 
-Typing at Act replaces the current selection or inserts at the caret (appends for fields without selection support). Use `solara tab type ID SELECTOR TEXT --append` at Developer to ignore the selection and insert at the end. This runs in the main world and the generated expression must fit 16 KiB. The page can observe or interfere with it. Use fill-form to replace the entire value at Act. Evaluation throws and rejected promises report a page error on stderr and exit 1. Invalid arguments still exit 2.
+At Developer, `solara tab capture-page ID` captures a visible whole page and `solara tab capture-element ID SELECTOR` captures the box of one visible CSS match. The temporary resize can run page handlers. PNGs include overlays and embedded frames. The limit is 16384 pixels per side and 16 megapixels total after scaling. Use `solara tab pdf ID --first 1 --last 3` for PDF with backgrounds. The range defaults to pages 1–20 and allows up to 20 pages within 1–1000. Printing can continue after cancellation. All three commands print base64 data up to 2 MiB decoded. Add `--json` for `mimeType` and `data`.
+
+Typing at Act replaces the current selection or inserts at the caret (appends for fields without selection support). Use `solara tab type ID SELECTOR TEXT --append` at Developer to ignore the selection and insert at the end. The isolated action accepts up to 16 KiB of encoded arguments. Page listeners can still change the value. Use fill-form to replace the entire value at Act. Evaluation throws and rejected promises report a page error on stderr and exit 1. Invalid arguments still exit 2.
+
+Each watch uses one attachment. Check `coverageMs`, `overflow` and `incomplete` in JSON. Plain output warns on loss. Samples keep at most 100 rows and 2 MiB. More than 8192 protocol messages ends the call with an error. Emulation still accepts 100–10000 ms.
 
 Developer requires separate approval for the app and profile. Page JavaScript can read passwords and change content. Network headers and bodies can contain secrets even after redaction.
 

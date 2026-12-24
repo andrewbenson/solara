@@ -4166,7 +4166,7 @@ static NSString *LinkKeyAction(NSString *key) {
   auto capture = (decltype(&ac_agent_document_v1))dlsym(RTLD_DEFAULT, "ac_agent_document_v1");
   SolaraCoreTab *tab = [self agentTab:key profile:profile sessionId:sessionId];
   if (!capture || !tab) return nil;
-  NSString *request = [NSString stringWithFormat:@"{\"tabId\":%ld}", (long)sessionId];
+  NSString *request = [NSString stringWithFormat:@"{\"tabId\":%ld,\"agentProtocol\":3}", (long)sessionId];
   NSMutableDictionary *answer = [NSMutableDictionary dictionary];
   capture(tab.profile.path.UTF8String, request.UTF8String, [](void *context, const char *result) {
     if (!result) return;
@@ -4175,7 +4175,8 @@ static NSString *LinkKeyAction(NSString *key) {
     if ([value isKindOfClass:NSDictionary.class] && [value[@"document"] isKindOfClass:NSString.class])
       [(__bridge NSMutableDictionary *)context setObject:value[@"document"] forKey:@"document"];
   }, (__bridge void *)answer);
-  return answer[@"document"];
+  NSString *document = answer[@"document"];
+  return [document hasPrefix:@"agent3:"] ? document : nil;
 }
 
 + (void)runAgentTool:(NSString *)command window:(NSString *)window profileId:(NSString *)profileId
@@ -4192,7 +4193,8 @@ static NSString *LinkKeyAction(NSString *key) {
       !window.length || !profileId.length || !document.length || !std::isfinite(createdAt) ||
       ![[NSUUID alloc] initWithUUIDString:lease] || !current(window, profileId, createdAt, key))
     return completion(@"{\"error\":\"denied\"}");
-  NSDictionary *request = @{@"command": command, @"tabId": @(sessionId), @"level": level,
+  if (![document hasPrefix:@"agent3:"]) return completion(@"{\"error\":\"unsupported\"}");
+  NSDictionary *request = @{@"agentProtocol": @3, @"command": command, @"tabId": @(sessionId), @"level": level,
                             @"window": window, @"profileId": profileId, @"createdAt": @(createdAt),
                             @"tab": key, @"document": document, @"lease": lease, @"arguments": arguments};
   if (![NSJSONSerialization isValidJSONObject:request]) return completion(@"{\"error\":\"invalid_arguments\"}");
@@ -4207,7 +4209,8 @@ static NSString *LinkKeyAction(NSString *key) {
     return live && live == original && [window isEqualToString:w] && [profileId isEqualToString:p] &&
            createdAt == birth && [key isEqualToString:k] && current(w, p, birth, k);
   };
-  double left = MIN(remainingMillis, 15000) - std::ceil((CACurrentMediaTime() - began) * 1000);
+  BOOL sample = [command isEqualToString:@"console"] || [command isEqualToString:@"network"];
+  double left = MIN(remainingMillis, sample ? 29000 : 15000) - std::ceil((CACurrentMediaTime() - began) * 1000);
   if (left <= 0) return completion(@"{\"error\":\"timeout\"}");
   start(tab.profile.path.UTF8String, json.UTF8String, static_cast<int>(left),
         [](void *context, const char *w, const char *p, double birth, const char *k) -> int {

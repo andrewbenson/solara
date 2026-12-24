@@ -180,6 +180,8 @@ def format_result(kind, result, args):
         if not all(isinstance(result[key], str) for key in ("title", "url", "text")):
             raise control.ControlError("protocol")
         return result["text"]
+    if kind in ("png", "pdf"):
+        return result["data"]
     if kind == "image":
         if result.keys() != {"mimeType", "data"} or result["mimeType"] != "image/png" or not isinstance(result["data"], str):
             raise control.ControlError("protocol")
@@ -226,6 +228,9 @@ def run(args):
             terminal.emit(json.dumps(result, ensure_ascii=False))
         else:
             terminal.emit(text)
+            if row["result"] in ("requests", "messages") and (result["overflow"] or result["incomplete"]):
+                loss = f"{result['overflow']} overflow and {result['incomplete']} incomplete"
+                print(f"Sample covered {result['coverageMs']} ms with {loss}.", file=sys.stderr)
             if result.get("truncated"):
                 print("Page text was truncated.", file=sys.stderr)
         return 0

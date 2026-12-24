@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import re
@@ -107,6 +108,8 @@ def call(name, arguments, root, *, raycast=False, timeout=PROTOCOL["timeoutSecon
         raise ControlError("invalid_arguments")
     try:
         validate(arguments, TABLE[name]["inputSchema"])
+        if name == "print_pdf" and not 0 <= arguments.get("last", 20) - arguments.get("first", 1) < 20:
+            raise ValueError()
         if name == "wait_tab" and sum(bool(arguments.get(k)) for k in ("url", "loaded", "present", "visible")) > 1:
             raise ValueError()
         if name == "open_tab" and "search" in arguments and ("url" in arguments or not arguments["search"].strip()):
@@ -142,8 +145,24 @@ def call(name, arguments, root, *, raycast=False, timeout=PROTOCOL["timeoutSecon
             if "outputSchema" in TABLE[name]:
                 try:
                     validate(result, TABLE[name]["outputSchema"])
+                    if name in ("capture_page", "capture_element", "print_pdf"):
+                        data = base64.b64decode(result["data"], validate=True)
+                        magic = b"%PDF-" if name == "print_pdf" else b"\x89PNG\r\n\x1a\n"
+                        if len(data) > 2097152 or not data.startswith(magic):
+                            raise ValueError()
                 except ValueError:
                     raise ControlError("protocol") from None
+            if name in ("console", "network"):
+                rows = result["messages" if name == "console" else "requests"]
+                previous = 0
+                if result["coverageMs"] != arguments.get("duration_ms", 1000):
+                    raise ControlError("protocol")
+                for row in rows:
+                    if row["sequence"] <= previous:
+                        raise ControlError("protocol")
+                    previous = row["sequence"]
+                if previous - len(rows) > result["overflow"]:
+                    raise ControlError("protocol")
             if name == "network":
                 bodies = required_access(TABLE[name], arguments) == "developer"
                 for row in result["requests"]:

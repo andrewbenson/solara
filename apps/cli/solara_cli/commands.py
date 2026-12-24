@@ -27,6 +27,8 @@ def tools(allow_actions=False, *, legacy=False, developer=False):
         visible.update(("act", "developer"))
     definitions = []
     for name, row in TABLE.items():
+        if not row["socket"] and not legacy:
+            continue
         if row.get("ownerOnly") or row["access"] not in visible or (legacy and not row.get("legacy")):
             continue
         tool = deepcopy({key: row[key] for key in ("name", "title", "description", "inputSchema", "annotations")})

@@ -138,7 +138,9 @@ struct ControlSocketTests {
       for key in row["inputSchema"]!["required"]!.array!.compactMap(\.string) {
         switch key {
         case "fields": args[key] = [["selector": "input", "value": "a"]]
-        case "width", "height": args[key] = 320
+        case "keys": args[key] = ["ArrowLeft"]
+        case "action": args[key] = "move"
+        case "x", "y", "width", "height": args[key] = 320
         default: args[key] = .string(key == "operation" ? "tab.pin" : key == "url" ? "https://example.test/" : "a")
         }
       }
@@ -146,9 +148,11 @@ struct ControlSocketTests {
         let body: JSONValue = ["version": 1, "id": "a", "command": .string(name), "arguments": .object(args), "key": "fixture"]
         return wire.request(Data(body.text().utf8))
       }
-      #expect(request(args)?.refusal == nil, "\(name)")
+      let disabled = name == "send_keys" || name == "send_mouse"
+      if disabled { #expect(request(args)?.access == .developer) }
+      #expect(request(args)?.refusal == (disabled ? .unsupported : nil), "\(name)")
       args[args["target_id"] == nil ? "target_id" : "sessionId"] = "legacy"
-      #expect(request(args)?.refusal == .invalid_arguments)
+      #expect(request(args)?.refusal == (disabled ? .unsupported : .invalid_arguments))
     }
   }
 
@@ -164,11 +168,33 @@ struct ControlSocketTests {
       #expect(try request("wait_tab", ["target_id": "t", key: "input"]).access == .developer)
       #expect(try request("wait_tab", ["target_id": "t", key: "input", "loaded": true]).refusal == .invalid_arguments)
     }
+    for command in ["console", "network"] {
+      #expect(try request(command, ["target_id": "t", "duration_ms": 25000]).refusal == nil)
+      #expect(try request(command, ["target_id": "t", "duration_ms": 25001]).refusal == .invalid_arguments)
+    }
+    for name in ["capture_page", "capture_element", "print_pdf"] {
+      let args: JSONValue = name == "capture_element" ? ["target_id": "t", "selector": "#q"] : ["target_id": "t"]
+      let req = try request(name, args)
+      #expect(req.refusal == nil && req.access == .developer)
+      #expect(throws: ControlRefusal.denied) { try wire.toolResult(#"{"mimeType":"image/png","data":"!!!!"}"#, for: req) }
+    }
+    let pdf = try request("print_pdf", ["target_id": "t", "first": 2, "last": 21])
+    #expect(try wire.toolResult(#"{"mimeType":"application/pdf","data":"JVBERi0="}"#, for: pdf)["data"] == "JVBERi0=")
+    #expect(try request("print_pdf", ["target_id": "t", "last": 21]).refusal == .invalid_arguments)
+    let console = try request("console", ["target_id": "t"])
+    let sample: JSONValue = ["coverageMs": 1000, "overflow": 0, "incomplete": 0,
+      "messages": [["level": "log", "args": ["ok"], "sequence": 1]]]
+    #expect(try wire.toolResult(sample.text(), for: console) == sample)
+    for change in [("1000", "999"), (#""sequence":1"#, #""sequence":2"#)] {
+      #expect(throws: ControlRefusal.denied) {
+        try wire.toolResult(sample.text().replacingOccurrences(of: change.0, with: change.1), for: console)
+      }
+    }
     let basic = try request("network", ["target_id": "t"])
     let detail = try request("network", ["target_id": "t", "include_bodies": true])
     #expect(basic.access == .read)
     #expect(detail.access == .developer)
-    let raw = #"{"requests":[{"method":"GET","url":"https://test.org/?q=[redacted]","resourceType":"Fetch","startMs":1,"responseBody":"ok"}]}"#
+    let raw = #"{"coverageMs":1000,"overflow":0,"incomplete":0,"requests":[{"sequence":1,"method":"GET","url":"https://test.org/?q=[redacted]","resourceType":"Fetch","startMs":1,"responseBody":"ok"}]}"#
     #expect(throws: ControlRefusal.denied) { try wire.toolResult(raw, for: basic) }
     #expect(try wire.toolResult(raw, for: detail)["requests"]?.array?.count == 1)
     #expect(throws: ControlRefusal.denied) { try wire.toolResult(raw.replacingOccurrences(of: "[redacted]", with: "secret"), for: detail) }
@@ -176,6 +202,7 @@ struct ControlSocketTests {
     #expect(type.access == .act)
     let append = try request("type_text", ["target_id": "t", "selector": "#q", "text": "hé", "append": true])
     #expect(append.access == .developer)
+    #expect(try request("type_text", ["target_id": "t", "selector": "#q", "text": "x", "position": "end"]).refusal == .invalid_arguments)
     #expect(throws: ControlRefusal.invalid_arguments) { try wire.toolResult(#"{"error":"invalid_arguments"}"#, for: type) }
     for expression in ["(()=>{throw Error()})()", "Promise.reject(42)"] {
       let evaluation = try request("evaluate", ["target_id": "t", "expression": .string(expression)])
@@ -196,7 +223,8 @@ struct ControlSocketTests {
   @Test func appendIgnoresSelectionAndRespectsFieldRestrictions() throws {
     let context = try #require(JSContext())
     context.evaluateScript("""
-      class HTMLInputElement {
+      class HTMLElement {}
+      class HTMLInputElement extends HTMLElement {
         matches() { return this.disabled }
         setRangeText(text,start,end,mode) {
           if (mode !== 'end') throw Error()
@@ -205,12 +233,17 @@ struct ControlSocketTests {
         }
         dispatchEvent(event) { this.event = event.type }
       }
-      class HTMLTextAreaElement {}
+      class HTMLTextAreaElement extends HTMLInputElement {}
+      class HTMLSelectElement {}
       class InputEvent { constructor(type) { this.type = type } }
-      const field = Object.assign(new HTMLInputElement(), {value:'old',selectionStart:1,type:'text',maxLength:10})
+      let field = Object.assign(new HTMLInputElement(), {value:'old',selectionStart:1,type:'text',maxLength:10})
       const document = {querySelector:()=>null, hasFocus:()=>false, querySelectorAll:()=>[field]}
       """)
-    let script = try ControlSocket.appendExpression(["selector": "#q", "text": "hé"])
+    let source = resources.appending(path: "../../../engine/chromium/src/chrome/browser/solara/ac_agent_policy.cc")
+    let code = try String(contentsOf: source, encoding: .utf8)
+    let body = try #require(code.components(separatedBy: "R\"JS(((op,a)=>").dropFirst().first)
+    let action = try #require(body.components(separatedBy: "})(')JS").first)
+    let script = "((op,a)=>" + action + "})('type_text',{selector:'#q',text:'hé',position:'end'})"
     #expect(context.evaluateScript(script)?.toBool() == true)
     #expect(context.evaluateScript("field.value")?.toString() == "oldhé")
     #expect(context.evaluateScript("field.selectionStart")?.toInt32() == 5)
@@ -224,8 +257,20 @@ struct ControlSocketTests {
     #expect(context.evaluateScript(script)?.toBool() == false)
     #expect(context.evaluateScript("field.value")?.toString() == "oldhé")
     #expect(context.exception == nil)
+    for setup in ["field.type='email';field.selectionStart=null", "field=new HTMLTextAreaElement()", "field.selectionStart=0"] {
+      context.evaluateScript(setup + ";field.value='雪🌙';field.maxLength=5;field.selectionEnd=2")
+      #expect(context.evaluateScript(script)?.toBool() == true)
+      #expect(context.evaluateScript("field.value")?.toString() == "雪🌙hé")
+    }
+    context.evaluateScript("field.selectionStart=0;field.selectionEnd=3")
+    #expect(context.evaluateScript(script.replacingOccurrences(of: "position:'end'", with: "position:'selection'"))?.toBool() == true)
+    #expect(context.evaluateScript("field.value")?.toString() == "héhé")
+    context.evaluateScript("field.maxLength=-1")
+    #expect(context.evaluateScript(script.replacingOccurrences(of: "text:'hé'", with: "text:'a'.repeat(16385)"))?.toBool() == false)
+    #expect(context.evaluateScript(script.replacingOccurrences(of: "text:'hé'", with: "text:'é'.repeat(8192)"))?.toBool() == true)
+    #expect(context.exception == nil)
     #expect(throws: ControlRefusal.too_large) {
-      try ControlSocket.appendExpression(["selector": "#q", "text": .string(String(repeating: "é", count: 8192))])
+      try ControlSocket.appendArguments(["selector": "#q", "text": .string(String(repeating: "é", count: 8192))])
     }
   }
 
@@ -345,6 +390,16 @@ struct ControlSocketTests {
     }
     let plain = try await exchange(path, key, "type_text", ["target_id": .string(id), "selector": "#q", "text": "x", "append": false])
     #expect(plain["result"]?["success"] == true)
+    server.toolTarget = { _, _, _ in
+      ControlSocket.ToolTarget(current: { true }) { command, arguments, level, _, _, _, done in
+        #expect(command == "type_text")
+        #expect(level == .developer)
+        #expect(arguments == ["selector": "#q", "text": "x", "position": "end"])
+        done(#"{"success":true}"#)
+      }
+    }
+    let appended = try await exchange(path, key, "type_text", ["target_id": .string(id), "selector": "#q", "text": "x", "append": true])
+    #expect(appended["result"]?["success"] == true)
     for url in ["chrome://settings", "chrome-extension://abc/example"] {
       state.tabs[id]?.url = url
       #expect(try await wait([:])["error"]?["code"] == "no_page")

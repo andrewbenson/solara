@@ -160,6 +160,22 @@ struct ControlWire {
     }
     guard let schema = handlers[evaluating ? "evaluate" : request.command]?["outputSchema"], valid(result, schema),
       result["success"] != false else { throw ControlRefusal.denied }
+    if ["capture_page", "capture_element", "print_pdf"].contains(request.command) {
+      let magic: [UInt8] = request.command == "print_pdf" ? Array("%PDF-".utf8) : [137, 80, 78, 71, 13, 10, 26, 10]
+      guard let encoded = result["data"]?.string, let data = Data(base64Encoded: encoded),
+        data.count <= 2097152, data.starts(with: magic) else { throw ControlRefusal.denied }
+    }
+    if request.command == "console" || request.command == "network" {
+      guard result["coverageMs"]?.int == (request.arguments["duration_ms"]?.int ?? 1000),
+        let rows = result[request.command == "console" ? "messages" : "requests"]?.array,
+        let overflow = result["overflow"]?.int else { throw ControlRefusal.denied }
+      var previous = 0
+      for row in rows {
+        guard let sequence = row["sequence"]?.int, sequence > previous else { throw ControlRefusal.denied }
+        previous = sequence
+      }
+      guard previous - rows.count <= overflow else { throw ControlRefusal.denied }
+    }
     for row in result["requests"]?.array ?? [] {
       guard let url = row["url"]?.string,
         url.range(of: #"^https?://(?:[a-zA-Z0-9._-]+|\[[0-9a-fA-F:]+\])(?::[0-9]{1,5})?/[^\s#?]*(?:\?[^#&=\s]*=\[redacted\](?:&[^#&=\s]*=\[redacted\])*)?\z"#, options: .regularExpression) != nil
@@ -190,6 +206,8 @@ struct ControlWire {
     } else if command == "wait_tab", ["url", "loaded", "present", "visible"].filter({ arguments[$0] != nil && arguments[$0] != false }).count > 1 {
       refusal = .invalid_arguments
     } else if !valid(arguments, row?["inputSchema"] ?? .null) {
+      refusal = .invalid_arguments
+    } else if command == "print_pdf", !(0..<20).contains((arguments["last"]?.int ?? 20) - (arguments["first"]?.int ?? 1)) {
       refusal = .invalid_arguments
     } else {
       refusal = nil

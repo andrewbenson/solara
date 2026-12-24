@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import base64
 import http.server
 import json
 import os
@@ -28,6 +29,7 @@ policy = root / "AgentGrants.json"
 terminal = directory / "cli.key"
 held = threading.Event()
 private_result = []
+numbered_requests = []
 registration = str(uuid.uuid4()).upper()
 helper = app / "Contents/Helpers/solara-mcp"
 home = root / "home"
@@ -67,12 +69,26 @@ class Page(http.server.BaseHTTPRequestHandler):
             body = b"""<body><script>onload=()=>setTimeout(()=>fetch('/observed/'+(document.body.dataset.privacy||'absent')),500)</script></body>"""
         if self.path.startswith("/observed/"):
             private_result.append(self.path)
+        if self.path == "/scrollbars":
+            body = b"<!doctype html><body style='height:1800px'><button style='margin-top:500px'>Run</button></body>"
         if self.path == "/tools":
             body = b"""<input><button onclick="document.title='clicked'">Run</button>
             <label><input type="checkbox">Agree</label><a href="/next">Next</a>"""
         if self.path == "/requests":
-            body = b"""<script>setInterval(()=>console.log('https://a.test/?linksecret')||console.log('token is','logsecret')||fetch('/data?key=urlsecret',{method:'POST',headers:{Authorization:'Bearer headersecret',
+            body = b"""<script>setInterval(()=>console.log('https://me:hidden1!key=x@a.test/')||console.log('?password=x@y z')||console.log('Server=tcp://db.example;Password=p@hidden1')||console.log('https://a.test/?linksecret')||console.log('token is','logsecret')||fetch('/data?key=urlsecret',{method:'POST',headers:{Authorization:'Bearer headersecret',
             'Content-Type':'application/json'},body:'{"password":"bodysecret","note":"visible"}'}),700)</script>"""
+        if self.path == "/numbered":
+            body = b"""<script>console.log('before-watch');let n=0;setInterval(()=>{
+            console.log(++n);fetch('/tick/'+n);if(n%8===0)fetch('/hop/'+n)
+            },500)</script>"""
+        if self.path.startswith("/tick/"):
+            numbered_requests.append((int(self.path.split("/")[-1]), time.monotonic()))
+        if self.path.startswith("/hop/"):
+            time.sleep(.6)
+            self.send_response(302)
+            self.send_header("Location", self.path.replace("/hop/", "/arrived/"))
+            self.end_headers()
+            return
         if self.path == "/large":
             body = b"<body>" + b"x" * 600000 + b"</body>"
         if self.path == "/slow":
@@ -465,6 +481,22 @@ class Listener(unittest.TestCase):
             update("developer")
             self.assertEqual(tool("evaluate", "[document.activeElement === document.body,document.querySelector('input').value]")["value"], [True, "first"])
             tool("evaluate", "(()=>{const e=document.createElement('div');e.id='delayed';e.hidden=true;e.textContent='ready';document.body.append(e);return true})()")
+            for selector in ("input", "#delayed", "#missing"):
+                self.invoke("tab", "capture-element", tab, selector, error="invalid_arguments")
+            viewport = "[innerWidth,innerHeight,scrollX,scrollY]"
+            before = tool("evaluate", viewport)["value"]
+            for args in [("capture-page",), ("capture-element", "button"), ("pdf", "--last", "1")]:
+                result = tool(*args)
+                data = base64.b64decode(result["data"], validate=True)
+                pdf = args[0] == "pdf"
+                self.assertEqual(result["mimeType"], "application/pdf" if pdf else "image/png")
+                self.assertTrue(data.startswith(b"%PDF-" if pdf else b"\x89PNG\r\n\x1a\n"))
+                self.assertLessEqual(len(data), 2097152)
+                self.assertEqual(tool("evaluate", viewport)["value"], before)
+            tool("evaluate", "(document.body.style.height='20000px',true)")
+            self.invoke("tab", "capture-page", tab, error="too_large")
+            tool("evaluate", "(document.body.style.height='',true)")
+            self.assertEqual(tool("evaluate", viewport)["value"], before)
             self.assertTrue(tool("wait", "--present", "#delayed")["success"])
             self.invoke("tab", "wait", tab, "--visible", "#delayed", "--timeout-ms", "250", error="wait_visible")
             tool("evaluate", "setTimeout(()=>document.getElementById('delayed').hidden=false,500)")
@@ -501,16 +533,56 @@ class Listener(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout), (2, ""), words)
         self.assertIn(reason, result.stderr)
 
+    def test_04_capture_scrollbars(self):
+        wait(terminal.exists)
+        update("developer")
+        try:
+            for args in [("capture-page",), ("capture-element", "button")]:
+                with self.subTest(tool=args[0]):
+                    self.open("scrollbars")
+                    tab = next(row["id"] for row in self.invoke("tabs")["tabs"] if row["url"] == self.url + "scrollbars")
+                    try:
+                        metrics = "[innerWidth,innerHeight,scrollX,scrollY,document.documentElement.clientWidth]"
+                        setup = "(scrollTo(0,400)," + metrics + ")"
+                        before = self.invoke("tab", "evaluate", tab, setup)["value"]
+                        self.assertEqual(before[3], 400)
+                        self.invoke("tab", args[0], tab, *args[1:])
+                        self.assertEqual(self.invoke("tab", "evaluate", tab, metrics)["value"], before)
+                    finally:
+                        command("closeTabs", [tab])
+        finally:
+            update()
+
+    def test_04_print_deadline(self):
+        self.open("tools")
+        tab = next(row["id"] for row in self.invoke("tabs")["tabs"] if row["url"] == self.url + "tools")
+        try:
+            update("developer")
+            self.invoke("tab", "evaluate", tab,
+                        "(onbeforeprint=()=>{const end=performance.now()+20000;while(performance.now()<end){}},true)")
+            self.invoke("tab", "pdf", tab, "--last", "1", error="timeout")
+            self.assertEqual(self.invoke("tab", "evaluate", tab, "1")["value"], 1)
+        finally:
+            update()
+            command("closeTabs", [tab])
+
     def test_04_tool_levels(self):
         self.open("tools")
         tab = next(row["id"] for row in self.invoke("tabs")["tabs"] if row["url"] == self.url + "tools")
         fields = '{"selector":"button","value":"x"}'
         acts = [("click", tab, "button"), ("type", tab, "input", "x"), ("fill-form", tab, fields)]
-        developer = [("type", tab, "input", "x", "--append"), ("wait", tab, "--visible", "input"), ("wait", tab, "--present", "input"), ("evaluate", tab, "1"), ("emulate", tab, "320", "640"), ("network", tab, "--include-bodies")]
+        developer = [("capture-page", tab), ("capture-element", tab, "button"), ("pdf", tab),
+                     ("type", tab, "input", "x", "--append"), ("wait", tab, "--visible", "input"), ("wait", tab, "--present", "input"), ("evaluate", tab, "1"), ("emulate", tab, "320", "640"), ("network", tab, "--include-bodies")]
         try:
             for words in acts + developer:
                 self.refused(*words)
             update("act")
+            for words in developer:
+                self.refused(*words)
+            update("developer", cap="act")
+            for words in developer:
+                self.refused(*words)
+            update("act", cap="developer")
             for words in developer:
                 self.refused(*words)
             update("off")
@@ -534,12 +606,43 @@ class Listener(unittest.TestCase):
                 self.assertIn("/data?key=[redacted]", seen)
                 logged = json.dumps(self.invoke("tab", "console", tab, "--duration-ms", "2000")["messages"])
                 self.assertIn("https://a.test/?[redacted]", logged)
+                for expected in ("https://[redacted]", "?[redacted]", "Server=tcp://[redacted]"):
+                    self.assertIn(json.dumps(expected), logged)
+                self.assertNotIn("hidden1", logged)
                 self.assertNotIn("secret", logged)
                 self.assertNotIn("secret", seen)
                 for word in ("visible", "plain", "requestHeaders", "responseHeaders"):
                     self.assertEqual(word in seen, bool(flags), seen)
         finally:
             update()
+            command("closeTabs", [tab])
+
+    def test_04_continuous_samples(self):
+        numbered_requests.clear()
+        self.open("numbered")
+        tab = next(row["id"] for row in self.invoke("tabs")["tabs"] if row["url"] == self.url + "numbered")
+        try:
+            for stream, field in [("console", "messages"), ("network", "requests")]:
+                start = time.monotonic()
+                result = self.invoke("tab", stream, tab, "--duration-ms", "25000")
+                elapsed = time.monotonic() - start
+                self.assertGreaterEqual(elapsed, 25)
+                self.assertEqual((result["coverageMs"], result["overflow"]), (25000, 0))
+                rows = result[field]
+                self.assertEqual([r["sequence"] for r in rows], list(range(1, len(rows) + 1)))
+                ticks = ([int(r["args"][0]) for r in rows] if stream == "console" else
+                         [int(r["url"].split("/")[-1]) for r in rows if "/tick/" in r["url"]])
+                self.assertGreater(len(ticks), 40)
+                self.assertEqual(ticks, list(range(ticks[0], ticks[-1] + 1)))
+                if stream == "console":
+                    self.assertEqual(result["incomplete"], 0)
+                else:
+                    recorded = dict(numbered_requests)
+                    self.assertTrue(set(ticks) <= recorded.keys())
+                    self.assertGreater(recorded[ticks[-1]] - recorded[ticks[0]], 20)
+                    self.assertTrue(any("/hop/" in r["url"] and r.get("status") == 302 for r in rows))
+                    self.assertTrue(any("/arrived/" in r["url"] and r.get("status") == 200 for r in rows))
+        finally:
             command("closeTabs", [tab])
 
     def test_04_tool_navigation(self):

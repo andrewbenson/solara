@@ -32,12 +32,18 @@
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/devtools_agent_host_client.h"
+#include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_widget_host.h"
+#include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "third_party/blink/public/common/web_preferences/web_preferences.h"
+#include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/size.h"
 #include "url/gurl.h"
 #include "solara/core/ac_devtools_call.h"  // nogncheck
 
@@ -79,7 +85,7 @@ content::WebContents* Resolve(Profile* profile, int id, std::string& stamp) {
                 tab->IsCrashed() || tab->WasDiscarded() ||
                 tab->GetController().GetPendingEntry())
               return false;
-            stamp = base::NumberToString(browser->GetSessionID().id()) + ":" +
+            stamp = "agent3:" + base::NumberToString(browser->GetSessionID().id()) + ":" +
                     frame->GetDocumentToken().ToString();
             found = tab;
             return false;
@@ -113,11 +119,22 @@ class Work final : public content::DevToolsAgentHostClient,
         frame_(tab->GetPrimaryMainFrame()->GetDevToolsFrameToken().ToString()),
         reply_(call.TakeReply()) {}
 
+  bool MayInput(content::RenderFrameHost* frame) {
+    if (!frame || frame != document_.AsRenderFrameHostIfValid() || stopped_)
+      return false;
+    if (pending_effect_ == kUp)
+      return SameDocument() && InputReady();
+    if (!Approved() || stopped_ || !InputReady())
+      return false;
+    down_sent_ = pending_effect_ == kDown;
+    return true;
+  }
+
   void Admit() {
     auto admission = Queue().Enter(session_, lease_);
     if (admission == AgentQueue::Admission::kBusy)
       return Fail("busy");
-    if (!Live())
+    if (!Approved() || stopped_)
       return Stop(false);
     auto* tab = tabs::TabInterface::MaybeGetFromContents(web_contents());
     if (!tab || tab->GetContents() != web_contents())
@@ -150,8 +167,11 @@ class Work final : public content::DevToolsAgentHostClient,
     const auto& args = args_;
     bodies_ = args.FindBool("include_bodies").value_or(false);
     duration_ = args.FindInt("duration_ms").value_or(1000);
-    if (duration_ < 100 || duration_ > 10000)
-      return Stop(false);
+    if ((args.Find("duration_ms") && !args.FindInt("duration_ms")) ||
+        !AgentDuration(command_, duration_))
+      return Fail("invalid_arguments");
+    if (Sampling() && base::TimeTicks::Now() + base::Milliseconds(duration_) >= deadline_)
+      return Fail("timeout");
     auto host = Host::GetOrCreateFor(web_contents());
     if (stopped_)
       return;
@@ -173,9 +193,29 @@ class Work final : public content::DevToolsAgentHostClient,
       return;
     }
     host_ = host;
-    started_ = base::Time::Now().InMillisecondsFSinceUnixEpochIgnoringNull();
     timeout_.Start(FROM_HERE, deadline_ - base::TimeTicks::Now(),
                    base::BindOnce(&Work::Expired, weak_.GetWeakPtr()));
+    if (command_ == "print_pdf") {
+      auto pages = AgentPages(args);
+      if (!pages)
+        return Fail("invalid_arguments");
+      base::DictValue params;
+      params.Set("pageRanges", *pages);
+      params.Set("printBackground", true);
+      params.Set("transferMode", "ReturnAsBase64");
+      return Send(kArtifact, "Page.printToPDF", std::move(params));
+    }
+    if (command_ == "capture_page" || command_ == "capture_element" ||
+        command_ == "send_mouse") {
+      if (command_ == "capture_page" && !args.empty())
+        return Fail("invalid_arguments");
+      return Send(kMetrics, "Page.getLayoutMetrics", {});
+    }
+    if (command_ == "send_keys") {
+      if (!AgentKeys(args))
+        return Fail("invalid_arguments");
+      return Input();
+    }
     if (command_ == "console")
       return Send(1, "Runtime.enable", {});
     if (command_ == "network") {
@@ -198,6 +238,7 @@ class Work final : public content::DevToolsAgentHostClient,
       params.Set("deviceScaleFactor", 1);
       return Send(1, "Emulation.setDeviceMetricsOverride", std::move(params));
     }
+    strict_document_ = command_ == "type_text" && args.Find("position");
     if (command_ == "fill_form") {
       const auto* fields = args.FindList("fields");
       if (!fields || fields->empty() || fields->size() > 32)
@@ -211,23 +252,48 @@ class Work final : public content::DevToolsAgentHostClient,
     }
     if (command_ == "evaluate")
       return Send(1, "Runtime.enable", {});
+    IsolatedWorld();
+  }
+
+  void IsolatedWorld() {
     base::DictValue params;
     params.Set("frameId", frame_);
     params.Set("worldName", "SolaraAgentTools");
     return Send(2, "Page.createIsolatedWorld", std::move(params));
   }
 
+  void Cancel() {
+    if (stopped_ || cancelled_)
+      return;
+    if (pending_effect_ == kArtifact && command_ == "print_pdf" && Live()) {
+      cancelled_ = true;
+      return PostError();
+    }
+    Stop(false);
+  }
+
   void Stop(bool success) {
     if (stopped_)
       return;
     scoped_refptr<Work> hold(this);
+    if (MustFinishEffect()) {
+      if (!cancelled_) {
+        cancelled_ = true;
+        PostError();
+        if (pending_effect_ == kDown && down_sent_)
+          ReleaseInput();
+      }
+      return;
+    }
     stopped_ = true;
     weak_.InvalidateWeakPtrs();
     timeout_.Stop();
     sample_.Stop();
     if (auto host = std::move(host_))
       host->DetachClient(this);
-    success = success && (acted_ || Approved());
+    if (pending_effect_ == kArtifact && command_ != "print_pdf")
+      RestoreCapture();
+    success = success && ((acted_ && !strict_document_) || Approved());
     Observe(nullptr);
     Running().erase(lease_);
     auto next = Queue().Leave(session_, lease_);
@@ -235,18 +301,22 @@ class Work final : public content::DevToolsAgentHostClient,
       base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE, base::BindOnce(&Work::Start, it->second->weak_.GetWeakPtr()));
     }
-    if (!success) {
-      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(
-              [](Reply reply, std::string error) { reply.Error(error); },
-              std::move(reply_), std::move(error_)));
+    if (cancelled_)
       return;
-    }
+    if (!success)
+      return PostError();
     base::DictValue result;
-    if (command_ == "console" || command_ == "network")
+    if (!artifact_.empty()) {
+      result.Set("mimeType", command_ == "print_pdf" ? "application/pdf" : "image/png");
+      result.Set("data", std::move(artifact_));
+    } else if (Sampling()) {
+      result.Set("coverageMs", duration_);
+      result.Set("overflow", counts_.overflow);
+      result.Set("incomplete", counts_.incomplete + counts_.reading +
+                                   static_cast<int>(pending_.size()));
       result.Set(command_ == "console" ? "messages" : "requests",
                  std::move(rows_));
-    else if (command_ == "evaluate")
+    } else if (command_ == "evaluate")
       result.Set("value", std::move(value_));
     else
       result.Set("success", true);
@@ -256,6 +326,143 @@ class Work final : public content::DevToolsAgentHostClient,
  private:
   friend class base::RefCounted<Work>;
   ~Work() override = default;
+
+  enum { kMetrics = 4, kArtifact, kDown, kUp, kMove };
+
+  bool MustFinishEffect() const {
+    return (pending_effect_ == kDown || pending_effect_ == kUp) && host_ &&
+           base::TimeTicks::Now() < deadline_ && SameDocument();
+  }
+
+  void RestoreCapture() {
+    auto* tab = web_contents();
+    if (!tab || tab->IsBeingDestroyed())
+      return;
+    auto prefs = tab->GetOrCreateWebPreferences();
+    if (prefs.hide_scrollbars != hide_scrollbars_ ||
+        prefs.record_whole_document != record_whole_document_) {
+      prefs.hide_scrollbars = hide_scrollbars_;
+      prefs.record_whole_document = record_whole_document_;
+      tab->SetWebPreferences(prefs);
+    }
+    auto* frame = content::RenderFrameHost::FromID(capture_frame_);
+    if (auto* view = frame ? frame->GetView() : nullptr)
+      view->SetSize(capture_size_);
+  }
+
+  void PostError() {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(
+            [](Reply reply, std::string error) { reply.Error(error); },
+            std::move(reply_), std::move(error_)));
+  }
+
+  bool SameDocument() const {
+    auto* tab = web_contents();
+    auto* frame = document_.AsRenderFrameHostIfValid();
+    return tab && !tab->IsBeingDestroyed() && !tab->IsCrashed() &&
+           !tab->WasDiscarded() && frame && frame == tab->GetPrimaryMainFrame() &&
+           AgentWebFrame(frame);
+  }
+
+  bool InputReady() const {
+    auto* tab = tabs::TabInterface::MaybeGetFromContents(web_contents());
+    auto* view = web_contents()->GetRenderWidgetHostView();
+    return tab && tab->IsActivated() && tab->IsVisible() && !tab->IsBlocked() &&
+           tab->CanShowModalUI() && !web_contents()->IsShowingContextMenu() &&
+           web_contents()->GetFocusedFrame() == document_.AsRenderFrameHostIfValid() &&
+           view && view->HasFocus() && !view->IsPointerLocked() &&
+           web_contents()->GetPopupWidgets().empty() &&
+           !solaracore::AgentInputBlocked(web_contents());
+  }
+
+  std::string_view InputMethod() const {
+    return command_ == "send_keys" ? "Input.dispatchKeyEvent" : "Input.dispatchMouseEvent";
+  }
+
+  void Input() {
+    if (!InputReady())
+      return Fail("busy");
+    base::DictValue params;
+    if (command_ == "send_keys") {
+      const auto& key = (*args_.FindList("keys"))[field_++].GetString();
+      params.Set("key", key);
+      params.Set("code", key);
+      params.Set("windowsVirtualKeyCode", AgentKeyCode(key));
+      params.Set("modifiers", args_.FindBool("shift").value_or(false) ? 8 : 0);
+      params.Set("type", "rawKeyDown");
+    } else {
+      params.Set("x", *args_.FindInt("x"));
+      params.Set("y", *args_.FindInt("y"));
+      if (*args_.FindString("action") == "move") {
+        params.Set("type", "mouseMoved");
+        return Send(kMove, InputMethod(), std::move(params));
+      }
+      params.Set("type", "mousePressed");
+      params.Set("button", "left");
+      params.Set("buttons", 1);
+      params.Set("clickCount", 1);
+    }
+    down_sent_ = false;
+    release_ = params.Clone();
+    release_.Set("type", command_ == "send_keys" ? "keyUp" : "mouseReleased");
+    if (command_ == "send_mouse")
+      release_.Set("buttons", 0);
+    Send(kDown, InputMethod(), std::move(params));
+  }
+
+  void ReleaseInput() {
+    pending_effect_ = 0;
+    if (!down_sent_ || !SameDocument())
+      return Stop(false);
+    Send(kUp, InputMethod(), std::move(release_));
+  }
+
+  void Capture(const base::DictValue* element) {
+    auto* widget = web_contents()->GetPrimaryMainFrame()->GetRenderWidgetHost();
+    auto* view = widget ? widget->GetView() : nullptr;
+    if (!view || view != web_contents()->GetRenderWidgetHostView() ||
+        view->GetViewBounds().IsEmpty() || !view->IsShowing() ||
+        web_contents()->GetVisibility() != content::Visibility::VISIBLE)
+      return Fail("busy");
+    const double scale = widget->GetDeviceScaleFactor();
+    capture_size_ = view->GetViewBounds().size();
+    auto clip = AgentClip(metrics_, element, scale);
+    if (!clip || !AgentPixels(capture_size_.width(), capture_size_.height(), scale))
+      return Fail("too_large");
+    capture_frame_ = web_contents()->GetPrimaryMainFrame()->GetGlobalId();
+    const auto& prefs = web_contents()->GetOrCreateWebPreferences();
+    hide_scrollbars_ = prefs.hide_scrollbars;
+    record_whole_document_ = prefs.record_whole_document;
+    base::DictValue params;
+    params.Set("clip", std::move(*clip));
+    params.Set("format", "png");
+    params.Set("fromSurface", true);
+    params.Set("captureBeyondViewport", true);
+    Send(kArtifact, "Page.captureScreenshot", std::move(params));
+  }
+
+  bool Sampling() const {
+    return command_ == "console" || command_ == "network";
+  }
+
+  void RejectSample(std::string error) {
+    if (stopped_ || sample_failed_)
+      return;
+    sample_failed_ = true;
+    sample_.Stop();
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&Work::Fail, weak_.GetWeakPtr(), std::move(error)));
+  }
+
+  void FinishSample() {
+    if (base::TimeTicks::Now() < until_) {
+      sample_.Start(FROM_HERE, until_ - base::TimeTicks::Now(),
+                    base::BindOnce(&Work::FinishSample, weak_.GetWeakPtr()));
+      return;
+    }
+    Stop(true);
+  }
 
   void Fail(std::string error) {
     error_ = std::move(error);
@@ -267,8 +474,9 @@ class Work final : public content::DevToolsAgentHostClient,
   }
 
   bool Approved() const {
-    if (!Live() || !current_(context_data_, window_.c_str(), profile_id_.c_str(),
-                            created_at_, key_.c_str()) || !Live())
+    if (cancelled_ || !Live() ||
+        !current_(context_data_, window_.c_str(), profile_id_.c_str(), created_at_,
+                  key_.c_str()) || cancelled_ || !Live())
       return false;
     auto* profile =
         Profile::FromBrowserContext(web_contents()->GetBrowserContext());
@@ -283,12 +491,8 @@ class Work final : public content::DevToolsAgentHostClient,
   }
 
   bool Live() const {
-    auto* tab = web_contents();
-    auto* frame = document_.AsRenderFrameHostIfValid();
-    return base::TimeTicks::Now() < deadline_ && tab &&
-           !tab->IsBeingDestroyed() && !tab->IsCrashed() &&
-           !tab->WasDiscarded() && !tab->GetController().GetPendingEntry() &&
-           frame && tab->GetPrimaryMainFrame() == frame && AgentWebFrame(frame);
+    return base::TimeTicks::Now() < deadline_ && SameDocument() &&
+           !web_contents()->GetController().GetPendingEntry();
   }
 
   bool MayAttachToURL(const GURL& url, bool webui) override {
@@ -315,7 +519,7 @@ class Work final : public content::DevToolsAgentHostClient,
   void DidStartNavigation(content::NavigationHandle* navigation) override {
     if (!navigation->IsInPrimaryMainFrame())
       return;
-    if (!acted_)
+    if (!acted_ || strict_document_)
       return Stop(false);
     left_ = left_ || navigation->IsRendererInitiated();
   }
@@ -328,7 +532,10 @@ class Work final : public content::DevToolsAgentHostClient,
 
   void Send(int id, std::string_view method, base::DictValue params) {
     scoped_refptr<Work> hold(this);
-    if (!host_ || !Approved() || stopped_)
+    if (Sampling() && id >= 10 &&
+        (sample_failed_ || base::TimeTicks::Now() >= until_))
+      return;
+    if (!host_ || (id == kUp ? !SameDocument() : !Approved()) || stopped_)
       return Stop(false);
     base::DictValue message;
     message.Set("id", id);
@@ -337,6 +544,8 @@ class Work final : public content::DevToolsAgentHostClient,
     auto json = base::WriteJson(message);
     if (!json)
       return Stop(false);
+    if (id == kArtifact || id == kDown || id == kUp)
+      pending_effect_ = id;
     scoped_refptr<Host> host = host_;
     host->DispatchProtocolMessage(this, base::as_byte_span(*json));
   }
@@ -346,12 +555,31 @@ class Work final : public content::DevToolsAgentHostClient,
     if (stopped_ || host != host_.get())
       return;
     auto message = base::as_string_view(bytes);
-    auto data = message.size() <= 2 * 1024 * 1024
+    if (Sampling()) {
+      if (sample_failed_)
+        return;
+      if (!until_.is_null() && base::TimeTicks::Now() >= until_)
+        return;
+      if (!counts_.AcceptMessage(message.size()))
+        return RejectSample("too_large");
+      scoped_refptr<Work> hold(this);
+      if (!Approved() || stopped_)
+        return RejectSample("denied");
+    }
+    const bool artifact =
+        pending_effect_ == kArtifact && message.starts_with(R"({"id":5,)");
+    const size_t limit = artifact ? kAgentEncodedBytes + 1024 : 2 * 1024 * 1024;
+    auto data = message.size() <= limit && !(artifact && cancelled_)
                     ? base::JSONReader::ReadDict(message, base::JSON_PARSE_RFC)
                     : std::nullopt;
     if (!data) {
-      if (command_ == "evaluate" && AgentEvaluationReply(message)) {
-        std::string error = message.size() > kAgentBytes ? "too_large" : "denied";
+      if (Sampling())
+        return RejectSample("too_large");
+      if (artifact || (command_ == "evaluate" && AgentEvaluationReply(message))) {
+        if (artifact)
+          pending_effect_ = 0;
+        std::string error = message.size() > (artifact ? limit : kAgentBytes)
+                                ? "too_large" : "denied";
         base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
             FROM_HERE, base::BindOnce(&Work::Fail, weak_.GetWeakPtr(),
                                       std::move(error)));
@@ -360,6 +588,15 @@ class Work final : public content::DevToolsAgentHostClient,
     }
     if (data->Find("sessionId"))
       return;
+    if (Sampling() && data->FindInt("id") == 1 && data->FindDict("result")) {
+      started_ = base::Time::Now().InMillisecondsFSinceUnixEpochIgnoringNull();
+      until_ = base::TimeTicks::Now() + base::Milliseconds(duration_);
+      if (until_ >= deadline_)
+        return RejectSample("timeout");
+      sample_.Start(FROM_HERE, until_ - base::TimeTicks::Now(),
+                    base::BindOnce(&Work::FinishSample, weak_.GetWeakPtr()));
+      return;
+    }
     if (data->Find("id")) {
       base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE, base::BindOnce(&Work::Response, weak_.GetWeakPtr(),
@@ -372,7 +609,7 @@ class Work final : public content::DevToolsAgentHostClient,
       return;
     if (command_ == "console" || command_ == "evaluate")
       Console(*method, *params);
-    if (command_ == "network")
+    if (command_ == "network" && !until_.is_null())
       Network(*method, *params);
   }
 
@@ -403,17 +640,37 @@ class Work final : public content::DevToolsAgentHostClient,
     params.Set("timeout", 1000);
     scoped_refptr<Work> hold(this);
     Send(3, "Runtime.evaluate", std::move(params));
-    acted_ = !stopped_ && command_ != "evaluate";
+    acted_ = !stopped_ && command_ != "evaluate" && command_ != "capture_element";
   }
 
   void Response(base::DictValue data) {
     int id = data.FindInt("id").value_or(0);
-    if (!(acted_ && id == 3) && !Live())
+    scoped_refptr<Work> hold(this);
+    if (id == kDown) {
+      if (pending_effect_ != kDown)
+        return;
+      if (!data.FindDict("result") || !Approved()) {
+        Stop(false);
+        if (stopped_ || pending_effect_ != kDown)
+          return;
+      }
+      return ReleaseInput();
+    }
+    if (id == kArtifact || id == kUp) {
+      if (pending_effect_ != id)
+        return;
+      pending_effect_ = 0;
+    }
+    if (!(acted_ && id == 3 && !strict_document_) && (!Approved() || stopped_))
       return Stop(false);
     const auto* result = data.FindDict("result");
     if (id >= 10) {
       size_t index = id - 10;
-      if (!bodies_ || !result || index >= rows_.size())
+      if (!bodies_ || index >= rows_.size() || !counts_.reading)
+        return;
+      --counts_.reading;
+      ++counts_.incomplete;
+      if (!result)
         return;
       const auto* text = result->FindString("body");
       auto encoded = result->FindBool("base64Encoded");
@@ -421,19 +678,55 @@ class Work final : public content::DevToolsAgentHostClient,
         return;
       std::string decoded;
       if (*encoded) {
-        if (!base::Base64Decode(*text, &decoded))
+        if (text->size() > ((kAgentBytes + 2) / 3) * 4 ||
+            !base::Base64Decode(*text, &decoded))
           return;
         text = &decoded;
       }
-      if (auto body = AgentBody(*text, mime_[index]))
+      if (auto body = AgentBody(*text, mime_[index])) {
+        --counts_.incomplete;
         AddBody(rows_[index].GetDict(), "responseBody", std::move(*body));
+      }
       return;
     }
     if (id == 3 && result && result->Find("exceptionDetails"))
       return Fail("invalid_arguments");
     if (!result || result->Find("exceptionDetails"))
       return Stop(id == 3 && !result && LeftAfterActing());
+    if (id == kArtifact) {
+      auto* encoded = data.FindStringByDottedPath("result.data");
+      if (!encoded || result->Find("stream") ||
+          !AgentArtifact(*encoded, command_ == "print_pdf"))
+        return Fail("too_large");
+      artifact_ = std::move(*encoded);
+      return Stop(true);
+    }
+    if (id == kUp || id == kMove) {
+      if (command_ == "send_keys" && field_ < args_.FindList("keys")->size())
+        return Input();
+      return Stop(true);
+    }
+    if (id == kMetrics) {
+      if (command_ == "send_mouse") {
+        const auto* viewport = result->FindDict("cssVisualViewport");
+        if (!viewport ||
+            !AgentMouse(args_, viewport->FindDouble("clientWidth").value_or(0),
+                        viewport->FindDouble("clientHeight").value_or(0)))
+          return Fail("invalid_arguments");
+        return Input();
+      }
+      metrics_ = result->Clone();
+      if (command_ == "capture_page")
+        return Capture(nullptr);
+      auto expression = AgentExpression(command_, args_);
+      if (!expression)
+        return Fail("invalid_arguments");
+      expression_ = std::move(*expression);
+      return IsolatedWorld();
+    }
     if (id == 1) {
+      if (Sampling())
+        return Stop(false);
       if (command_ == "evaluate")
         return Evaluate();
       sample_.Start(FROM_HERE, base::Milliseconds(duration_),
@@ -448,6 +741,12 @@ class Work final : public content::DevToolsAgentHostClient,
       const auto* object = result->FindDict("result");
       if (!object)
         return Stop(false);
+      if (command_ == "capture_element") {
+        const auto* box = object->FindDict("value");
+        if (!box)
+          return Fail("invalid_arguments");
+        return Capture(box);
+      }
       if (command_ != "evaluate") {
         if (const auto* status = object->FindString("value");
             status && *status == "busy")
@@ -485,17 +784,20 @@ class Work final : public content::DevToolsAgentHostClient,
       context_ = 0;
       world_.clear();
     } else if (command_ == "console" && method == "Runtime.consoleAPICalled" &&
-               rows_.size() < 100 && context_ > 0 &&
+               !until_.is_null() && context_ > 0 &&
                params.FindInt("executionContextId") == context_ &&
                params.FindDouble("timestamp").value_or(0) >= started_) {
+      if (!counts_.BeginRow(rows_.size()))
+        return;
       const auto* args = params.FindList("args");
       const auto* level = params.FindString("type");
-      if (!args || !level || level->empty() || level->size() > 32)
+      auto previews = args ? AgentPreviews(*args) : std::nullopt;
+      if (!previews || !level || level->empty() || level->size() > 32) {
+        ++counts_.overflow;
         return;
-      auto previews = AgentPreviews(*args);
-      if (!previews)
-        return;
+      }
       base::DictValue row;
+      row.Set("sequence", counts_.sequence);
       row.Set("level", *level);
       row.Set("args", std::move(*previews));
       if (Reserve(row))
@@ -505,10 +807,7 @@ class Work final : public content::DevToolsAgentHostClient,
 
   bool Reserve(const base::DictValue& data) {
     auto encoded = base::WriteJson(data);
-    if (!encoded || encoded->size() > remaining_)
-      return false;
-    remaining_ -= encoded->size();
-    return true;
+    return counts_.Reserve(encoded ? encoded->size() + 1 : 2097153);
   }
 
   void AddBody(base::DictValue& row, std::string_view key, std::string body) {
@@ -542,7 +841,7 @@ class Work final : public content::DevToolsAgentHostClient,
         found != pending_.end() && params.FindDict("redirectResponse");
     if (const auto* frame = params.FindString("frameId");
         frame && *frame != frame_) {
-      pending_.erase(*id);
+      counts_.incomplete += static_cast<int>(pending_.erase(*id));
       return;
     }
     if (found != pending_.end()) {
@@ -567,11 +866,15 @@ class Work final : public content::DevToolsAgentHostClient,
       }
       if (const auto* redirect = params.FindDict("redirectResponse"))
         Details(index, *redirect);
+      if (method == "Network.loadingFailed") {
+        row.Set("failed", true);
+        ++counts_.incomplete;
+      }
       if (method == "Network.loadingFinished") {
         if (auto size = params.FindDouble("encodedDataLength");
             size && *size >= 0)
           row.Set("size", *size);
-        if (bodies_ && AgentTextType(mime_[index])) {
+        if (bodies_ && AgentTextType(mime_[index]) && counts_.BeginBody()) {
           base::DictValue request;
           request.Set("requestId", *id);
           base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
@@ -582,10 +885,13 @@ class Work final : public content::DevToolsAgentHostClient,
         }
       }
     }
-    if (method != "Network.requestWillBeSent" || rows_.size() >= 100)
+    if (method != "Network.requestWillBeSent")
       return;
     auto row = AgentRequest(params, frame_, continuation);
-    if (!row)
+    if (!row || !counts_.BeginRow(rows_.size()))
+      return;
+    row->Set("sequence", counts_.sequence);
+    if (!Reserve(*row) || !counts_.Reserve(640))
       return;
     pending_[*id] = rows_.size();
     if (bodies_) {
@@ -596,6 +902,8 @@ class Work final : public content::DevToolsAgentHostClient,
         row->Merge(std::move(extra));
       if (auto body = AgentPostData(request, type))
         AddBody(*row, "requestBody", std::move(*body));
+      else if (request.FindBool("hasPostData").value_or(false) && AgentTextType(type))
+        ++counts_.incomplete;
     }
     rows_.Append(std::move(*row));
   }
@@ -623,8 +931,19 @@ class Work final : public content::DevToolsAgentHostClient,
   base::CallbackListSubscription discard_;
   base::OneShotTimer timeout_;
   base::OneShotTimer sample_;
+  int pending_effect_ = 0;
+  bool cancelled_ = false;
+  bool down_sent_ = false;
+  base::DictValue release_;
+  content::GlobalRenderFrameHostId capture_frame_;
+  gfx::Size capture_size_;
+  bool hide_scrollbars_ = false;
+  bool record_whole_document_ = false;
+  base::DictValue metrics_;
+  std::string artifact_;
   bool stopped_ = false;
   bool acted_ = false;
+  bool strict_document_ = false;
   bool left_ = false;
   bool bodies_ = false;
   int duration_ = 0;
@@ -637,10 +956,23 @@ class Work final : public content::DevToolsAgentHostClient,
   base::ListValue rows_;
   std::map<std::string, size_t> pending_;
   std::map<size_t, std::string> mime_;
-  size_t remaining_ = 2 * 1024 * 1024;
+  bool sample_failed_ = false;
+  AgentSample counts_;
+  base::TimeTicks until_;
   base::WeakPtrFactory<Work> weak_{this};
 };
 
+}
+
+bool AgentMayInput(content::DevToolsAgentHostClient* client,
+                   content::RenderFrameHost* frame) {
+  for (const auto& [lease, work] : Running()) {
+    if (client == work.get()) {
+      scoped_refptr<Work> hold = work;
+      return hold->MayInput(frame);
+    }
+  }
+  return true;
 }
 
 void YieldAgentTab(content::DevToolsAgentHostClient* client, Host* host) {
@@ -664,6 +996,8 @@ AC_ENGINE_CALL(ac_agent_document_v1) {
   solara::Call call(profile_dir, args_json, reply, context);
   if (!call)
     return;
+  if (!solara::AgentProtocol(call.args()))
+    return call.TakeReply().Error("unsupported");
   auto* profile = call.profile();
   int id = call.args().FindInt("tabId").value_or(-1);
   std::string stamp;
@@ -676,11 +1010,13 @@ AC_ENGINE_CALL(ac_agent_document_v1) {
 extern "C" AC_ENGINE_EXPORT void ac_agent_tools_v2(
     const char* profile_dir, const char* args_json, int remaining_ms,
     ac_agent_current_t current, ac_engine_reply_t reply, void* context) {
-  auto deadline = base::TimeTicks::Now() +
-                  base::Milliseconds(std::clamp(remaining_ms, 0, 15000));
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  const auto began = base::TimeTicks::Now();
   solara::Call call(profile_dir, args_json, reply, context);
   if (!call)
     return;
+  if (!solara::AgentProtocol(call.args()))
+    return call.TakeReply().Error("unsupported");
   auto* profile = call.profile();
   auto lease = call.String("lease");
   const auto* args = call.args().FindDict("arguments");
@@ -694,7 +1030,8 @@ extern "C" AC_ENGINE_EXPORT void ac_agent_tools_v2(
       (args->Find("include_bodies") && !args->FindBool("include_bodies")) ||
       solara::Running().contains(lease) ||
       !solara::AgentAllows(call.String("level"), call.String("command"),
-                           args->FindBool("include_bodies").value_or(false)))
+                           args->FindBool("include_bodies").value_or(false),
+                           args->Find("position") != nullptr))
     return call.TakeReply().Error("denied");
   if (remaining_ms <= 0)
     return call.TakeReply().Error("timeout");
@@ -706,6 +1043,10 @@ extern "C" AC_ENGINE_EXPORT void ac_agent_tools_v2(
       stamp != call.String("document"))
     return call.TakeReply().Error("not_found");
   g_solara_devtools_may_attach = &solara::TokenClientMayAttach;
+  if (call.String("command") == "send_keys" || call.String("command") == "send_mouse")
+    g_solara_devtools_may_input = &solara::TokenClientMayInput;
+  auto deadline = began + base::Milliseconds(std::min(
+      remaining_ms, solara::AgentDeadlineMs(call.String("command"))));
   auto work = base::MakeRefCounted<solara::Work>(tab, call, deadline, current,
                                                context);
   solara::Running().emplace(lease, work);
@@ -718,5 +1059,5 @@ extern "C" AC_ENGINE_EXPORT void ac_agent_cancel_v1(const char* lease) {
     return;
   auto it = solara::Running().find(lease);
   if (it != solara::Running().end())
-    it->second->Stop(false);
+    it->second->Cancel();
 }

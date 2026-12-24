@@ -25,6 +25,7 @@ void CallDevTools(content::WebContents* contents,
                   std::optional<base::TimeDelta> timeout,
                   DevToolsReply reply);
 bool IsOwnDevToolsClient(content::DevToolsAgentHostClient* client);
+bool AgentInputBlocked(content::WebContents* contents);
 bool OwnDevToolsAttached(content::WebContents* contents);
 
 }

@@ -1,0 +1,9 @@
+diff --git a/third_party/blink/renderer/core/frame/settings.json5 b/third_party/blink/renderer/core/frame/settings.json5
+--- a/third_party/blink/renderer/core/frame/settings.json5
++++ b/third_party/blink/renderer/core/frame/settings.json5
+@@ -998,4 +998,4 @@
+       name: "hideScrollbars",
+       initial: false,
+-      invalidate: ["ViewportPaintProperties"],
++      invalidate: ["ViewportPaintProperties", "ScrollbarLayout"],
+     },

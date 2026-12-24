@@ -1,6 +1,7 @@
 #include "chrome/browser/solara/ac_agent_policy.h"
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 #include "base/base64.h"
@@ -9,6 +10,7 @@
 #include "base/no_destructor.h"
 #include "base/strings/escape.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "third_party/re2/src/re2/re2.h"
@@ -19,6 +21,8 @@ namespace solara {
 
 namespace {
 using Pattern = base::NoDestructor<re2::RE2>;
+constexpr bool kEnableAgentKeys = false;
+constexpr bool kEnableAgentMouse = false;
 constexpr char kHidden[] = "[redacted]";
 
 bool Sensitive(std::string_view name) {
@@ -196,6 +200,140 @@ std::string AgentQueue::Leave(int tab, const std::string& lease) {
   return head ? lane.front() : std::string();
 }
 
+bool AgentProtocol(const base::DictValue& request) {
+  return request.FindInt("agentProtocol") == 3;
+}
+
+int AgentDeadlineMs(std::string_view command) {
+  return command == "console" || command == "network" ? 29000 : 15000;
+}
+
+bool AgentDuration(std::string_view command, int duration) {
+  return duration >= 100 &&
+         duration <= (AgentDeadlineMs(command) == 29000 ? 25000 : 10000);
+}
+
+bool AgentSample::AcceptMessage(size_t bytes) {
+  if (events >= 8192 || bytes > 2 * 1024 * 1024)
+    return false;
+  ++events;
+  return true;
+}
+
+bool AgentSample::BeginRow(size_t rows) {
+  ++sequence;
+  if (rows < 100)
+    return true;
+  ++overflow;
+  return false;
+}
+
+bool AgentSample::Reserve(size_t bytes) {
+  if (bytes > remaining) {
+    ++overflow;
+    return false;
+  }
+  remaining -= bytes;
+  return true;
+}
+
+bool AgentSample::BeginBody() {
+  if (reading >= 4) {
+    ++overflow;
+    return false;
+  }
+  ++reading;
+  return true;
+}
+
+bool AgentPixels(double width, double height, double scale) {
+  double w = std::ceil(width * scale);
+  double h = std::ceil(height * scale);
+  return scale > 0 && w > 0 && h > 0 && w <= 16384 && h <= 16384 &&
+         w * h <= 16000000;
+}
+
+std::optional<base::DictValue> AgentClip(const base::DictValue& metrics,
+                                         const base::DictValue* element,
+                                         double scale) {
+  double zoom =
+      metrics.FindDoubleByDottedPath("cssVisualViewport.zoom").value_or(0);
+  if (!(scale >= 1 && scale <= 4 && zoom > 0 && zoom <= 5) ||
+      metrics.FindDoubleByDottedPath("cssVisualViewport.scale") != 1)
+    return std::nullopt;
+  double x = 0, y = 0;
+  double width =
+      metrics.FindDoubleByDottedPath("contentSize.width").value_or(0) / scale;
+  double height =
+      metrics.FindDoubleByDottedPath("contentSize.height").value_or(0) / scale;
+  if (element) {
+    x = element->FindDouble("x").value_or(-1) * zoom;
+    y = element->FindDouble("y").value_or(-1) * zoom;
+    width = element->FindDouble("width").value_or(0) * zoom;
+    height = element->FindDouble("height").value_or(0) * zoom;
+    if (!(x >= 0 && y >= 0 && x + width <= 10000000 && y + height <= 10000000))
+      return std::nullopt;
+  }
+  if (!AgentPixels(std::ceil(width), std::ceil(height), scale))
+    return std::nullopt;
+  base::DictValue clip;
+  clip.Set("x", x);
+  clip.Set("y", y);
+  clip.Set("width", width);
+  clip.Set("height", height);
+  clip.Set("scale", 1);
+  return clip;
+}
+
+std::optional<std::string> AgentPages(const base::DictValue& args) {
+  int first = args.FindInt("first").value_or(1);
+  int last = args.FindInt("last").value_or(20);
+  size_t fields =
+      args.FindInt("first").has_value() + args.FindInt("last").has_value();
+  if (args.size() != fields || first < 1 || last > 1000 || last < first ||
+      last - first >= 20)
+    return std::nullopt;
+  return base::StrCat({base::NumberToString(first), "-", base::NumberToString(last)});
+}
+
+bool AgentArtifact(std::string_view data, bool pdf) {
+  std::string bytes;
+  return data.size() <= kAgentEncodedBytes && base::Base64Decode(data, &bytes) &&
+         bytes.size() <= kAgentArtifactBytes &&
+         (pdf ? bytes.starts_with("%PDF-") : bytes.starts_with("\x89PNG\r\n\x1a\n"));
+}
+
+int AgentKeyCode(std::string_view key) {
+  if (key == "Enter")
+    return 13;
+  if (key == "ArrowLeft")
+    return 37;
+  if (key == "ArrowUp")
+    return 38;
+  if (key == "ArrowRight")
+    return 39;
+  if (key == "ArrowDown")
+    return 40;
+  return 0;
+}
+
+bool AgentKeys(const base::DictValue& args) {
+  const auto* keys = args.FindList("keys");
+  return keys && !keys->empty() && keys->size() <= 8 &&
+         args.size() == 1u + args.FindBool("shift").has_value() &&
+         std::ranges::all_of(*keys, [](const base::Value& key) {
+           return key.is_string() && AgentKeyCode(key.GetString()) != 0;
+         });
+}
+
+bool AgentMouse(const base::DictValue& args, double width, double height) {
+  int x = args.FindInt("x").value_or(-1);
+  int y = args.FindInt("y").value_or(-1);
+  const auto* action = args.FindString("action");
+  return args.size() == 3 && action && (*action == "move" || *action == "click") &&
+         x >= 0 && x < width && x <= 16383 && y >= 0 && y < height && y <= 16383;
+}
+
 bool AgentEvaluationFits(const base::Value& value) {
   auto json = base::WriteJson(value);
   return json && json->size() <= kAgentBytes;
@@ -207,9 +345,12 @@ bool AgentEvaluationReply(std::string_view message) {
 
 bool AgentAllows(std::string_view level,
                  std::string_view command,
-                 bool bodies) {
+                 bool bodies,
+                 bool position) {
   if (level != "read" && level != "act" && level != "developer")
     return false;
+  if (position)
+    return !bodies && level == "developer" && command == "type_text";
   if (bodies)
     return command == "network" && level == "developer";
   if (command == "console" || command == "network")
@@ -217,7 +358,10 @@ bool AgentAllows(std::string_view level,
   if (command == "click" || command == "type_text" || command == "fill_form")
     return level != "read";
   return level == "developer" &&
-         (command == "evaluate" || command == "emulate");
+         (command == "evaluate" || command == "emulate" ||
+          command == "capture_page" || command == "capture_element" ||
+          command == "print_pdf" || (kEnableAgentKeys && command == "send_keys") ||
+          (kEnableAgentMouse && command == "send_mouse"));
 }
 
 std::optional<base::DictValue> AgentRequest(const base::DictValue& params,
@@ -239,7 +383,7 @@ std::optional<base::DictValue> AgentRequest(const base::DictValue& params,
   }
   const auto* spec = request->FindString("url");
   const auto* method = request->FindString("method");
-  if (!spec || !method || method->empty() || method->size() > 32 ||
+  if (!spec || spec->size() > 8192 || !method || method->empty() || method->size() > 32 ||
       !base::ContainsOnlyChars(*method, "ABCDEFGHIJKLMNOPQRSTUVWXYZ-"))
     return std::nullopt;
   GURL url(*spec);
@@ -300,7 +444,8 @@ std::optional<std::string> AgentPostData(const base::DictValue& request,
       const auto* bytes =
           entry.is_dict() ? entry.GetDict().FindString("bytes") : nullptr;
       std::string part;
-      if (!bytes || !base::Base64Decode(*bytes, &part) ||
+      if (!bytes || bytes->size() > ((kAgentBytes - body.size() + 2) / 3) * 4 ||
+          !base::Base64Decode(*bytes, &part) ||
           part.size() > kAgentBytes - body.size())
         return std::nullopt;
       body += part;
@@ -441,8 +586,32 @@ std::optional<std::string> AgentExpression(const std::string& command,
       return std::nullopt;
     return base::StrCat({"(\n", *expression, "\n)"});
   }
+  if (command == "capture_element") {
+    const auto* selector = arguments.FindString("selector");
+    if (arguments.size() != 1 || !selector || selector->empty() || selector->size() > 4096)
+      return std::nullopt;
+    auto json = base::WriteJson(arguments);
+    if (!json)
+      return std::nullopt;
+    return base::StrCat({R"JS((({selector})=>{
+      if([...selector].length > 1024) return null;
+      const nodes = document.querySelectorAll(selector);
+      if(nodes.length !== 1 || !nodes[0].checkVisibility({
+        opacityProperty:true,visibilityProperty:true,contentVisibilityAuto:true
+      }) || getComputedStyle(nodes[0]).contentVisibility === 'hidden') return null;
+      const {x,y,width,height} = nodes[0].getBoundingClientRect();
+      if(!(width > 0 && height > 0)) return null;
+      return {x:x+scrollX,y:y+scrollY,width,height};
+    })()JS", *json, ")"});
+  }
   if (command != "click" && command != "type_text" && command != "fill_form")
     return std::nullopt;
+  if (arguments.Find("position")) {
+    const auto* position = arguments.FindString("position");
+    if (command != "type_text" || !position ||
+        (*position != "selection" && *position != "end"))
+      return std::nullopt;
+  }
   auto json = base::WriteJson(arguments);
   if (!json || json->size() > 262144)
     return std::nullopt;
@@ -473,8 +642,9 @@ std::optional<std::string> AgentExpression(const std::string& command,
          !(node instanceof HTMLTextAreaElement || (node instanceof HTMLInputElement &&
            ['text','search','tel','url','password','email'].includes(node.type)))) return false;
       if(op === 'type_text'){
-        const start = node.selectionStart ?? node.value.length;
-        const end = node.selectionEnd ?? start;
+        const append = a.position === 'end';
+        const start = append ? node.value.length : node.selectionStart ?? node.value.length;
+        const end = append ? start : node.selectionEnd ?? start;
         if(node.maxLength >= 0 && node.value.length - (end - start) + value.length > node.maxLength) return false;
         if(node.selectionStart === null) node.value += value;
         else node.setRangeText(value,start,end,'end');

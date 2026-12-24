@@ -1078,7 +1078,8 @@ bool TokenClientMayAttach(content::DevToolsAgentHostClient* root_client,
 
 bool TokenClientMayInput(content::DevToolsAgentHostClient* root_client,
                          content::RenderFrameHost* frame) {
-  return !Registry().contains(root_client) || IsWebFrame(frame);
+  return Registry().contains(root_client) ? IsWebFrame(frame)
+                                          : AgentMayInput(root_client, frame);
 }
 
 }

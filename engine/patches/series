@@ -94,6 +94,8 @@ chromium chromium-bookmark-confirmed-save.patch
 chromium chromium-tab-app-badge-hook.patch
 chromium chromium-download-folder-hook.patch
 chromium chromium-prompt-document-identity.patch
+chromium chromium-capture-scrollbar-layout.patch
+chromium chromium-capture-viewport-layout.patch
 
 layer engine/chromium
 layer engine/solaracore

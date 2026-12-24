@@ -1,0 +1,15 @@
+diff --git a/third_party/blink/renderer/core/page/page.cc b/third_party/blink/renderer/core/page/page.cc
+--- a/third_party/blink/renderer/core/page/page.cc
++++ b/third_party/blink/renderer/core/page/page.cc
+@@ -1024,8 +1024,10 @@
+         GetVisualViewport().InitializeScrollbars();
+       }
+       if (auto* local_frame = DynamicTo<LocalFrame>(MainFrame())) {
+-        if (LocalFrameView* view = local_frame->View())
++        if (LocalFrameView* view = local_frame->View()) {
++          view->SetNeedsLayout();
+           view->SetNeedsPaintPropertyUpdate();
++        }
+       }
+       break;
+     case ChangeType::kDNSPrefetching:

@@ -30,6 +30,9 @@ void YieldAgentTab(content::DevToolsAgentHostClient* client,
 bool TokenClientMayAttach(content::DevToolsAgentHostClient* root_client,
                           content::DevToolsAgentHost* host);
 
+bool AgentMayInput(content::DevToolsAgentHostClient* client,
+                   content::RenderFrameHost* frame);
+
 bool TokenClientMayInput(content::DevToolsAgentHostClient* root_client,
                          content::RenderFrameHost* frame);
 

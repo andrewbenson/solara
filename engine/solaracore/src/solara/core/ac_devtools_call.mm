@@ -2,6 +2,8 @@
 
 #include "solara/core/ac_devtools_call.h"
 
+#import <AppKit/AppKit.h>
+
 #include <map>
 #include <set>
 #include <utility>
@@ -14,6 +16,8 @@
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
 #include "base/task/single_thread_task_runner.h"
+#include "components/permissions/permission_request_manager.h"
+#include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/devtools_agent_host_client.h"
 #include "content/public/browser/web_contents.h"
@@ -198,6 +202,14 @@ void CallDevTools(content::WebContents* contents,
 
 bool IsOwnDevToolsClient(content::DevToolsAgentHostClient* client) {
   return OwnClients().contains(client);
+}
+
+bool AgentInputBlocked(content::WebContents* contents) {
+  NSWindow* window = contents->GetNativeView().GetNativeNSView().window;
+  auto* prompts = permissions::PermissionRequestManager::FromWebContents(contents);
+  auto* dialogs = web_modal::WebContentsModalDialogManager::FromWebContents(contents);
+  return !window || window != NSApp.keyWindow || NSApp.modalWindow || window.attachedSheet ||
+         (prompts && prompts->IsRequestInProgress()) || (dialogs && dialogs->IsDialogActive());
 }
 
 bool OwnDevToolsAttached(content::WebContents* contents) {

@@ -21,9 +21,39 @@ class AgentQueue {
   std::map<int, std::deque<std::string>> lanes_;
 };
 
+bool AgentProtocol(const base::DictValue& request);
+int AgentDeadlineMs(std::string_view command);
+bool AgentDuration(std::string_view command, int duration);
+
+struct AgentSample {
+  bool AcceptMessage(size_t bytes);
+  bool BeginRow(size_t rows);
+  bool Reserve(size_t bytes);
+  bool BeginBody();
+
+  size_t remaining = 2 * 1024 * 1024;
+  int reading = 0;
+  int overflow = 0;
+  int incomplete = 0;
+  int events = 0;
+  int sequence = 0;
+};
+
+std::optional<base::DictValue> AgentClip(const base::DictValue& metrics,
+                                         const base::DictValue* element,
+                                         double scale);
+bool AgentPixels(double width, double height, double scale);
+std::optional<std::string> AgentPages(const base::DictValue& args);
+inline constexpr size_t kAgentArtifactBytes = 2 * 1024 * 1024;
+inline constexpr size_t kAgentEncodedBytes = (kAgentArtifactBytes + 2) / 3 * 4;
+bool AgentArtifact(std::string_view data, bool pdf);
+int AgentKeyCode(std::string_view key);
+bool AgentKeys(const base::DictValue& args);
+bool AgentMouse(const base::DictValue& args, double width, double height);
 bool AgentEvaluationFits(const base::Value& value);
 bool AgentEvaluationReply(std::string_view message);
-bool AgentAllows(std::string_view level, std::string_view command, bool bodies);
+bool AgentAllows(std::string_view level, std::string_view command, bool bodies,
+                 bool position = false);
 std::optional<base::DictValue> AgentRequest(const base::DictValue& params,
                                             std::string_view frame,
                                             bool continuation = false);

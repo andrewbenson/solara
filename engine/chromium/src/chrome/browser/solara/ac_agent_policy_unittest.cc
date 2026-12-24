@@ -1,5 +1,6 @@
 #include "chrome/browser/solara/ac_agent_policy.h"
 
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -50,12 +51,144 @@ TEST(AgentPolicyTest, OnlyReviewedOperationsAtEachLevel) {
     EXPECT_EQ(developer, AgentAllows(level, "network", true));
     for (auto name : {"type_text", "fill_form", "click"})
       EXPECT_EQ(act, AgentAllows(level, name, false));
-    for (auto name : {"emulate", "evaluate"})
+    for (auto name : {"emulate", "evaluate", "capture_page", "capture_element", "print_pdf"})
       EXPECT_EQ(developer, AgentAllows(level, name, false));
-    for (auto name : {"Runtime.evaluate", "exec", "Target.attachToTarget",
+    EXPECT_EQ(developer, AgentAllows(level, "type_text", false, true));
+    EXPECT_FALSE(AgentAllows(level, "click", false, true));
+    EXPECT_FALSE(AgentAllows(level, "type_text", true, true));
+    for (auto name : {"key_tab", "mouse_tab", "screenshot_tab", "pdf_tab",
+                      "Runtime.evaluate", "exec", "Target.attachToTarget",
                       "Network.getCookies"})
       EXPECT_FALSE(AgentAllows(level, name, false));
   }
+}
+
+TEST(AgentPolicyTest, CaptureDimensionsAfterRounding) {
+  EXPECT_TRUE(AgentPixels(2000, 2000, 2));
+  EXPECT_TRUE(AgentPixels(8192, 1, 2));
+  EXPECT_FALSE(AgentPixels(2000.01, 2000, 2));
+  EXPECT_FALSE(AgentPixels(8192.01, 1, 2));
+  EXPECT_FALSE(AgentPixels(1, 16385, 1));
+  for (double bad : {0., -1., std::numeric_limits<double>::infinity(),
+                     std::numeric_limits<double>::quiet_NaN()}) {
+    EXPECT_FALSE(AgentPixels(bad, 1, 1));
+    EXPECT_FALSE(AgentPixels(1, bad, 1));
+    EXPECT_FALSE(AgentPixels(1, 1, bad));
+  }
+}
+
+TEST(AgentPolicyTest, CaptureClipsInDeviceIndependentPixels) {
+  base::DictValue metrics;
+  metrics.SetByDottedPath("contentSize.width", 1601);
+  metrics.SetByDottedPath("contentSize.height", 2400);
+  metrics.SetByDottedPath("cssVisualViewport.zoom", 1.25);
+  metrics.SetByDottedPath("cssVisualViewport.scale", 1);
+  auto full = AgentClip(metrics, nullptr, 2);
+  ASSERT_TRUE(full);
+  EXPECT_EQ(800.5, full->FindDouble("width"));
+  EXPECT_EQ(1200, full->FindDouble("height"));
+  base::DictValue box;
+  box.Set("x", 12);
+  box.Set("y", 8);
+  box.Set("width", 1600);
+  box.Set("height", 1600);
+  auto clip = AgentClip(metrics, &box, 2);
+  ASSERT_TRUE(clip);
+  EXPECT_EQ(15, clip->FindDouble("x"));
+  EXPECT_EQ(10, clip->FindDouble("y"));
+  EXPECT_EQ(2000, clip->FindDouble("width"));
+  box.Set("width", 1600.01);
+  EXPECT_FALSE(AgentClip(metrics, &box, 2));
+  box.Set("width", 0);
+  EXPECT_FALSE(AgentClip(metrics, &box, 2));
+  box.Set("width", 10);
+  box.Set("x", -1);
+  EXPECT_FALSE(AgentClip(metrics, &box, 2));
+  EXPECT_FALSE(AgentClip(metrics, nullptr, 0));
+  metrics.SetByDottedPath("cssVisualViewport.scale", 2);
+  EXPECT_FALSE(AgentClip(metrics, nullptr, 2));
+  base::DictValue args;
+  EXPECT_FALSE(AgentExpression("capture_element", args));
+  args.Set("selector", "div");
+  EXPECT_TRUE(AgentExpression("capture_element", args));
+  args.Set("expression", "document.body");
+  EXPECT_FALSE(AgentExpression("capture_element", args));
+}
+
+TEST(AgentPolicyTest, ArtifactDeadlinesAreFifteenSeconds) {
+  for (auto name : {"capture_page", "capture_element", "print_pdf"})
+    EXPECT_EQ(15000, AgentDeadlineMs(name));
+}
+
+TEST(AgentPolicyTest, BoundedArtifacts) {
+  base::DictValue args;
+  EXPECT_EQ("1-20", AgentPages(args));
+  args.Set("first", 981);
+  args.Set("last", 1000);
+  EXPECT_EQ("981-1000", AgentPages(args));
+  for (int last : {0, 980, 1001}) {
+    args.Set("last", last);
+    EXPECT_FALSE(AgentPages(args));
+  }
+  args.Set("first", 1);
+  args.Set("last", 21);
+  EXPECT_FALSE(AgentPages(args));
+  args.Set("last", "1");
+  EXPECT_FALSE(AgentPages(args));
+  args.Set("last", 1);
+  args.Set("transferMode", "ReturnAsStream");
+  EXPECT_FALSE(AgentPages(args));
+  EXPECT_FALSE(AgentArtifact("", true));
+  EXPECT_FALSE(AgentArtifact("JVBERi0=", false));
+  EXPECT_TRUE(AgentArtifact("JVBERi0=", true));
+  EXPECT_TRUE(AgentArtifact("iVBORw0KGgo=", false));
+  EXPECT_FALSE(AgentArtifact("iVBORw0KGgo!", false));
+  std::string limit = "JVBERi0" + std::string(2796203 - 7, 'A') + "=";
+  EXPECT_TRUE(AgentArtifact(limit, true));
+  limit.back() = 'A';
+  EXPECT_FALSE(AgentArtifact(limit, true));
+  EXPECT_FALSE(AgentArtifact(limit + "AAAA", true));
+}
+
+TEST(AgentPolicyTest, RestrictedInput) {
+  for (auto name : {"send_keys", "send_mouse"}) {
+    EXPECT_FALSE(AgentAllows("read", name, false));
+    EXPECT_FALSE(AgentAllows("act", name, false));
+    EXPECT_FALSE(AgentAllows("developer", name, false));
+  }
+  base::DictValue args;
+  base::ListValue keys;
+  for (int i = 0; i < 8; ++i)
+    keys.Append("ArrowLeft");
+  args.Set("keys", std::move(keys));
+  args.Set("shift", true);
+  EXPECT_TRUE(AgentKeys(args));
+  args.FindList("keys")->Append("ArrowLeft");
+  EXPECT_FALSE(AgentKeys(args));
+  for (auto key : {"Escape", "Meta", "Command", "Tab", "F1", "a"}) {
+    args.Set("keys", base::ListValue().Append(key));
+    EXPECT_FALSE(AgentKeys(args));
+  }
+  args.Set("keys", base::ListValue().Append("Enter"));
+  args.Set("modifiers", 4);
+  EXPECT_FALSE(AgentKeys(args));
+  base::DictValue mouse;
+  mouse.Set("action", "click");
+  mouse.Set("x", 0);
+  mouse.Set("y", 49);
+  EXPECT_TRUE(AgentMouse(mouse, 100, 50));
+  EXPECT_FALSE(AgentMouse(mouse, 100, 49));
+  mouse.Set("x", -1);
+  EXPECT_FALSE(AgentMouse(mouse, 100, 50));
+  mouse.Set("x", 100);
+  EXPECT_FALSE(AgentMouse(mouse, 100, 50));
+  mouse.Set("x", 1);
+  mouse.Set("action", "press");
+  EXPECT_FALSE(AgentMouse(mouse, 100, 50));
+  mouse.Set("action", "move");
+  EXPECT_TRUE(AgentMouse(mouse, 100, 50));
+  mouse.Set("button", "back");
+  EXPECT_FALSE(AgentMouse(mouse, 100, 50));
 }
 
 TEST(AgentPolicyTest, SanitizedRequestAndRedirect) {
@@ -234,6 +367,7 @@ TEST(AgentPolicyTest, ConsoleTextHidesSecrets) {
            {"GET /x?hidden1 ok", "GET /x?[redacted] ok"},
            {"#code=hidden1", "#[redacted]"},
            {"?password='hidden1'", "?[redacted]"},
+           {"?password=x@y z", "?[redacted]"},
            {"?password=hidden1 hidden1", "?[redacted]"},
            {"/x?token: hidden1", "/x?[redacted] [redacted]"},
            {"https://a.test/?secret=\"hidden1\" hidden1", "https://a.test/?[redacted]"},
@@ -303,6 +437,95 @@ TEST(AgentPolicyTest, ConsoleTextLimits) {
   EXPECT_EQ(expected.substr(0, 4096), (*previews)[0].GetString());
   EXPECT_EQ("[redacted]\npassword=[redacted]", (*previews)[1].GetString());
   EXPECT_EQ("[redacted]\nhttps://[redacted]", (*previews)[2].GetString());
+}
+
+TEST(AgentPolicyTest, StructuredConsoleAndPreviewProperties) {
+  base::ListValue properties;
+  properties.Append(base::DictValue().Set("name", "label").Set("type", "string")
+                        .Set("value", "雪"));
+  properties.Append(base::DictValue().Set("name", "password").Set("type", "string")
+                        .Set("value", "hidden1"));
+  properties.Append(base::DictValue().Set("name", "link").Set("type", "string")
+                        .Set("value", "https://me:hidden1!key=x@a.test/"));
+  base::DictValue object;
+  object.Set("type", "object");
+  object.SetByDottedPath("preview.properties", std::move(properties));
+  base::ListValue args;
+  args.Append(std::move(object));
+  args.Append(base::DictValue().Set("value", R"({"page":2,"pass\u0077ord":"hidden1"})"));
+  auto previews = AgentPreviews(args);
+  ASSERT_TRUE(previews);
+  ASSERT_EQ(2u, previews->size());
+  EXPECT_EQ("object label: 雪 password: […] link: https://[redacted]",
+            (*previews)[0].GetString());
+  EXPECT_EQ(R"({"page":2,"password":[redacted])", (*previews)[1].GetString());
+}
+
+TEST(AgentPolicyTest, ExactAgentProtocol) {
+  base::DictValue request;
+  EXPECT_FALSE(AgentProtocol(request));
+  for (int version : {1, 2, 3, 4}) {
+    request.Set("agentProtocol", version);
+    EXPECT_EQ(version == 3, AgentProtocol(request));
+  }
+  request.Set("agentProtocol", "3");
+  EXPECT_FALSE(AgentProtocol(request));
+}
+
+TEST(AgentPolicyTest, ExplicitInsertionPosition) {
+  base::DictValue args;
+  args.Set("selector", "#q");
+  args.Set("text", "hé");
+  EXPECT_TRUE(AgentExpression("type_text", args));
+  for (auto position : {"selection", "end"}) {
+    args.Set("position", position);
+    EXPECT_TRUE(AgentExpression("type_text", args));
+  }
+  args.Set("position", "start");
+  EXPECT_FALSE(AgentExpression("type_text", args));
+  args.Set("position", true);
+  EXPECT_FALSE(AgentExpression("type_text", args));
+}
+
+TEST(AgentPolicyTest, TimeAndSampleBudgets) {
+  for (auto name : {"console", "network"}) {
+    EXPECT_EQ(29000, AgentDeadlineMs(name));
+    EXPECT_TRUE(AgentDuration(name, 25000));
+    EXPECT_FALSE(AgentDuration(name, 25001));
+    EXPECT_FALSE(AgentDuration(name, 99));
+  }
+  EXPECT_EQ(15000, AgentDeadlineMs("emulate"));
+  EXPECT_TRUE(AgentDuration("emulate", 10000));
+  EXPECT_FALSE(AgentDuration("emulate", 10001));
+  EXPECT_TRUE(AgentDuration("console", 100));
+  AgentSample sample;
+  for (int i = 0; i < 8192; ++i)
+    ASSERT_TRUE(sample.AcceptMessage(2097152));
+  EXPECT_FALSE(sample.AcceptMessage(2097152));
+  EXPECT_FALSE(sample.AcceptMessage(2097152));
+  EXPECT_EQ(8192, sample.events);
+  EXPECT_TRUE(sample.Reserve(2097152));
+  EXPECT_FALSE(sample.Reserve(1));
+  EXPECT_EQ(1, sample.overflow);
+  for (int i = 0; i < 4; ++i)
+    EXPECT_TRUE(sample.BeginBody());
+  EXPECT_FALSE(sample.BeginBody());
+  EXPECT_EQ(2, sample.overflow);
+  EXPECT_EQ(4, sample.reading);
+}
+
+TEST(AgentPolicyTest, RowAndMessageLimits) {
+  AgentSample sample;
+  EXPECT_FALSE(sample.AcceptMessage(2097153));
+  EXPECT_EQ(0, sample.events);
+  EXPECT_TRUE(sample.BeginRow(99));
+  EXPECT_EQ(1, sample.sequence);
+  EXPECT_FALSE(sample.BeginRow(100));
+  EXPECT_EQ(2, sample.sequence);
+  EXPECT_EQ(1, sample.overflow);
+  EXPECT_FALSE(sample.Reserve(2097153));
+  EXPECT_EQ(2097152u, sample.remaining);
+  EXPECT_EQ(2, sample.overflow);
 }
 
 TEST(AgentPolicyTest, DeveloperExpressionsOnlyOnNamedTool) {

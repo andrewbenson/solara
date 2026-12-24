@@ -178,6 +178,7 @@ const { values: opt } = parseArgs({
     help: { type: "boolean", short: "h" },
   },
 });
+opt.out = resolve(opt.out);
 if (opt.help) {
   const lines = readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1);
   console.log(lines.slice(0, lines.findIndex((l) => !l.startsWith("//"))).map((l) => l.replace(/^\/\/ ?/, "")).join("\n"));

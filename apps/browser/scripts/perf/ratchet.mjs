@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { identity } from "../../../../scripts/lib/identity.mjs";
 import { NATIVE_WORK_REVISION, nativeWorkCounts } from "./native-work.mjs";
@@ -457,6 +458,22 @@ function newestApp() {
   throw new Error(`no dist/<version>/export/${names.join(" or ")}: pass --app`);
 }
 
+export async function waitForScripting(channel, timeout = 15000) {
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error("timed out waiting for scripting: native scripting is unavailable");
+    try {
+      const reply = await channel.send("scriptingReady", {}, remaining);
+      if (reply.ready === true) return;
+      assert.equal(reply.ready, false);
+    } catch (error) {
+      if (error.message !== "scriptingReady: native scripting is unavailable") throw error;
+    }
+    await delay(Math.min(100, Math.max(0, deadline - Date.now())));
+  }
+}
+
 async function checkOwnBuild(flags, out, ceilings, mark) {
   const { exercisePage } = await import("./native-input.mjs");
   if (flags.bundle || flags.lib || flags["native-work"])
@@ -518,6 +535,7 @@ async function checkOwnBuild(flags, out, ceilings, mark) {
       try {
         await loaded(url, expected);
         if (instance.output().includes("[launch] Starting React Native")) throw new Error("Unexpected React Native launch");
+        await waitForScripting(channel);
         const snapshot = () => channel.send("snapshot").then(({ windows }) => windows);
         const windows = await snapshot();
         const window = windows.find((w) => w.tabs.some((t) => t.url === url));
@@ -552,6 +570,7 @@ async function checkOwnBuild(flags, out, ceilings, mark) {
       try {
         const target = await instance.page((item) => item.url === `${origin}/persist-${seed}`, { timeout: 30000 });
         target.close();
+        await waitForScripting(channel);
         const persisted = await channel.send("snapshot");
         assert.ok(persisted.windows.some((w) => w.tabs.some((t) => t.id === w.active && t.url === `${origin}/persist-${seed}`)), "quit restored the new active tab");
       } finally {

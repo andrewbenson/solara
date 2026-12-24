@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { measureStalls } from "./stall-watchdog.mjs";
 import test from "node:test";
+import { parseArgs } from "node:util";
 import vm from "node:vm";
 
 const source = readFileSync(process.env.NATIVE_BENCH_SOURCE ?? new URL("./native-bench.mjs", import.meta.url), "utf8");
@@ -387,4 +388,11 @@ test("repeated native interactions add their stall deltas without double-countin
   assert.equal(bench.app.stalls.newwindow.totalMs, 40);
   assert.equal(bench.app.stalls.newwindow.status, "ok");
   await bench.app.done();
+});
+
+test("relative output gives injected libraries an absolute tools directory", () => {
+  const context = { parseArgs: options => parseArgs({ ...options, args: ["--out", "results/../run"] }), tmpdir: () => "/tmp", join, resolve };
+  vm.runInNewContext(between(source, "const { values: opt }", "if (opt.help)") + between(source, "const toolDir =", "const preparedChannel =") + "\nthis.out = opt.out; this.tools = toolDir;", context);
+  assert.equal(context.out, resolve("run"));
+  assert.equal(context.tools, resolve("run/.tools"));
 });

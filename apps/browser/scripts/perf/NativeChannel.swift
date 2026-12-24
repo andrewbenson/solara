@@ -150,6 +150,9 @@ private final class NativeChannel {
       guard request.expires > Self.now() else { throw Refusal("native command expired") }
       switch request.action {
       case "ping": return ["at": Self.now()]
+      case "scriptingReady":
+        let windows = try scriptWindows()
+        return ["ready": !windows.isEmpty]
       case "snapshot": return try snapshot()
       default:
         let perform = try mutation(request)

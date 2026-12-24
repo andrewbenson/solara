@@ -193,12 +193,15 @@ patch("js/storage.js", "            r = await Promise.all([\n                loa
             }
             r = await Promise.all([
                 loadMain(),""")
-patch("js/storage.js", "    const load = async function() {\n        if ( µb.selfieIsInvalid )", """    const load = async function() {
+patch("js/storage.js", "    const load = async function() {\n        if ( µb.selfieIsInvalid )", """    const load = async function(prepared) {
+        const current = generation;
         let bundled;
         try {
-            const { loadBundledFilters } = await import('./ubo-snapshot.js');
-            const { default: seed } = await import('./filter-seed.js');
-            bundled = await loadBundledFilters(seed, µb, io, staticExtFilteringEngine);
+            const apply = await prepared;
+            bundled = apply
+                ? await apply(µb, io, staticExtFilteringEngine, () => generation === current)
+                : false;
+            if ( generation !== current ) { bundled = false; }
         } catch {
             bundled = false;
         }
@@ -215,6 +218,12 @@ patch("js/storage.js", "    const load = async function() {\n        if ( µb.se
             return true;
         }
         if ( µb.selfieIsInvalid )""")
+patch("js/start.js", "    µb.staticNetFilteringEngine = new StaticNetFilteringEngine();", """    µb.staticNetFilteringEngine = new StaticNetFilteringEngine();
+    const prepared = Promise.all([
+        import('./ubo-snapshot.js'),
+        import('./filter-seed.js'),
+    ]).then(([snapshot, { default: seed }]) => snapshot.prepareBundledFilters(seed)).catch(() => null);""")
+patch("js/start.js", "await µb.selfieManager.load();", "await µb.selfieManager.load(prepared);")
 patch("js/start.js", "            µb.selfieManager.create();", "            if ( µb.selfieIsInvalid ) { µb.selfieManager.create(); }")
 PY
   cp "$here/ubo-snapshot.mjs" "$ubo/ext.new/js/ubo-snapshot.js"

@@ -1,4 +1,4 @@
-async function readSnapshot(digest) {
+async function readSnapshot(digest, signal) {
   const worker = new Worker('/js/filter-worker.js', { type: 'module' });
   let timer;
   try {
@@ -6,6 +6,7 @@ async function readSnapshot(digest) {
       timer = setTimeout(() => resolve(), 3000);
       worker.onmessage = event => resolve(event.data);
       worker.onerror = worker.onmessageerror = () => resolve();
+      signal?.addEventListener('abort', () => resolve(), { once: true });
       worker.postMessage(digest);
     });
   } finally {
@@ -14,7 +15,22 @@ async function readSnapshot(digest) {
   }
 }
 
-export async function loadBundledFilters(seed, u, io, extended) {
+export function prepareBundledFilters(seed) {
+  const controller = new AbortController();
+  const snapshot = readSnapshot(seed.digest, controller.signal).catch(() => undefined);
+  let used = false;
+  return async (u, io, extended, current) => {
+    if (used) return false;
+    used = true;
+    try {
+      return await loadBundledFilters(seed, u, io, extended, snapshot, current);
+    } finally {
+      controller.abort();
+    }
+  };
+}
+
+export async function loadBundledFilters(seed, u, io, extended, snapshot, current = () => true) {
   const keys = Object.keys(seed.lists);
   const selected = new Set(u.selectedFilterLists);
   if (!selected.delete(u.userFiltersPath) || selected.size !== keys.length ||
@@ -37,14 +53,15 @@ export async function loadBundledFilters(seed, u, io, extended) {
   }));
   if (!valid.every(Boolean)) return false;
   if (!await u.loadRedirectResources()) return false;
-  const result = await readSnapshot(seed.digest);
-  if (!result || !await u.staticNetFilteringEngine.fromSelfie(result[0]) ||
-      !await extended.fromSelfie(result[1])) return false;
+  const result = await (snapshot ?? readSnapshot(seed.digest));
+  if (!result || !current() || !await u.staticNetFilteringEngine.fromSelfie(result[0]) ||
+      !current() || !await extended.fromSelfie(result[1]) || !current()) return false;
   for (const key of keys) {
     const { entryCount, entryUsedCount } = seed.lists[key];
     Object.assign(lists[key], { entryCount, entryUsedCount });
   }
   if (u.compiledFormatChanged) await io.remove(/^compiled\//);
+  if (!current()) return false;
   u.availableFilterLists = lists;
   return true;
 }

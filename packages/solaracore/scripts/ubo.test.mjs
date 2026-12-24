@@ -192,6 +192,54 @@ test('the bundled snapshot only replaces a matching, unmodified default configur
   const [pattern] = remove.mock.calls[0].arguments;
   assert.match('compiled/easylist', pattern);
   assert.doesNotMatch('easylist', pattern);
+  const { prepareBundledFilters } = await import('./ubo-snapshot.mjs');
+  assert.equal(typeof prepareBundledFilters, 'function');
+  const pending = [];
+  globalThis.Worker = class {
+    postMessage(digest) { pending.push({ digest, send: value => this.onmessage({ data: value }) }); }
+    terminate() { stopped++; }
+  };
+  seed.digest = 'archive';
+  const prepared = prepareBundledFilters(seed);
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].digest, 'archive');
+  const installs = engine.fromSelfie.mock.callCount();
+  const io = { get: async () => ({ content: 'filters' }) };
+  const defaults = config();
+  pending.shift().send(payload);
+  assert.equal(engine.fromSelfie.mock.callCount(), installs);
+  assert.equal(await prepared(defaults, io, engine, () => true), true);
+  assert.equal(engine.fromSelfie.mock.callCount(), installs + 2);
+  assert.equal(await prepared(config(), io, engine, () => true), false);
+  for (const change of [
+    u => u.selectedFilterLists.pop(),
+    u => u.userSettings.importedLists.push('extra'),
+    u => u.loadUserFilters = async () => ({ content: 'custom' }),
+    u => u.getAvailableLists = async () => ({ easylist: { cached: true } }),
+  ]) {
+    const original = stopped;
+    const run = prepareBundledFilters(seed);
+    const profile = config();
+    change(profile);
+    assert.equal(await run(profile, io, engine, () => true), undefined);
+    assert.equal(stopped, original + 1);
+    pending.shift();
+  }
+  const stale = prepareBundledFilters(seed);
+  let current = true;
+  const profile = config();
+  profile.loadRedirectResources = async () => {
+    current = false;
+    pending.shift().send(payload);
+    return true;
+  };
+  assert.equal(await stale(profile, io, engine, () => current), false);
+  assert.equal(profile.availableFilterLists, undefined);
+  assert.equal(engine.fromSelfie.mock.callCount(), installs + 2);
+  globalThis.Worker = class { constructor() { throw Error('unavailable'); } };
+  const failed = prepareBundledFilters(seed);
+  assert.equal(await failed(config(), io, engine, () => true), false);
+  assert.equal(engine.fromSelfie.mock.callCount(), installs + 2);
 });
 
 test('the decoder rejects damaged data before deserialization and relinquishes its network buffers', async () => {

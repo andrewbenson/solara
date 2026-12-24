@@ -86,7 +86,7 @@ class Page(http.server.BaseHTTPRequestHandler):
         if self.path.startswith("/hop/"):
             time.sleep(.6)
             self.send_response(302)
-            self.send_header("Location", self.path.replace("/hop/", "/arrived/"))
+            self.send_header("Location", f"/arrived/{int(self.path.split('/')[-1])}")
             self.end_headers()
             return
         if self.path == "/large":

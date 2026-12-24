@@ -1,6 +1,6 @@
 # Solara for Raycast
 
-Install the Solara command in Settings > Agents > Terminal. In Settings > Agents, enable agent access and choose Add beside Raycast in Apps. Leave Terminal access and Legacy access off if you only use Raycast.
+Install the Solara command in Settings > Agents > Terminal. In Settings > Agents, enable agent access and choose Add beside Raycast in Apps. Leave Terminal access off if you only use Raycast.
 
 Raycast starts at Read. For changes, set both Raycast and the intended profile to Act. Remove revokes the key and ends pending calls. Reopen the list after changing permissions.
 
@@ -27,10 +27,10 @@ bun run typecheck
 bun run dev
 ```
 
-The tests use Python 3.10+ and a fake Unix peer. They exercise the current command catalog. The original AppleScript construction tests remain as regression fixtures. Running the extension uses no AppleScript, browser scripts or Python execution command.
+The tests use Python 3.10+ and a fake Unix peer. They exercise the current command catalog. The original AppleScript construction tests remain as regression fixtures. Running the extension uses no AppleScript, or browser scripts.
 
 ## Transport
 
-The extension spawns `~/.local/bin/solara --raycast … --json` with separate arguments. The CLI selects `Control/raycast.key` under the app data directory with the same private-file checks as the terminal grant. The key never travels in process arguments. A missing grant, denial or disabled handler stops the request without retrying through terminal credentials or legacy routes.
+The extension spawns `~/.local/bin/solara --raycast … --json` with separate arguments. The CLI selects `Control/raycast.key` under the app data directory with the same private-file checks as the terminal grant. The key never travels in process arguments. A missing grant, denial or disabled handler stops the request without retrying through terminal credentials.
 
 Based on the Raycast extension by Mantra Patel and ridemountainpig in the code Solara began from.

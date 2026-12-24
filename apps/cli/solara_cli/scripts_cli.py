@@ -33,8 +33,7 @@ Build FILE and test it in a background web tab. Enable Developer for Terminal an
 profile in {identity.PRODUCT} Settings > Agents. Only the local control socket is used.
 
 Tests run after load in the page world. They report matching frames, console output, exceptions
-with source positions and --expect. Exact injection timing and cross-origin frames require the
-separate Legacy access runner described in docs/cli.md. There is no automatic fallback.
+with source positions and --expect. Exact injection timing and cross-origin frames are unavailable.
 The tab closes unless --keep.
 
 Exit status: 0 the script ran without uncaught exceptions and --expect was truthy, 1 otherwise (build error, the
@@ -91,8 +90,6 @@ def add_parser(commands, formatter):
     test.add_argument("--keep", action="store_true", help="leave the tab open")
     test.add_argument("--json", action="store_true", help="print the report as JSON")
     test.add_argument("--data-dir", metavar="DIR", help="the Solara data directory")
-    test.add_argument("--port", help=argparse.SUPPRESS)
-    test.add_argument("--ws", help=argparse.SUPPRESS)
 
     install = sub.add_parser("install", help=f"install a script so {identity.PRODUCT} runs it", description=INSTALL_DESCRIPTION, formatter_class=formatter)
     install.add_argument("file", metavar="FILE", help="the .ts or .js userscript")
@@ -138,18 +135,7 @@ def dispatch(args, parser):
     if command == "new":
         return new(args)
     if command == "test":
-        from solara_cli import redact
-
-        stdout, stderr = sys.stdout, sys.stderr
-        out = sys.stdout = redact.RedactingStream(sys.stdout)
-        err = sys.stderr = redact.RedactingStream(sys.stderr)
-        redact.install_log_redaction()
-        try:
-            return test(args)
-        finally:
-            out.drain()
-            err.drain()
-            sys.stdout, sys.stderr = stdout, stderr
+        return test(args)
     if command in ("install", "uninstall"):
         return change(args)
     if command == "list":
@@ -206,9 +192,6 @@ def test(args) -> int:
     from solara_cli.endpoint import data_root
     from solara_cli.userscript import ScriptError, build, default_url, url_runs
 
-    if args.port is not None or args.ws is not None:
-        complain("Page scripts require Terminal access. --port and --ws are unsupported.")
-        return 2
     try:
         built = build(args.file, sourcemap=True, data_dirs=[data_root(args.data_dir)])
     except ScriptError as error:

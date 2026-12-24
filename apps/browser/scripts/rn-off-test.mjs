@@ -1201,7 +1201,7 @@ async function runLaunch(mode) {
       await check("native-setup-sidebar-drag", () => setup("the sidebar drag bridge", (n) => n.sidebarDrag === true));
       await check("native-setup-pairing", () => setup("pairing's bootstrap and store registration", (n) => n.pairing?.bootstrapped === true && n.pairing?.storeRegistered === true));
       await check("native-setup-hosted-kinds", async () => {
-        const kinds = ["extensionSheet", "panePrompts", "favicon", "groupPanel", "downloadsSurface", "media.tabBadge", "media.cliPill"];
+        const kinds = ["extensionSheet", "panePrompts", "favicon", "groupPanel", "downloadsSurface", "media.tabBadge"];
         const snap = await until("the hosted kinds are declared and registered", () => snapshot(app), (s) => kinds.every((k) => s.hostedKinds?.includes(k)), 10000);
         return { hostedKinds: snap.hostedKinds };
       });
@@ -1644,20 +1644,6 @@ async function audit(app, pages) {
     await until("Reload closes the sad tab", w, (x) => !overlay(x, "sadTab"));
     await until("and reloads the page", async () => served(), (n) => n > before);
     return { frame: sad.frame, controls: sad.controls.map((c) => c.id) };
-  });
-  await check("audit-cli-pill", async () => {
-    await selectFirst();
-    await openControls("cliIndicatorOn");
-    let pill;
-    try {
-      const win = await until("a CLI connection shows the pill on the active page", w, (x) => overlay(x, "cliPill")?.progress >= 0.99);
-      pill = overlay(win, "cliPill");
-      assert.ok(inside(pill.frame, pill.area), `the pill sits in its pane: ${q(pill.frame)} in ${q(pill.area)}`);
-    } finally {
-      await openControls("cliIndicatorOff");
-    }
-    await until("the pill leaves once the CLI disconnects", w, (x) => !x?.overlays?.some((item) => item.kind === "cliPill"));
-    return { frame: pill.frame, area: pill.area };
   });
   await check("audit-swipe", async () => {
     await selectFirst();

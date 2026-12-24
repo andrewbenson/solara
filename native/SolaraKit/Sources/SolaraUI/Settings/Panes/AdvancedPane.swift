@@ -3,18 +3,6 @@ import Observation
 import SolaraModel
 import SwiftUI
 
-public struct CliServerStatus: Equatable, Sendable {
-  public var state: String
-  public var reason: String?
-  public var connections: Int?
-
-  public init(state: String, reason: String? = nil, connections: Int? = nil) {
-    self.state = state
-    self.reason = reason
-    self.connections = connections
-  }
-}
-
 public struct CliInstallState: Equatable, Sendable {
   public var installing: Bool
   public var step: String?
@@ -45,7 +33,6 @@ public struct AdvancedSystemInfo: Equatable, Sendable {
 public protocol AdvancedServices: AnyObject {
   func chromiumVersion() async -> String?
   func widevineVersion() async -> String??
-  var cliServer: CliServerStatus? { get }
   var cliInstall: CliInstallState { get }
   func installCli()
   func hasDeveloperModeChanges(_ developerMode: JSONValue?) -> Bool
@@ -94,18 +81,6 @@ public final class AdvancedPaneModel: SettingsPaneProvider {
     return "Not available in this build: video that needs it, like Netflix or Disney+, won't play."
   }
 
-  static func serverNote(on: Bool, server: CliServerStatus?) -> String {
-    if server?.state == "external" { return "This instance already has a command-line DevTools port." }
-    if let reason = server?.reason { return reason }
-    if on, server?.state == "on" {
-      if let connections = server?.connections, connections > 0 {
-        return "Connected now: \(connections == 1 ? "1 session" : "\(connections) sessions")."
-      }
-      return "On. Nothing is connected."
-    }
-    return "The command can read and act in pages you're signed in to. It stays on after you quit."
-  }
-
   static func describeInstall(_ state: CliInstallState) -> String {
     if state.installing { return state.step.map { "Installing (\($0))…" } ?? "Installing…" }
     if let error = state.error { return error }
@@ -150,10 +125,6 @@ struct AdvancedPane: View {
         SettingRow("advanced.downloads") {
           Button("Show Downloads") { services.openInternalPage("downloads") }
         }
-      }
-
-      SettingsSection("Command line") {
-        SettingRow("advanced.cliControl") { EmptyView() }
       }
 
       if let hooks = model.hooks {

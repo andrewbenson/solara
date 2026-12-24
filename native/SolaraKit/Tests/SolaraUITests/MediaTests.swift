@@ -65,59 +65,6 @@ import Testing
 @Suite struct MediaLayoutTests {
   let theme = MediaThemeState(dark: true, colors: ["panel": "#2A2A2A"], panelShadowOpacity: 0.5)
 
-  @Test func cliPillSitsCentredAboveTheBottom() {
-    let view = CliControlPillView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
-    view.update(CliPillState(shown: true, command: "solara", product: "Solara", theme: theme))
-    view.layoutSubtreeIfNeeded()
-    let pill = view.pillFrame
-    #expect(pill.height == 33)
-    #expect(abs(pill.maxY - 588) < 0.01)
-    #expect(abs(pill.midX - 400) <= 0.5)
-    #expect(view.progress == 1)
-  }
-
-  @Test func cliPillStopTitleIsNotTruncated() {
-    let view = CliControlPillView(frame: .zero)
-    view.update(CliPillState(shown: false, command: "solara", product: "Solara", theme: theme))
-    view.frame = NSRect(x: 0, y: 0, width: 1083, height: 746)
-    view.layoutSubtreeIfNeeded()
-    view.update(CliPillState(shown: true, command: "solara", product: "Solara", theme: theme))
-    view.layoutSubtreeIfNeeded()
-    #expect(view.pillFrame.width == 1 + 6 + 20 + 8 + 151 + 8 + view.stopWidth + 4)
-    #expect(view.pillFrame.height == 33)
-    #expect(!view.stopTitleClipped)
-  }
-
-  @Test func cliPillStopGoesToTheNativeIndicatorOnlyWhileItIsShown() {
-    let view = CliControlPillView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
-    let indicator = CliPillIndicator()
-    view.indicator = indicator
-    var stops: [String] = []
-    view.onStop = { stops.append("js") }
-    indicator.onStop = { stops.append("native") }
-    indicator.stop(fallback: view.onStop)
-    indicator.set(shown: true, product: "Solara", command: "solara")
-    indicator.stop(fallback: view.onStop)
-    indicator.set(shown: false, product: "Solara", command: "solara")
-    indicator.stop(fallback: view.onStop)
-    #expect(stops == ["js", "native", "js"])
-  }
-
-  @Test func cliPillNeverOverflowsANarrowPane() {
-    let view = CliControlPillView(frame: NSRect(x: 0, y: 0, width: 120, height: 200))
-    view.update(CliPillState(shown: true, command: "solara", product: "Solara", theme: theme))
-    view.layoutSubtreeIfNeeded()
-    #expect(view.pillFrame.width <= 96)
-  }
-
-  @Test func cliPillHidesWithRNTiming() {
-    let view = CliControlPillView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
-    view.update(CliPillState(shown: true, command: "solara", product: "Solara", theme: theme))
-    view.update(CliPillState(shown: false, command: "solara", product: "Solara", theme: theme))
-    #expect(view.progress > 0.99)
-    #expect(!view.shown)
-  }
-
   @Test func smallBarFieldMatchesSmallChrome() {
     #expect(SmallBarMetrics.fieldFrame(width: 600, buttons: 3) == CGRect(x: 84, y: 5, width: 416, height: 28))
     #expect(SmallBarMetrics.fieldFrame(width: 600, buttons: 2) == CGRect(x: 84, y: 5, width: 446, height: 28))

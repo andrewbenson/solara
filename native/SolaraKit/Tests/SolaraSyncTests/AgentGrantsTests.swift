@@ -38,17 +38,14 @@ import Testing
     let grants = AgentGrants(root: root)
     try grants.reconcile([personal, work], blocked: [work.id])
     #expect(!grants.read().enabled)
-    #expect(!grants.read().ownerExecEnabled)
     try grants.update {
       $0.enabled = true
-      $0.ownerExecEnabled = true
       $0.setLevel(.developer, for: personal)
       $0.clients["reader"] = AgentClient()
     }
     let restarted = AgentGrants(root: root)
     try restarted.reconcile([personal, work], blocked: [])
     let policy = restarted.read()
-    #expect(policy.ownerExecEnabled)
     #expect(policy.level(client: "reader", profile: personal, incognito: false) == .read)
     #expect(policy.level(client: "reader", profile: work, incognito: false) == .off)
     #expect(AgentAccess(rawValue: "exec") == nil)
@@ -106,12 +103,10 @@ import Testing
     try grants.reconcile([personal], blocked: [])
     try grants.update {
       $0.enabled = true
-      $0.ownerExecEnabled = true
       $0.clients["reader"] = AgentClient()
     }
     try Data("{".utf8).write(to: grants.file)
     #expect(throws: (any Error).self) { try grants.reconcile([personal], blocked: []) }
-    #expect(!grants.read().ownerExecEnabled)
     #expect(grants.read().level(client: "reader", profile: personal, incognito: false) == .off)
   }
 
@@ -129,11 +124,16 @@ import Testing
     let values = ConfigSyncTests.values(try await adapter.extract(ConfigSyncTests.context()))
     #expect(values["set:appearance"]?["v"] == "light")
     #expect(values["set:agentGrants"] == nil)
+    #expect(!syncedSettings.contains("cliControl"))
+    #expect(values["set:cliControl"] == nil)
     let records = ApplyRecords(known: { _ in true }, now: 1, horizon: 0, joined: true)
-    _ = try await adapter.apply([("set:appearance", ["v": "dark"]), ("set:agentGrants", ["v": false])],
-      ["set:appearance", "set:agentGrants"], { _ in nil }, records)
+    _ = try await adapter.apply([("set:appearance", ["v": "dark"]), ("set:agentGrants", ["v": false]), ("set:cliControl", ["v": true])],
+      ["set:appearance", "set:agentGrants", "set:cliControl"], { _ in nil }, records)
     #expect(store.state.settings["appearance"] == "dark")
     #expect(store.state.settings["agentGrants"] == nil)
+    #expect(store.state.settings["cliControl"] == nil)
+    let after = ConfigSyncTests.values(try await adapter.extract(ConfigSyncTests.context()))
+    #expect(after["set:cliControl"] == nil)
     #expect(try Data(contentsOf: grants.file) == before)
   }
 }

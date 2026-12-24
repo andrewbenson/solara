@@ -1,76 +1,12 @@
-import asyncio
-import json
 import math
-import os
 import shutil
-import sys
-import time
 import unicodedata
-import urllib.error
-import urllib.request
-from urllib.parse import urlsplit, urlunsplit
-
-from solara_cli import browsing, identity, redact, terminal
-from solara_cli.endpoint import EndpointError, NOT_REACHABLE, resolve
-
-REQUEST_TIMEOUT = 10
-MAX_RESPONSE_BYTES = 16 * 1024 * 1024
-TOKEN_ONLY = "tab memory needs SolaraControl.json; --port, --ws and $SOLARA_CDP_URL are not supported"
 
 
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, _request, _file, _code, _message, _headers, _url):
-        return None
-
-
-def resolve_endpoint(args):
-    if args.port is not None or args.ws is not None or os.environ.get("SOLARA_CDP_URL"):
-        raise EndpointError(TOKEN_ONLY)
-    return resolve(data_dir=args.data_dir)
-
-
-async def read(endpoint):
-    if endpoint.explicit or not endpoint.active:
-        raise EndpointError(TOKEN_ONLY)
-    try:
-        return await browsing.run_bounded(fetch, endpoint, budget=REQUEST_TIMEOUT)
-    except browsing.OutOfTime:
-        raise EndpointError(f"tab memory timed out after {REQUEST_TIMEOUT:g}s") from None
-
-
-def fetch(endpoint, deadline):
-    parts = urlsplit(endpoint.active)
-    url = urlunsplit((parts.scheme, parts.netloc, "/solara/tabs", parts.query, ""))
-    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-    try:
-        with direct.open(url, timeout=max(0.001, deadline - time.monotonic())) as response:
-            raw = bytearray()
-            while True:
-                if time.monotonic() >= deadline:
-                    raise EndpointError("tab memory timed out")
-                chunk = response.read1(min(64 * 1024, MAX_RESPONSE_BYTES + 1 - len(raw)))
-                if not chunk:
-                    break
-                raw.extend(chunk)
-                if len(raw) > MAX_RESPONSE_BYTES:
-                    raise EndpointError("tab memory response is too large")
-        rows = json.loads(raw)
-    except EndpointError:
-        raise
-    except urllib.error.HTTPError as error:
-        error.close()
-        raise EndpointError(f"{NOT_REACHABLE} (tab memory is unavailable)") from None
-    except Exception:
-        raise EndpointError(f"{NOT_REACHABLE} (tab memory is unavailable)") from None
-    if not isinstance(rows, list) or any(not valid_row(row) for row in rows):
-        raise EndpointError("tab memory returned an invalid snapshot")
-    return rows
-
-
-def valid_row(row, identifier="targetId"):
+def valid_row(row):
     if not isinstance(row, dict):
         return False
-    if any(not isinstance(row.get(key), str) for key in (identifier, "title", "url", "profile")):
+    if any(not isinstance(row.get(key), str) for key in ("id", "title", "url", "profile")):
         return False
     if not isinstance(row.get("discarded"), bool) or "bytes" not in row:
         return False
@@ -153,30 +89,3 @@ def table(rows, full=False):
         for part in footer.split(" · "):
             lines.append(shorten(part, width))
     return "\n".join(lines)
-
-
-def run(args):
-    out = sys.stdout = redact.RedactingStream(sys.stdout)
-    err = sys.stderr = redact.RedactingStream(sys.stderr)
-    redact.install_log_redaction()
-    try:
-        try:
-            endpoint = resolve_endpoint(args)
-            rows = asyncio.run(read(endpoint))
-        except EndpointError as error:
-            sys.stderr.write(f"{identity.COMMAND}: {error}\n")
-            return 2
-        except KeyboardInterrupt:
-            sys.stderr.write(f"{identity.COMMAND} tabs: interrupted\n")
-            return 130
-        try:
-            text = json.dumps(rows, ensure_ascii=False, indent=2) if args.json else table(rows, args.full)
-            terminal.emit(text)
-            sys.stdout.flush()
-        except (TypeError, ValueError, OverflowError, OSError) as error:
-            sys.stderr.write(f"{identity.COMMAND} tabs: can't print the result ({error})\n")
-            return 1
-        return 0
-    finally:
-        out.drain()
-        err.drain()

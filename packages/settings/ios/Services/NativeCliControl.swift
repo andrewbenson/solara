@@ -13,28 +13,16 @@ final class NativeCliControl: AgentSettings {
   static let shared = NativeCliControl()
   static let document = "solara-cli.json"
   static let upgradeDelay: TimeInterval = 8
-  static let indicatorHold: TimeInterval = 3
 
   nonisolated static var active: Bool { NativeSettingsHandle.active }
 
-  private(set) var server: CliControlServer?
   private(set) var installing: String?
   private(set) var step: String?
   private(set) var installedVersion: String?
   private(set) var binPath: String?
   private(set) var error: String?
-  private(set) var indicatorShown = false {
-    didSet { showPill() }
-  }
-
   var topic: [String: Any] {
     var out: [String: Any] = ["installing": installing != nil]
-    if let server {
-      var entry: [String: Any] = ["state": server.state]
-      if let reason = server.reason { entry["reason"] = reason }
-      if let connections = server.connections { entry["connections"] = connections }
-      out["server"] = entry
-    }
     if let step { out["step"] = step }
     if let installedVersion { out["installedVersion"] = installedVersion }
     if let binPath { out["binPath"] = binPath }
@@ -61,16 +49,10 @@ final class NativeCliControl: AgentSettings {
     return state.profileOrder.compactMap { state.profiles[$0] }.filter { ProfileDataCleanup.validProfileId($0.id) }
   }
 
-  @ObservationIgnored private var sync = CliControlSync()
-  @ObservationIgnored private var activeTabSync = CliActiveTabSync()
-  @ObservationIgnored private var activeBrowsers = CliActiveTabBrowsers()
-  @ObservationIgnored private var sentTabProfiles: [String: String]?
-  @ObservationIgnored private var profileGeneration: Int?
   @ObservationIgnored private weak var store: Store?
   @ObservationIgnored private var subscription: Int?
   @ObservationIgnored private var ownership: UUID?
   @ObservationIgnored private var installed = false
-  @ObservationIgnored private var indicatorHide: DispatchWorkItem?
   @ObservationIgnored private var running: [([String: Any]) -> Void] = []
 
   private init() {
@@ -87,16 +69,12 @@ final class NativeCliControl: AgentSettings {
     ownership = owner
     bindAgents(store, isCurrent: isCurrent)
     subscription = store.subscribe { [weak self] commit in
-      let changed = commit.changes.settingsChanged.contains("cliControl") || commit.changes.settingsRemoved.contains("cliControl")
       DispatchQueue.main.async {
         guard let self, isCurrent(), self.ownership == owner else { return }
         if !commit.changes.profiles.isEmpty || commit.changes.lists.contains("profileOrder") { self.reconcileAgents(commit.state.profiles.values) }
         if !commit.changes.tabs.isEmpty || !commit.changes.windows.isEmpty { self.agents?.recheckPages() }
-        if changed { self.settingChanged() }
-        self.pushActiveTab()
       }
     }
-    settingChanged()
     DispatchQueue.main.asyncAfter(deadline: .now() + Self.upgradeDelay) { [weak self] in
       guard isCurrent(), let self, self.ownership == owner else { return }
       self.upgradeIfBehind()
@@ -111,15 +89,8 @@ final class NativeCliControl: AgentSettings {
     agentGrants = nil
     ownership = nil
     if let subscription { store?.unsubscribe(subscription) }
-    SolaraCoreServices.call("ac_cli_control", profile: "", args: ["on": false]) { @Sendable _ in }
     subscription = nil
     store = nil
-    sync = CliControlSync()
-    activeTabSync = CliActiveTabSync()
-    server = nil
-    sentTabProfiles = nil
-    profileGeneration = nil
-    updateIndicator()
   }
 
   private func bindAgents(_ store: Store, isCurrent: @escaping OwnedStoreStartup.IsCurrent) {
@@ -336,146 +307,6 @@ final class NativeCliControl: AgentSettings {
     _ = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
       MainActor.assumeIsolated { NativeCliControl.shared.agents?.stop() }
     }
-    CliPillIndicator.shared.onStop = { NativeCliControl.shared.stop() }
-    showPill()
-    SolaraCoreCliSidebar.setHandler { request in
-      MainActor.assumeIsolated { NativeCliControl.shared.sidebar(request) }
-    }
-    SolaraCoreEngineBridge.observe("cliControl") { @Sendable payload in
-      let status = CliControlServer(payload)
-      Task { @MainActor in NativeCliControl.shared.heard(status) }
-    }
-    observeActiveTabs()
-  }
-
-  private func sidebar(_ request: String) -> String {
-    do {
-      guard !SolaraCoreHost.safeMode else { throw CommandError("Sidebar control is disabled in safe mode.") }
-      guard NativeStoreHandle.ownsWorkspace, let store = NativeStoreHandle.store else {
-        throw CommandError("Sidebar control requires the native workspace.")
-      }
-      guard store.displayState.settings["cliControl"]?.bool == true else {
-        throw CommandError("Legacy access for solara exec is off in Settings > Agents > Terminal.")
-      }
-      return try store.cliSidebar(JSONValue.parse(request)).text()
-    } catch {
-      return JSONValue.object(["error": .string(String(describing: error))]).text()
-    }
-  }
-
-  private var settingOn: Bool { store?.displayState.settings.bool("cliControl") ?? false }
-
-  private func settingChanged() {
-    guard let owner = ownership, let call = sync.settingChanged(settingOn) else { return }
-    let args: [String: Any]? = switch call.call {
-    case .status: nil
-    case .set(let on): ["on": on]
-    }
-    SolaraCoreServices.call("ac_cli_control", profile: "", args: args) { @Sendable result in
-      let status = CliControlServer(result)
-      Task { @MainActor in
-        let cli = NativeCliControl.shared
-        guard cli.ownership == owner, WorkspaceWrites.store === cli.store else { return }
-        cli.settled(call.request, status)
-      }
-    }
-  }
-
-  private func settled(_ request: Int, _ status: CliControlServer) {
-    if sync.settled(request, status, settingOn: settingOn) { stop() }
-    adoptServer()
-  }
-
-  private func heard(_ status: CliControlServer) {
-    guard let store, WorkspaceWrites.store === store else { return }
-    if sync.event(status, settingOn: settingOn) { stop() }
-    adoptServer()
-  }
-
-  private func adoptServer() {
-    if server != sync.server { server = sync.server }
-    updateIndicator()
-    pushActiveTab()
-  }
-
-  private func observeActiveTabs() {
-    if let transaction = Self.stripTransaction(SolaraCoreTabStrip.allStrips) {
-      activeBrowsers = CliActiveTabBrowsers(snapshot: transaction)
-    }
-    SolaraCoreEventTaps.observers.append { [weak self] name, payload in
-      guard name == "tabStrip", let transaction = Self.stripTransaction(payload) else { return }
-      self?.activeBrowsers.receive(transaction)
-      self?.pushActiveTab()
-    }
-    TabPoolHost.shared.pageEventObservers.append { [weak self] _, name, _ in
-      if name == "onReady" || name == "onPageGone" || name == "onDiscarded" { self?.pushActiveTab() }
-    }
-  }
-
-  private static func stripTransaction(_ payload: [String: Any]) -> StripTransaction? {
-    guard let data = try? JSONSerialization.data(withJSONObject: payload), let json = try? JSONValue.parse(data) else { return nil }
-    return StripTransaction(json: json)
-  }
-
-  private func pushActiveTab() {
-    let serving = server?.state == "on" || server?.state == "starting"
-    var chromeId: Int?
-    if serving, let store, WorkspaceWrites.store === store {
-      let memory = store.memory.chromeTabs
-      let browsers = activeBrowsers.map(memory)
-      var sessionIds: [String: Int] = [:]
-      if SolaraCoreHost.responds(to: #selector(SolaraCoreHost.chromeTabId(browserId:))) {
-        for (key, browser) in browsers {
-          guard let bridgeId = Int32(exactly: browser) else { continue }
-          let id = Int(SolaraCoreHost.chromeTabId(browserId: bridgeId))
-          if id >= 0 { sessionIds[key] = id }
-        }
-      }
-      let names = cliTabProfileNames(store.state, sessionIds: sessionIds)
-      if sentTabProfiles != names || profileGeneration != server?.generation {
-        sentTabProfiles = names
-        profileGeneration = server?.generation
-        SolaraCoreServices.call("ac_cli_control", profile: "", args: ["tabProfiles": names]) { @Sendable _ in }
-      }
-      if let browserId = cliActiveBrowserId(store.state, browsers: browsers), let bridgeId = Int32(exactly: browserId),
-        SolaraCoreHost.responds(to: #selector(SolaraCoreHost.chromeTabId(browserId:)))
-      {
-        let id = Int(SolaraCoreHost.chromeTabId(browserId: bridgeId))
-        if id >= 0 { chromeId = id }
-      }
-    } else {
-      sentTabProfiles = nil
-      profileGeneration = nil
-    }
-    guard let args = activeTabSync.update(serverState: server?.state, chromeId: chromeId) else { return }
-    SolaraCoreServices.call("ac_cli_control", profile: "", args: args) { @Sendable _ in }
-  }
-
-  func stop() {
-    guard let store, WorkspaceWrites.store === store else { return }
-    _ = try? store.dispatch(Command("updateSettings", [["cliControl": false]]), origin: .native)
-  }
-
-  private func showPill() {
-    CliPillIndicator.shared.set(shown: indicatorShown, product: CliTool.product, command: CliTool.command)
-  }
-
-  private func updateIndicator() {
-    let on = server?.state == "on"
-    let connected = on && (server?.connections ?? 0) > 0
-    if connected || !on {
-      indicatorHide?.cancel()
-      indicatorHide = nil
-      if indicatorShown != connected { indicatorShown = connected }
-      return
-    }
-    guard indicatorShown, indicatorHide == nil else { return }
-    let hide = DispatchWorkItem { [weak self] in
-      self?.indicatorHide = nil
-      self?.indicatorShown = false
-    }
-    indicatorHide = hide
-    DispatchQueue.main.asyncAfter(deadline: .now() + Self.indicatorHold, execute: hide)
   }
 
   func install(reason: String, done: (([String: Any]) -> Void)? = nil) {

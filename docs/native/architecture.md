@@ -823,7 +823,7 @@ Timings in frames are measured from 30 fps recordings.
 | Appearance | 278 | Simple + app icon | `SettingsModel` (`appearance`, `addressBar`, `commandBarPlacement`, `pageScrollBars`, `spacesFollowAppearance`); app icon list from `AppIcon.swift` |
 | Search Engine | 165 | Medium | `SettingsModel` + custom engine add/edit sheet (`addCustomEngine` validation from `SolaraOmnibox`); extension-controlled engine from `ac_search_engines` |
 | Engines | 154 | Simple | `SettingsModel` (`pageEngine`, `websiteEngines`, `protectedVideoInWebKit`) |
-| Advanced | 155 | Simple + info | `SettingsModel`; CLI install and control (`CliInstaller.swift`, `ac_cli_control`); `SolaraCoreHost.engineInfo`; Widevine from `SolaraCoreServices.components` |
+| Advanced | 155 | Simple + info | `SettingsModel`; CLI installation (`CliInstaller.swift`); `SolaraCoreHost.engineInfo`; Widevine from `SolaraCoreServices.components` |
 | Privacy & Security | 366 | Data-heavy | Content blocker, site permissions, external app allowances, zoom levels and clear browsing data |
 | Keyboard Shortcuts | 197 | Medium | Menu item list from `Menus.swift` (direct), `settings.shortcuts` remaps, recorder control |
 | Passwords | 250 | Data-heavy, secrets | `SolaraCoreServices.listPasswords` / `unlockPasswords` (reauth) / `password` / `save` / `update` / `delete` / `neverSaveOrigins` / `exportPasswords`; CSV import via `SolaraImport` (`PasswordsCSV.swift`); password-autofill toggle via `boolPreference` |

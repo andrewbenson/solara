@@ -8,10 +8,7 @@ in Settings › Agents. Both start off, independently of installation. New norma
 start at Read. To change tabs, set both Terminal and the profile to Act or higher. Private windows are excluded.
 Use `solara tabs` or Copy Tab ID in a tab's context menu to get a Solara ID.
 
-The command, installer and build script live in `apps/cli`. Dependencies are pinned with hashes in
-`apps/cli/requirements.lock` (regenerate with `uv pip compile requirements.in --python-version 3.13
---python-platform aarch64-apple-darwin --generate-hashes --no-annotate --no-header -o requirements.lock`, then copy
-the pins into `pyproject.toml`).
+The command, installer and build script live in `apps/cli`.
 
 ## Access and commands
 
@@ -61,14 +58,6 @@ quit, installation and reopening progress, then the version and release link whe
 All three forms accept `--json` for a single result object on stdout. A current build exits 0. Open Solara first if the command exits 2.
 Development and unsigned builds cannot update through the command.
 
-### Legacy access
-
-The legacy DevTools switch in Agents > Terminal retains the existing `cliControl` preference. It starts off and preserves explicit choices.
-It grants broad browser access independently of agent permissions. The engine cannot limit
-a Python session by profile or distinguish it from other DevTools clients. The legacy connection is used by `exec`
-(including its helpers) and the Python MCP backend.
-Explicit test endpoints are separate. Socket commands never retry through DevTools.
-
 ### Socket commands
 
 Use `solara current url` or `solara current text` for piping. Truncated text warns on stderr.
@@ -99,7 +88,7 @@ or `--dry-run` to request a preview explicitly. Only `open`, `tab activate`, `wi
 Web URLs must use HTTP or HTTPS without credentials.
 
 The hidden `--raycast` prefix selects a separate grant for the [Raycast](../extras/raycast-solara/README.md)
-extension. It requires JSON and never uses the owner or legacy routes.
+extension. It requires JSON and uses only the Raycast grant.
 
 Page titles, URLs and text go to a terminal without control characters (`terminal.py`). Pipes and files get
 the exact text.
@@ -126,23 +115,11 @@ Developer requires separate approval for the app and profile. Page JavaScript ca
 
 ## Commands
 
-- `solara exec [CODE | -] [-f FILE] [--data-dir DIR] [--port N] [--ws URL] [--timeout S] [--json]` runs Python with
-  top-level `await`. In scope: `browser` (pydoll `Chrome`), `tab` (the page shown in Solara's last focused window,
-  from `GET /solara/active?token=…` on the token path, so it holds while the window is covered; `--port`/`--ws` test
-  servers fall back to visible and focused, else visible; with no page, as on New Tab, it's a placeholder that raises
-  `NoPageTab` on first use), `tabs` (http, https, about, data and blob pages, plus what `new_tab` opens, minus
-  the New Tab's prewarmed `about:blank`: on the token path every `about:blank` that isn't the active page, on test
-  servers the hidden ones),
-  `new_tab(url, background=True)`, `js(expression, tab=None)` (default: `tab`, else the last `new_tab`), `await pinned()`,
-  `await history(days=1, limit=200, profile=None, domains=False)` (see Browsing data), `By`, `Key`,
-  `asyncio`, pydoll's exports and its common exceptions. It prints the last expression's value. Exit 0 done, 1 the
-  code raised or timed out (default 300 s), 2 Solara can't be reached or closed the browser socket (it watches the
-  socket, so turning the setting off ends an idle run at once), 130 interrupted.
 - `solara profiles [--json]` lists normal profile IDs and names; `solara windows [--profile ID|NAME] [--json]`
   lists their windows. Both accept `--data-dir DIR` and exclude private profiles and windows.
 - `solara tabs [--profile ID|NAME] [--window ID] [--group ID] [--asleep|--awake] [--full] [--json]`
   lists Solara tab IDs, including sleeping tabs, without waking them. Filters combine. With agent access
-  or Legacy access enabled, use Copy Tab ID in the tab menu or command bar. The shortcut starts unassigned.
+  enabled, use Copy Tab ID in the tab menu or command bar. The shortcut starts unassigned.
   Private tabs have no copy action. A selection copies one ID per line.
 - `solara tabs --memory [--full] [--json]` adds available memory readings. The table shows sleeping tabs as
   `—` and unavailable readings as `?`. JSON keeps the Solara ID and exact byte counts.
@@ -170,43 +147,16 @@ Developer requires separate approval for the app and profile. Page JavaScript ca
   Claude Code, Codex and Cursor installations. Review the destination and files before installing or updating.
   Update replaces the whole folder, including edits. Remove deletes the skill folder. Both check the
   `SKILL.md` name header. An unrelated folder or symlink is left alone. No MCP registration is needed.
-- `solara mcp [--data-dir DIR] [--profiles A,B] [--allow-actions]` runs the legacy Python server for
-  Claude Code, Codex and Cursor. It requires “Legacy access for solara exec” and bypasses the Agents limits.
-  For per-app grants use Settings › Agents › Apps instead. The default tools list tab memory and the sidebar, read tab text/title/URL and screenshots, and read
-  history. `--allow-actions` adds background open, navigate, close, sidebar arrangement and a separate destructive
-  `delete_group` tool. Sidebar arrangement and group deletion support `dry_run`, which defaults to true.
-  `--profiles` limits profile visibility and action operands; scoped open is refused because the existing endpoint
-  cannot select a profile atomically. Results mark browser content untrusted and cap its size. Arbitrary `exec`
-  is never exposed. See [cli-mcp.md](cli-mcp.md) for schemas, limits and the threat model.
-- `solara mcp install --target claude-code|codex|cursor [--project] [--dry-run]` registers a read-only `solara mcp` entry and
-  prints its destination and entry. `--dry-run` previews without writing; changing an existing file first saves a
-  private sibling backup and prints its path. Claude Code uses `~/.claude.json` or project `.mcp.json`; Codex uses
-  `~/.codex/config.toml` or project `.codex/config.toml`; Cursor uses `~/.cursor/mcp.json` or project
-  `.cursor/mcp.json`. It preserves unrelated entries and refuses a different entry named `solara`. Install does
-  not enable control or actions. The `solara` executable must be on the client's PATH; clients keep their own
-  project trust and MCP approval rules. Existing customized entries are left for the user to edit. An existing
-  Codex inline `mcp_servers` table is refused when adding a subtable would require rewriting unrelated settings.
 - `solara scripts new|test|install|uninstall|list` writes, tests and installs userscripts (see Userscripts).
 - `solara bug [--no-open] [--json]` prints the running app’s issue link with the version, build, macOS,
   Mac model and layout. It never opens a page or submits the form.
-- `solara --version`, `solara --help`, `solara exec --help`, `solara scripts <command> --help`.
-
-`exec` never quits Solara: it refuses `browser.stop()`, and every WebSocket it opens checks each outgoing message (and
-refuses fragmented sends), so
-`Browser.close`, `Browser.crash` and `Browser.crashGpuProcess` never leave the process, whether sent one at a time, in
-an `execute_commands` batch (checked whole before anything is sent) or straight on the socket. On exit (normal, an
-exception or Ctrl-C) it closes only its own page and browser WebSockets. Its WebSockets always connect directly,
-ignoring `http_proxy`, `ws_proxy` and the like, so no proxy sees the token.
-
-Read-only MCP by default and excluding arbitrary `exec` from MCP are our recommendations. They are enforced by the
-Solara server; client trust and tool approval settings remain the user’s choice. Standalone `solara exec` stays
-available for terminal automation the user authorizes.
+- `solara --version`, `solara --help`, `solara scripts <command> --help`.
 
 ## Arranging the sidebar
 
 These commands follow the existing noun/verb style used by `scripts`. Use `solara sidebar [--json] [--data-dir DIR]`
 to list the native IDs of normal profiles, windows, tabs, groups and folders. These are the same canonical sidebar IDs used by
-`tabs --json` and `tab` actions; a DevTools `targetId` is a separate identifier. Sleeping tabs are included without waking them. Private profiles and windows
+`tabs --json` and `tab` actions. Sleeping tabs are included without waking them. Private profiles and windows
 are excluded from the inventory and refused as sources or destinations of every edit.
 
 Every edit below accepts `--dry-run`, `--json` and `--data-dir DIR`. Dry-run validates the same IDs and boundaries
@@ -250,36 +200,6 @@ navigation in that profile, using its cookies and session; it does not transfer 
 Sidebar commands use the local control socket. Listing needs Read and edits need Act, including previews.
 After a timeout or disconnect, inspect `solara sidebar` before repeating an edit whose outcome is unknown.
 
-## Browsing data
-
-For daily reports, `exec` has two helpers that read files in Solara's data dir. They're coroutines that run in a daemon
-thread with one 20 s deadline from the call (the session read, the snapshot, every SQLite connection through a
-progress handler that aborts past it, row fetching capped at 200,000), so the event loop and the browser socket stay
-live (`await history()`; a bare last expression is awaited anyway), `exec --timeout` returns promptly even if a call
-is stuck, and the worker deletes its temp snapshot in its own `finally`. At exit a hook sets a closing flag first
-(workers check it before making a temp folder and at every backup or copy step), waits up to 1 s for live workers,
-then deletes any temp folder still registered. The data dir is the token path's
-(`--data-dir`, `$SOLARA_DATA_DIR`, else the installed app's); with `--port`, `--ws` or `$SOLARA_CDP_URL` it's only
-`--data-dir` or `$SOLARA_DATA_DIR`, and without one they raise `BrowsingDataError`. Both run the same
-`SolaraControl.json` checks as the token path first (regular file, owned, 0600, live pid), so they work only while
-Solara runs with control on. Neither reads cookies, passwords, Login Data or Web Data.
-
-- `await pinned()` reads `<data dir>/session.json` and returns
-  one dict per pin: `title` (custom title first), `url` (else the pinned URL), `pinned_url`, `kind` (`favorite` for a
-  tile, `pinned` for a tab in a pinned folder), `folder`, `profile` (its name) and `parked` (pins of a profile no
-  window shows, from `parkedPins`). Pins mirrored across windows count once. Incognito profiles are skipped.
-- `await history(days=1, limit=200, profile=None, domains=False)` reads Chromium's `History` for each `Default` and
-  `Profile <id>` folder under `<data dir>/Chromium/` (never incognito, guest or system profiles; `profile` must be a
-  profile name or one of those folder names, never a path). Rows per URL, newest first: `url`, `title`, `visits` in
-  the window, `total_visits`, `last_visit` (ISO 8601, local time), `profile`. Only http(s) pages; subframe
-  navigations and hidden URLs are left out. `domains=True` rolls rows up per domain (`domain`, `visits`, `pages`,
-  `last_visit`, `top_title`, `profile`), most visited first. It never touches the live file for writing: it opens it
-  read-only (`mode=ro`) and copies it with SQLite's backup API into a private temp dir; the progress callback ends
-  the backup once 0.5 s have passed. Chromium keeps `History` exclusively locked while Solara runs, so that usually
-  fails, and it falls back to copying `History` plus its `-wal`/`-journal` (no symlinks, regular files only), checking
-  the copy opens, up to 3 tries. A copy taken mid-write can miss the last few visits. The copy checks the deadline
-  between 1 MB chunks.
-
 ## Userscripts
 
 `solara scripts` runs Violentmonkey-style userscripts written in TypeScript or JavaScript. Check imported scripts against the supported metadata and APIs below. Keys read from the `// ==UserScript==` block: `@name` (the id is its slug),
@@ -302,7 +222,7 @@ own folder tree; nothing may come from Solara's data dir (the `--data-dir`/`$SOL
 app's), even inside the tree. Both are decided by file identity (`st_dev`, `st_ino` of each ancestor after
 resolving symlinks), not by path spelling, since APFS is case-insensitive. A script directly in the home folder or
 `/` may import nothing. Otherwise the build fails
-before anything is injected or published, so a script can't bundle `SolaraControl.json` or other files and send
+before anything is injected or published, so a script can't bundle `AgentGrants.json` or other files and send
 them to a page. `data:` imports are allowed. The tarball ships esbuild in `solara_cli/bin/esbuild` and an installed
 CLI uses only that one; from the repo (`python -m solara_cli`) it falls back to
 `node_modules/@esbuild/darwin-arm64/bin/esbuild` in a parent folder of the package, then `esbuild` on PATH. It never
@@ -335,33 +255,17 @@ looks in the cwd.
 - `solara scripts uninstall NAME [--data-dir DIR]` removes by name or id. Only the master and Terminal switches
   are required, even after lowering levels to Off. Explicit removal is the way to stop an installed script.
 
-All four use the local control socket. They ignore `SOLARA_CDP_URL`, reject `--port` and `--ws` and never retry
-through DevTools. **Approved scripts are yours and keep running in normal profiles even if you turn agent access off entirely.**
-Safe mode pauses loading. On the first normal launch after upgrading, Solara keeps a previously loaded
-generation if Legacy access was on and the last matching status shows a loaded or disabled copy.
-Otherwise the files stay on disk and `scripts list` asks you to install them again. Enabling Legacy later
-does not approve them. Reinstall each script you want to run from its trusted source.
+These commands use the local control socket. Approved scripts keep running in normal profiles even
+when agent access is off. Safe mode pauses loading. Solara keeps existing approvals tied to the script contents.
+Older installations with only a load or disablement report keep their files on disk.
+Run `scripts list` to see which scripts need a one-time reinstall from a trusted source.
 
-### Test limits and the legacy runner
+### Test limits
 
 The page tool evaluates up to 16 KiB including the wrapper. A test after load cannot reproduce exact
 `@run-at` timing, early errors or cross-origin injection. Only existing accessible web frames participate,
 and child frame policy can prevent evaluation. The page can interfere with console and error capture.
 Installed scripts retain Chromium’s timing, frame and world rules.
-
-For a separately authorized comparison of those features with Legacy access enabled, save this as
-`compare.py` and use `solara exec -f compare.py --json` with the same data directory selected through
-`SOLARA_DATA_DIR`. This uses the original pre-navigation runner. Never use it to override a denial.
-
-```python
-from solara_cli.endpoint import data_root, require_control
-from solara_cli.scripts_test import run_test
-from solara_cli.userscript import build
-root = data_root()
-script = build("example.user.ts", sourcemap=True, data_dirs=[root])
-report = await run_test(script, "https://example.com/", require_control(root), None, 2, None, False)
-report.to_dict()
-```
 
 ### Install contract with the app
 
@@ -386,6 +290,7 @@ The data dir is `--data-dir`, else `$SOLARA_DATA_DIR`, else `~/Library/Applicati
    `published/` exists the new folder replaces it with `renamex_np(RENAME_SWAP)` and the old one is deleted, so the
    path never goes missing; a plain rename only when there's none. With no scripts left, `published/` is removed.
 4. Under the lock, the command sends the staged folder name, generation and SHA-256 digest to the app.
+   Installs also identify the script being installed. Every other script must keep its approved bytes, rules and order.
    Solara reads the stage independently, checks live access and records its approval in `ScriptApproval.json`
    alongside `AgentGrants.json`. Uninstall can only drop a script and retain identical code and rules, or
    remove the extension entirely. The CLI checks the receipt and files before replacing `published/`.
@@ -403,46 +308,6 @@ The data dir is `--data-dir`, else `$SOLARA_DATA_DIR`, else `~/Library/Applicati
    error, 3 when Solara didn't report in 10 s (the outcome is unknown; it may still be loading), and 0 with "loads on
    its next launch" when Solara quit or turned control off while it waited. A newer generation in `status.json` means
    another change replaced this one, and its result is printed.
-
-## How legacy DevTools finds Solara
-
-1. `--ws URL`, a browser WebSocket URL.
-2. `--port N`, a plain DevTools server on 127.0.0.1 (`/json/version`). For test servers only.
-3. `$SOLARA_CDP_URL`, like `--ws`.
-4. `<data dir>/Chromium/SolaraControl.json`, with `--data-dir` or `$SOLARA_DATA_DIR`, else the installed app's
-   `~/Library/Application Support/network.benson.solara/Chromium/SolaraControl.json`.
-
-The active-page route is `GET http://127.0.0.1:P/solara/active?token=<token>`: `{"targetId": "<id>"}`, or `null` when
-New Tab or a Solara view is showing; anything else is a 404. The CLI calls it directly (no proxy, no Origin header)
-with the token redacted like everywhere else, and falls back to the visibility check if it fails.
-
-The tabs route is `GET http://127.0.0.1:P/solara/tabs?token=<token>`. It returns a JSON list; each entry has
-`targetId` (DevTools target ID), `title`, `url`, `profile` (display name), `discarded` (boolean), and `bytes`
-(private footprint in bytes, or null for a sleeping tab or an unavailable reading). It uses the same resource
-attribution and exclusive-process fallback as the sidebar hover card's `ac_tabs_memory`, rather than JS heap
-size or a renderer-process total assigned to every tab. Shared resources and missing readings mean the footer is
-the sum of tab readings, not the whole browser's memory. Measurements can change between requests.
-
-This route has the same token, GET-only, no-Origin and loopback restrictions as `/solara/active` and is unavailable
-on a plain DevTools server. It exposes metadata for every actual normal-profile tab, including file and Chrome
-pages, without granting script access to those pages. It does not enumerate extension workers, subframes or
-internal helper windows. The CLI sends no Origin, bypasses proxies, refuses redirects, validates responses, and
-redacts the token; an error never falls back to another inventory. The legacy `tab_memory()` helper preserves complete
-titles and URLs, which can contain sensitive page information, while the text table removes terminal control
-characters and shortens fields for display.
-
-The standalone `solara tabs --memory` command uses the control socket and Solara IDs.
-The app writes `SolaraControl.json` when Legacy access is on:
-`{"port":P,"browser":"/devtools/browser/<guid>","token":"…","pid":…,"generation":N}`. The CLI opens it without
-following links and trusts it only when it's a regular file the user owns, mode 0600, and `pid` is alive. It connects
-to `ws://127.0.0.1:P<browser>?token=<token>`; pydoll keeps the query on every `/devtools/page/<id>` URL, so page
-sockets carry the token too. A missing, stale or unsafe file, or a refused connection, prints one line and exits 2:
-`Solara isn't running, or "Legacy access for solara exec" is off in Settings.` There's no port scanning and no
-`/json` fallback on this path. The token never reaches the output: stdout and stderr are redacted as a stream (a token
-split across writes is held back until it's complete), and so are log records and everything a logging handler
-formats, tracebacks included. pydoll's loggers stay at ERROR. The stream holds back only a tail that could start a
-registered token and releases everything on `flush()`, at exit and on SIGTERM or SIGHUP (exit 143). A token printed in
-two parts with an explicit flush between them gets through; that gap is accepted.
 
 ## Install and upgrade
 
@@ -484,7 +349,7 @@ updates itself.
 ## Build and release
 
 `apps/cli/scripts/build.sh <version> <out dir>` writes `solara-cli-<version>-macos-arm64.tar.gz` and its `.sha256`:
-python-build-standalone CPython 3.13 (release and sha256 pinned in the script), the locked dependencies and
+python-build-standalone CPython 3.13 (release and sha256 pinned in the script) and
 `solara_cli` in its site-packages, pruned of tests, idlelib, Tk, ensurepip, the unused libpython dylib and
 `__pycache__`, plus `bin/solara`, an sh launcher that resolves its links and runs `python3 -I -m solara_cli`, and
 esbuild (the npm `@esbuild/darwin-arm64` tarball, version, sha256 and sha512 pinned in the script) in
@@ -507,16 +372,11 @@ tarball and its `.sha256`.
 
 ## Test
 
-Never against the real home. A hidden instance's plain DevTools port works with `--port`:
+Use hidden scratch profiles for the command and sidebar drivers in [testing.md](testing.md).
+They grant access to Terminal in the scratch profile. The test harness uses a debugging port for
+its own probes. Exercise scripts with Terminal and each normal profile at Developer.
 
-```sh
-scripts/agent/ac launch <Solara.dev.app> --data <absolute-workbench-dir>/data --onboarded
-solara exec --port <port> 't = await new_tab("https://example.com"); await t.title()'
-scripts/agent/ac quit <absolute-workbench-dir>/data
-```
-
-The `SolaraControl.json` path needs the app's token server: Chrome's plain server accepts `?token=` on the browser
-socket but answers 500 on page sockets with a query. For the installer, set `$SCRATCH` to an absolute
+For the installer, set `$SCRATCH` to an absolute
 workbench task directory first:
 
 ```sh
@@ -529,10 +389,3 @@ HOME="$SCRATCH/cli-home" "$SCRATCH/cli-home/.local/bin/solara" skills install --
 Solara's tarball installs with `--product Solara --repo andrewbenson/solara`, which makes `~/.local/bin/solara`
 under that `HOME`. `apps/cli/tests/test_identity.py` covers the current product, verbatim skill installation and
 the Solara installer: `PYTHONPATH=apps/cli python3 -m unittest discover -s apps/cli/tests`.
-
-Exercise scripts in a hidden scratch instance with both access switches on, Terminal and all normal
-profiles at Developer, and Legacy access off. For the separate
-legacy runner comparison use the token server with Legacy access enabled and no remote debugging port.
-Run the portable tests from the repository root with `PYTHONPATH=apps/cli python3 -m unittest discover -s apps/cli/tests`.
-The sidebar and command drivers (`cli-sidebar-test.mjs` and `cli-commands-test.mjs` in `apps/browser/scripts`)
-still enable the legacy token server. They do not grant Terminal access or verify the current socket commands.

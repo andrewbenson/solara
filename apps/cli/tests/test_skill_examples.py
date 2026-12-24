@@ -26,5 +26,5 @@ class SkillExamples(unittest.TestCase):
                     if args.command == "start":
                         self.assertTrue(args.background)
                         self.assertFalse(hasattr(args, "control_command"))
-                    elif args.command != "exec":
+                    else:
                         adapters.arguments_for(commands.TABLE[args.control_command], args)

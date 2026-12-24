@@ -96,15 +96,15 @@ struct ControlWire {
     for (name, access) in Self.appCommands {
       let kind = name == "quit" || name == "restart" ? "lifecycle" : "update"
       guard let row = catalog[name], row["ownerOnly"] == true, row["access"]?.string == access.rawValue,
-        row["result"]?.string == kind, row["socket"] == true, row["requiresExec"] == nil else { throw ControlRefusal.unsupported }
+        row["result"]?.string == kind, row["socket"] == true else { throw ControlRefusal.unsupported }
     }
     handlers = catalog.filter { ControlHandler(rawValue: $0.key) != nil || Self.appCommands[$0.key] != nil }
     for handler in ControlHandler.allCases {
-      guard let row = handlers[handler.rawValue], row["socket"] == true || (handler.pageTool && row["socket"] == false), row["ownerOnly"] == (handler.ownerOnly ? true : nil), row["requiresExec"] == nil,
+      guard let row = handlers[handler.rawValue], row["socket"] == true || (handler.pageTool && row["socket"] == false), row["ownerOnly"] == (handler.ownerOnly ? true : nil),
         row["access"]?.string == handler.minimum.rawValue else { throw ControlRefusal.unsupported }
     }
     for name in ["current_url", "current_text"] {
-      guard let row = catalog[name], row["access"] == "read", row["ownerOnly"] == nil, row["requiresExec"] == nil,
+      guard let row = catalog[name], row["access"] == "read", row["ownerOnly"] == nil,
         row["result"]?.string == String(name.dropFirst(8)),
         row["inputSchema"]?["properties"]?.object?.isEmpty == true, row["inputSchema"]?["required"] == []
       else { throw ControlRefusal.unsupported }

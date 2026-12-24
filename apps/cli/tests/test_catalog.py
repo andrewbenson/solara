@@ -1,6 +1,6 @@
 import unittest
 
-from solara_cli import commands, mcp_tools
+from solara_cli import commands
 
 
 class Catalog(unittest.TestCase):
@@ -14,7 +14,7 @@ class Catalog(unittest.TestCase):
             close_tab reload_tab duplicate_tab mute_tab sleep_tab close_duplicates sleep_idle
             sidebar_edit delete_group new_window close_window move_tab switch_profile
             list_bookmarks add_bookmark remove_bookmark pin_tab unpin_tab list_downloads
-            cancel_download config_get config_list config_set bug exec
+            cancel_download config_get config_list config_set bug
         """
         self.assertLessEqual(set(expected.split()), rows.keys())
         for row in rows.values():
@@ -34,8 +34,8 @@ class Catalog(unittest.TestCase):
         rows = commands.TABLE
         self.assertEqual({name: row["access"] for name, row in rows.items() if row.get("ownerOnly")},
                          {"scripts_test": "developer", "scripts_install": "developer", "scripts_uninstall": "off", "scripts_list": "read",
-                          "config_get": "read", "config_list": "read", "config_set": "act", "bug": "read", "exec": "act", "update_check": "read", "update": "act", "update_restart": "act", "update_status": "read", "quit": "act", "restart": "act"})
-        self.assertEqual({name for name, row in rows.items() if row.get("requiresExec")}, {"exec"})
+                          "config_get": "read", "config_list": "read", "config_set": "act", "bug": "read", "update_check": "read", "update": "act", "update_restart": "act", "update_status": "read", "quit": "act", "restart": "act"})
+        self.assertNotIn("exec", rows)
 
     def test_visibility(self):
         tools = {tool["name"]: tool for tool in commands.tools(True)}
@@ -47,14 +47,5 @@ class Catalog(unittest.TestCase):
         self.assertFalse(tools["open_tab"]["annotations"]["destructiveHint"])
         self.assertTrue(tools["delete_group"]["annotations"]["destructiveHint"])
         self.assertNotIn("group.delete", tools["sidebar_edit"]["inputSchema"]["properties"]["operation"]["enum"])
-        legacy = mcp_tools.tools(True)
-        self.assertEqual(len(legacy), 11)
         self.assertTrue(tools["delete_folder"]["annotations"]["destructiveHint"])
         self.assertNotIn("folder.delete", tools["sidebar_edit"]["inputSchema"]["properties"]["operation"]["enum"])
-        for tool in legacy:
-            full = tools[tool["name"]]
-            self.assertEqual(tool["annotations"], full["annotations"])
-            for key, schema in tool["inputSchema"]["properties"].items():
-                self.assertEqual(schema, full["inputSchema"]["properties"][key])
-        self.assertEqual(next(t for t in legacy if t["name"] == "open_tab")["inputSchema"]["required"], ["url"])
-        self.assertEqual(next(t for t in legacy if t["name"] == "open_tab")["inputSchema"]["properties"].keys(), {"url"})

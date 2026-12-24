@@ -4,7 +4,6 @@
   "private": true,
   "description": "Chrome framework and native browser services",
   "scripts": {
-    "test": "sh scripts/test-native.sh && node --test tests/page-calls.test.mjs scripts/write-engine-pair.test.mjs scripts/ubol-converter.test.mjs scripts/ubol-cosmetics.test.mjs scripts/ubol-release.test.mjs scripts/ubo.test.mjs",
-    "test:cli-sidebar": "sh scripts/test-cli-sidebar.sh"
+    "test": "sh scripts/test-native.sh && node --test tests/page-calls.test.mjs scripts/write-engine-pair.test.mjs scripts/ubol-converter.test.mjs scripts/ubol-cosmetics.test.mjs scripts/ubol-release.test.mjs scripts/ubo.test.mjs"
   }
 }

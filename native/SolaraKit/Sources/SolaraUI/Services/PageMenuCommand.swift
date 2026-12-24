@@ -82,7 +82,7 @@ public struct BrowserMenuContext {
     if window?.isSmall == true, Self.unavailableInLittleSolara.contains(command) { row.enabled = false }
     switch command {
     case "copyTabId":
-      row.enabled = window?.incognito == false && page.map { !Ids.isIncognitoProfile($0.profileId) } == true && TabMenuPlan.allowsCopyID(state)
+      row.enabled = window?.incognito == false && page.map { !Ids.isIncognitoProfile($0.profileId) } == true && TabMenuPlan.agentsEnabled
     case "back": row.enabled = window != nil && back
     case "forward": row.enabled = window != nil && forward
     case "stop": row.enabled = row.enabled == true && loading

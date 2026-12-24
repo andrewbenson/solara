@@ -225,7 +225,7 @@ try {
     const cold = join(data, "Chromium", "Profile cold");
     const workspace = session({
       profiles: ["Personal", "Cold"],
-      settings: { loadAllProfilesAtLaunch: true, cliControl: false },
+      settings: { loadAllProfilesAtLaunch: true },
     });
     {
       const app = await start(data, {

@@ -5,6 +5,12 @@ public struct Settings: Sendable, Hashable {
   public init(values: JSONObject, fileLayer: SettingsFileLayer? = nil) {
     var values = values
     values.removeValue(forKey: SettingsFileLayer.replicaKey)
+    values.removeValue(forKey: "cliControl")
+    for key in Self.bookkeepingKeys {
+      if let keys = values[key]?.array, keys.contains("cliControl") {
+        values[key] = .array(keys.filter { $0 != "cliControl" })
+      }
+    }
     self.values = values
     self.fileLayer = fileLayer
   }
@@ -73,7 +79,6 @@ public struct Settings: Sendable, Hashable {
     "extensionSidePanelWidth": 360,
     "showFullUrl": false,
     "allowJavaScriptFromAppleEvents": false,
-    "cliControl": false,
     "bookmarksBar": "never",
     "hideBookmarksBarImport": false,
     "appearance": "auto",

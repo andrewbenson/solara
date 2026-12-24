@@ -23,16 +23,12 @@ class Product(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.home, True)
 
     def test_help_names_the_product_and_command(self):
-        for command in (["exec"], ["scripts"], ["scripts", "test"], ["scripts", "install"], ["skills", "install"]):
+        for command in (["tabs"], ["scripts"], ["scripts", "test"], ["scripts", "install"], ["skills", "install"]):
             out = io.StringIO()
             with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
                 cli.build_parser().parse_args([*command, "--help"])
             self.assertIn(f"usage: {identity.COMMAND} {' '.join(command)}", out.getvalue())
             self.assertIn(identity.PRODUCT, out.getvalue())
-        self.assertIn(f"Run Python against the running {identity.PRODUCT}", cli.EXEC_DESCRIPTION)
-        self.assertIn(f"{identity.COMMAND} exec 'await tab.title()'", cli.EXEC_DESCRIPTION)
-        self.assertIn("SolaraControl.json", cli.EXEC_EPILOG)
-        self.assertIn("$SOLARA_DATA_DIR", cli.EXEC_EPILOG)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             cli.main(["--version"])

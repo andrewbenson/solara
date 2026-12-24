@@ -71,7 +71,6 @@ final class FakeEnginesServices: EnginesServices {
 @MainActor
 @Observable
 final class FakeAdvancedServices: AdvancedServices {
-  var cliServer: CliServerStatus? = CliServerStatus(state: "off")
   var cliInstall = CliInstallState(installedVersion: "0.3.0", binPath: "/usr/local/bin/solara")
   var opened: [String] = []
   var resets = 0
@@ -133,11 +132,6 @@ struct SimplePanesTests {
     }
     for installed: Bool? in [false, true, nil] {
       #expect(PasswordsText.managerAppsNote(appName: "Solara", inApplicationsFolder: installed).count <= 90)
-    }
-    for on in [false, true] {
-      for status: CliServerStatus? in [nil, CliServerStatus(state: "off"), CliServerStatus(state: "external"), CliServerStatus(state: "on", connections: 0), CliServerStatus(state: "on", connections: 1), CliServerStatus(state: "on", connections: 2)] {
-        #expect(AdvancedPaneModel.serverNote(on: on, server: status).count <= 90)
-      }
     }
     for state in [CliInstallState(), CliInstallState(installing: true), CliInstallState(installing: true, step: "copying"), CliInstallState(installedVersion: "1"), CliInstallState(installedVersion: "1", binPath: "/usr/local/bin/solara")] {
       #expect(AdvancedPaneModel.describeInstall(state).count <= 90)
@@ -223,9 +217,6 @@ struct SimplePanesTests {
   }
 
   @Test func advancedNotesMatchRN() {
-    #expect(AdvancedPaneModel.serverNote(on: true, server: CliServerStatus(state: "on", connections: 2)) == "Connected now: 2 sessions.")
-    #expect(AdvancedPaneModel.serverNote(on: true, server: CliServerStatus(state: "on", connections: 0)) == "On. Nothing is connected.")
-    #expect(AdvancedPaneModel.serverNote(on: false, server: CliServerStatus(state: "external")).hasPrefix("This instance already"))
     #expect(AdvancedPaneModel.describeInstall(CliInstallState(installing: true, step: "copying")) == "Installing (copying)…")
     #expect(AdvancedPaneModel.describeInstall(CliInstallState(installedVersion: "1")) == "Version 1 is installed.")
     #expect(AdvancedPaneModel.describeInstall(CliInstallState()) == "Not installed.")

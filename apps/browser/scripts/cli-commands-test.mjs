@@ -1,6 +1,7 @@
+import { acceptanceProbe } from "../../../scripts/lib/acceptance-probe.mjs";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, renameSync, writeFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,7 +11,7 @@ import { frontApp, launch, reporter, session, sleep } from "../../../scripts/lib
 const args = process.argv.slice(2);
 const appArg = args.find((arg) => !arg.startsWith("--"));
 if (!appArg) {
-  console.error("usage: node cli-commands-test.mjs <Solara.dev app> --scratch=/absolute/path [--python=/path/to/python] [--keep-data]\n\nExercises terminal inventories, filters, find/history, background open and explicit unsupported-action refusals in a hidden token-control fixture.");
+  console.error("usage: node cli-commands-test.mjs <Solara.dev app> --scratch=/absolute/path [--python=/path/to/python] [--keep-data]\n\nExercises terminal inventories, filters, find/history, background open and permission refusals in a hidden Terminal fixture.");
   process.exit(2);
 }
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -19,7 +20,7 @@ const scratchRoot = args.find((arg) => arg.startsWith("--scratch="))?.slice(10);
 assert.ok(scratchRoot && isAbsolute(scratchRoot), "--scratch must be an absolute path");
 assert.equal(execFileSync("/usr/libexec/PlistBuddy", ["-c", "Print CFBundleIdentifier", join(resolve(appArg), "Contents/Info.plist")], { encoding: "utf8", timeout: 5000 }).trim(), "network.benson.solara.dev");
 mkdirSync(scratchRoot, { recursive: true });
-const scratch = mkdtempSync(join(scratchRoot, "cli-commands-"));
+const scratch = mkdtempSync(join(scratchRoot, "c"));
 const data = join(scratch, "data");
 const keep = args.includes("--keep-data");
 process.env.TMPDIR = scratch;
@@ -35,18 +36,34 @@ const server = createServer((req, res) => {
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const url = (name) => `http://127.0.0.1:${server.address().port}/${name}`;
+const workId = "p-work-1";
 const fixture = session({
-  profiles: ["Personal", "Work"],
-  windows: [{ id: "w1", activeTabIds: { default: "a" } }, { id: "w2", profileId: "work", activeTabIds: { work: "work-tab" } }, { id: "w3", activeTabIds: { default: "z" } }],
+  profiles: ["Personal", { id: workId, name: "Work" }],
+  windows: [{ id: "w1", activeTabIds: { default: "a" } }, { id: "w2", profileId: workId, activeTabIds: { [workId]: "work-tab" } }, { id: "w3", activeTabIds: { default: "z" } }],
   tabs: [
     { id: "a", url: url("alpha"), title: "CLI fixture alpha" },
     { id: "duplicate", url: url("alpha"), title: "CLI fixture duplicate" },
     { id: "pin", url: url("pinned"), pinned: true, pinnedUrl: url("pinned"), title: "CLI fixture pinned" },
-    { id: "work-tab", windowId: "w2", profileId: "work", url: url("work"), title: "CLI fixture work" },
+    { id: "work-tab", windowId: "w2", profileId: workId, url: url("work"), title: "CLI fixture work" },
     { id: "z", windowId: "w3", url: url("third"), title: "CLI fixture third" },
   ],
-  settings: { cliControl: true },
 });
+const access = async (enabled) => {
+  const key = join(data, "Control", "cli.key");
+  const deadline = Date.now() + 12000;
+  while (enabled && !existsSync(key) && app.alive && Date.now() < deadline) await sleep(100);
+  assert.ok(existsSync(key));
+  const file = join(data, "AgentGrants.json");
+  const policy = JSON.parse(readFileSync(file, "utf8"));
+  if (enabled) {
+    policy.clients.terminal.cap = "act";
+    for (const profile of Object.values(policy.profiles)) profile.level = "act";
+  } else delete policy.clients.terminal;
+  writeFileSync(file + ".next", JSON.stringify(policy), { mode: 0o600, flag: "wx" });
+  renameSync(file + ".next", file);
+  while (!enabled && existsSync(key) && app.alive && Date.now() < deadline) await sleep(100);
+  assert.equal(existsSync(key), enabled);
+};
 const invoke = async (words, { json = true, code = 0 } = {}) => {
   assert.ok(!app || app.alive, "Solara instance exited");
   const remaining = deadline - Date.now();
@@ -55,7 +72,7 @@ const invoke = async (words, { json = true, code = 0 } = {}) => {
   try {
     result = await execute(python, ["-B", "-m", "solara_cli", ...words, "--data-dir", data, ...(json ? ["--json"] : [])], {
       cwd: root,
-      env: { ...process.env, PYTHONPATH: join(root, "apps/cli"), PYTHONDONTWRITEBYTECODE: "1", SOLARA_CDP_URL: "", SOLARA_DATA_DIR: data, TMPDIR: scratch },
+      env: { ...process.env, PYTHONPATH: join(root, "apps/cli"), PYTHONDONTWRITEBYTECODE: "1", SOLARA_DATA_DIR: data, TMPDIR: scratch },
       timeout: Math.min(20_000, remaining),
       maxBuffer: 4 * 1024 * 1024,
     });
@@ -69,7 +86,10 @@ const invoke = async (words, { json = true, code = 0 } = {}) => {
     return result.stderr;
   }
   assert.equal(result.stderr, "", words.join(" "));
-  return json ? JSON.parse(result.stdout) : result.stdout;
+  if (!json) return result.stdout;
+  const resultObject = JSON.parse(result.stdout);
+  const key = words[0] === "find" ? "matches" : words[0];
+  return resultObject[key] ?? resultObject;
 };
 const poll = async (read, accepts, what, milliseconds = 10_000) => {
   const end = Math.min(deadline, Date.now() + milliseconds);
@@ -87,11 +107,12 @@ const state = async () => {
   return { windows: Object.values(s.windows).map(({ id, profileId, tabIds, activeTabIds }) => ({ id, profileId, tabIds, activeTabIds })), tabs: Object.values(s.tabs).map(({ id, windowId, profileId, url, muted, pinned, customTitle, unloaded }) => ({ id, windowId, profileId, url, muted, pinned, customTitle, unloaded })), groups: s.groups };
 };
 try {
-  app = await launch(resolve(appArg), { data, control: true, session: fixture, onboarded: true, keepData: true, probe: true, env: { TMPDIR: scratch } });
+  app = await launch(resolve(appArg), { data, session: fixture, onboarded: true, keepData: true, probe: true, env: { TMPDIR: scratch, SOLARA_TEST_AGENTS: "1" } });
+  await access(true);
   rep.log(`instance pid ${app.pid}; data ${data}`);
   await rep.check("inventories return canonical sidebar IDs and filter profiles/windows", async () => {
     const profiles = await invoke(["profiles"]);
-    assert.deepEqual(new Set(profiles.map((row) => row.id)), new Set(["default", "work"]));
+    assert.deepEqual(new Set(profiles.map((row) => row.id)), new Set(["default", workId]));
     const windows = await invoke(["windows", "--profile", "Work"]);
     assert.deepEqual(windows.map((row) => row.id), ["w2"]);
     const rows = await invoke(["tabs"]);
@@ -100,15 +121,27 @@ try {
     const thirdWindow = await invoke(["tabs", "--window", "w3"]);
     assert.ok(thirdWindow.some((row) => row.id === "z"));
     assert.ok(thirdWindow.every((row) => row.windowId === "w3"));
-    const workTabs = await invoke(["tabs", "--profile", "work"]);
+    const workTabs = await invoke(["tabs", "--profile", workId]);
     assert.ok(workTabs.some((row) => row.id === "work-tab"));
-    assert.ok(workTabs.every((row) => row.profileId === "work"));
+    assert.ok(workTabs.every((row) => row.profileId === workId));
     const grouped = await invoke(["group", "create", "CLI group", "--tabs", "a", "duplicate"]);
     assert.deepEqual(new Set((await invoke(["tabs", "--group", grouped.id, "--window", "w1"])).map((row) => row.id)), new Set(["a", "duplicate"]));
-    assert.match(await invoke(["tabs", "--group", "missing"], { code: 1 }), /missing|ambiguous|group/i);
-    for (const flag of ["--awake", "--asleep"]) assert.match(await invoke(["tabs", flag], { code: 1 }), /requires|mapping|canonical/i);
-    const memory = await invoke(["tabs", "--memory"]);
-    assert.ok(memory.some((row) => row.url === url("alpha") && row.targetId));
+    assert.deepEqual(await invoke(["tabs", "--group", "missing"]), []);
+    const awake = await invoke(["tabs", "--awake"]);
+    const asleep = await invoke(["tabs", "--asleep"]);
+    assert.ok(awake.every(row => !row.asleep) && asleep.every(row => row.asleep));
+    assert.deepEqual([...awake, ...asleep].map(row => row.id).sort(), rows.map(row => row.id).sort());
+    const driver = acceptanceProbe(() => app);
+    const browser = await poll(() => driver.browserOf("a"), Boolean, "alpha browser");
+    const id = await driver.engine("chromeTabId", browser);
+    assert.ok(Number.isInteger(id) && id >= 0);
+    const sample = async () => JSON.parse(await driver.engine("engineCall", "ac_tabs_memory", "", JSON.stringify({ tabIds: [id] }))).tabs.find(row => row.tabId === id)?.bytes;
+    await poll(async () => {
+      const before = await sample();
+      const memory = await invoke(["tabs", "--memory"]);
+      const row = memory.find(item => item.id === "a" && item.url === url("alpha"));
+      return before > 0 && row?.bytes === before && await sample() === before;
+    }, Boolean, "CLI memory agrees with ac_tabs_memory", 30000);
     assert.match(await invoke(["tabs"], { json: false }), /a|alpha/);
   });
   await rep.check("find combines selected sources and history respects profiles", async () => {
@@ -117,14 +150,14 @@ try {
     assert.ok(tabs.every((row) => row.source === "tab"));
     const pins = await invoke(["find", "pinned", "--pins"]);
     assert.ok(pins.some((row) => row.url === url("pinned") && row.source === "pin"));
-    const history = await poll(() => invoke(["history", "--days", "1", "--limit", "500"]), (rows) => rows.some((row) => row.profile === "Personal" && row.url === url("alpha")) && rows.some((row) => row.profile === "Work" && row.url === url("work")), "fixture history", 45_000);
+    const history = await poll(() => invoke(["history", "--days", "1", "--limit", "500"]), (rows) => rows.some((row) => row.profileId === "default" && row.url === url("alpha")) && rows.some((row) => row.profileId === workId && row.url === url("work")), "fixture history", 45_000);
     assert.ok(history.length <= 500);
     const scoped = await invoke(["history", "work", "--profile", "Work", "--limit", "500"]);
-    assert.ok(scoped.length && scoped.every((row) => row.profile === "Work"));
-    const domains = await invoke(["history", "--domains", "--profile", "work"]);
+    assert.ok(scoped.length && scoped.every((row) => row.profileId === workId));
+    const domains = await invoke(["history", "--domains", "--profile", workId]);
     assert.ok(domains.some((row) => row.domain === "127.0.0.1" && row.visits > 0));
     const found = await invoke(["find", "work", "--history", "--profile", "Work"]);
-    assert.ok(found.length && found.every((row) => row.source === "history" && row.profile === "Work"));
+    assert.ok(found.length && found.every((row) => row.source === "history" && row.profileId === workId));
   });
   await rep.check("background open succeeds and unsupported destinations are refused", async () => {
     const selection = async () => {
@@ -133,22 +166,22 @@ try {
     };
     const selectedBefore = await selection();
     const opened = await invoke(["open", url("opened")]);
-    assert.equal(typeof opened.targetId, "string");
-    assert.equal(opened.background, true);
-    await poll(() => invoke(["tabs"]), (rows) => rows.some((row) => row.url === url("opened")), "opened canonical tab");
+    assert.equal(typeof opened.id, "string");
+    assert.equal(opened.success, true);
+    await poll(() => invoke(["tabs"]), (rows) => rows.some((row) => row.id === opened.id && row.url === url("opened") && !row.active), "opened canonical tab");
     assert.deepEqual(await selection(), selectedBefore, "background open changed the selected tab or profile");
     assert.notEqual(frontApp()?.pid, app.pid, "hidden instance became frontmost");
     const before = await state();
-    for (const flags of [["--profile", "Work"], ["--window", "w3"]]) {
-      assert.match(await invoke(["open", url("forbidden"), ...flags], { code: 1 }), /unsupported|cannot|unavailable|support|select/i);
+    for (const flags of [["--profile", "missing"], ["--window", "missing"]]) {
+      assert.match(await invoke(["open", url("forbidden"), ...flags], { code: 2 }), /unavailable/i);
       assert.deepEqual(await state(), before);
     }
   });
-  await rep.check("canonical actions fail clearly when the app lacks a safe target join", async () => {
+  await rep.check("canonical actions refuse unavailable tabs without changing state", async () => {
     for (const action of ["activate", "close", "reload", "duplicate", "mute", "sleep"]) {
       const before = await state();
-      const error = await invoke(["tab", action, "a"], { code: 1 });
-      assert.match(error, /requires|unsupported|cannot|unavailable|support|mapping|target|join|focus/i);
+      const error = await invoke(["tab", action, "missing"], { code: 2 });
+      assert.match(error, /unavailable/i);
       assert.deepEqual(await state(), before, `${action} refusal mutated sidebar state`);
     }
   });
@@ -158,11 +191,14 @@ try {
     assert.equal(preview.dryRun, true);
     assert.deepEqual(await state(), before);
     assert.deepEqual(preview.ids, []);
-    assert.match(await invoke(["tab", "close-duplicates", "--dry-run"], { code: 1 }), /requires|unsupported|mapping|target|join/i);
-    assert.match(await invoke(["tab", "close-duplicates"], { code: 1 }), /requires|unsupported|cannot|unavailable|support|mapping|target|join|focus/i);
-    assert.deepEqual(await state(), before);
-    assert.match(await invoke(["tab", "sleep-idle", "--minutes", "30"], { code: 1 }), /requires|unsupported|cannot|unavailable|support|idle/i);
-    assert.deepEqual(await state(), before);
+    for (const action of ["close-duplicates", "sleep-idle"]) {
+      const plan = await invoke(["tab", action]);
+      assert.equal(plan.dryRun, true);
+      assert.deepEqual(await invoke(["tab", action, "--dry-run"]), plan);
+      assert.deepEqual(await state(), before);
+      await invoke(["tab", action, "--window", "missing", "--apply"], { code: 2 });
+      assert.deepEqual(await state(), before);
+    }
   });
   await rep.check("private profile/window/tab IDs stay absent from convenience listings", async () => {
     const privateState = await app.probe("driver.b", { action: "privateFixtureWindow", windowId: "w1", url: url("private") });
@@ -170,11 +206,23 @@ try {
     assert.ok(!(await invoke(["profiles"])).some((row) => row.id === privateState.profileId));
     assert.ok(!(await invoke(["windows"])).some((row) => row.id === privateState.windowId));
     assert.ok(!(await invoke(["tabs"])).some((row) => row.id === privateState.tabId));
+    const memory = await invoke(["tabs", "--memory"]);
+    assert.ok(!memory.some(row => row.id === privateState.tabId || row.url === url("private")));
     assert.ok(!(await invoke(["find", "private", "--tabs"])).some((row) => row.url === url("private")));
   });
+  await rep.check("memory follows profile renames and keeps discarded tabs", async () => {
+    const driver = acceptanceProbe(() => app);
+    await driver.command("updateProfile", "default", { name: "CLI renamed" });
+    const read = async () => (await invoke(["tabs", "--memory"])).find(row => row.id === "a");
+    await poll(read, row => row?.profile === "CLI renamed", "renamed memory profile");
+    const foreground = await driver.command("newTab", "w1", { url: url("foreground") });
+    await driver.activate(foreground);
+    await poll(() => driver.mounted(foreground), Boolean, "foreground tab");
+    assert.equal(await driver.page("a", "discard"), "discarded");
+    await poll(read, row => row?.discarded === true && row.bytes === null, "sleeping memory row");
+  });
   await rep.check("Settings revocation prevents all convenience reads and actions", async () => {
-    await app.probe("driver.b", { action: "revokeCLI", windowId: "w1" });
-    await poll(async () => existsSync(join(data, "Chromium", "SolaraControl.json")), (exists) => !exists, "control file removal", 5000);
+    await access(false);
     for (const words of [["profiles"], ["windows"], ["tabs"], ["find", "alpha"], ["history"], ["open", url("forbidden")], ["tab", "close", "a"]]) {
       await invoke(words, { code: 2 });
     }

@@ -117,7 +117,7 @@ const fixtureSession = (eager) => session({
     { id: `pin-${index}`, profileId, pinned: true, url: `${origin}/pin-${index}`, title: `Pin ${index + 1}` },
     { id: `tab-${index}`, profileId, url: `${origin}/tab-${index}`, title: `Tab ${index + 1}` },
   ]),
-  settings: { loadAllProfilesAtLaunch: eager, warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false, cliControl: false },
+  settings: { loadAllProfilesAtLaunch: eager, warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false },
 });
 
 const warmupEnv = { SOLARA_NATIVE_SHELL: "1", SOLARA_SHELL_PANES: "1", SOLARA_NATIVE_PAGES_POOL: "1", SOLARA_TAB_POOL: "1" };
@@ -600,7 +600,7 @@ async function webkitInUnloadedProfile(from) {
         { id: "wk-default", profileId: "default", url: `${origin}/webkit-default`, title: "WebKit", engine: "webkit" },
         { id: tabId, profileId: target, url: `${origin}/webkit-unloaded`, title: "WebKit", engine: "webkit" },
       ],
-      settings: { pageEngine: "webkit", loadAllProfilesAtLaunch: false, warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false, cliControl: false },
+      settings: { pageEngine: "webkit", loadAllProfilesAtLaunch: false, warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false },
     }),
      });
   await step("a WebKit-only profile gets WebKit blocking, with the blocker's state read from Default", async () => {

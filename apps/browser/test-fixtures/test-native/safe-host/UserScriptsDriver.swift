@@ -48,8 +48,8 @@ MainActor.assumeIsolated {
     NativeStoreHandle.subscriptions = 0
     let scripts = NativeUserScripts()
     scripts.startWhenReady()
-    scripts.change(BrowserState(settings: ["cliControl": Setting(bool: true)]))
-    scripts.change(BrowserState(settings: ["cliControl": Setting(bool: false)]))
+    scripts.change(BrowserState(settings: ["showFullUrl": Setting(bool: true)]))
+    scripts.change(BrowserState(settings: ["showFullUrl": Setting(bool: false)]))
     scripts.change(BrowserState(settings: [:]))
     results.append(["safe": safe, "subscriptions": NativeStoreHandle.subscriptions, "sync": scripts.sync.requested])
   }

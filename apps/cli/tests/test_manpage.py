@@ -38,7 +38,8 @@ class Manual(unittest.TestCase):
         check(cli.build_parser(), "solara")
         self.assertNotIn("raycast", self.page)
         self.assertNotIn("update status", self.page)
-        self.assertIn("legacy access", self.entries["solara exec"])
+        self.assertNotIn("solara exec", self.entries)
+        self.assertNotIn("solara mcp", self.entries)
         self.assertIn("--check requires Read", self.entries["solara update"])
         self.assertIn("Act", self.entries["solara update"])
         self.assertIn("none", self.entries["solara start"])
@@ -88,9 +89,9 @@ class Manual(unittest.TestCase):
     def test_new_commands_must_state_their_access(self):
         def walk(parser, path=""):
             children = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
-            if not children or path in manpage.LEGACY:
+            if not children:
                 if not parser.get_default("control_command") and path != "update":
-                    self.assertIn(path, manpage.LEGACY + manpage.OPEN)
+                    self.assertIn(path, manpage.OPEN)
             for action in children:
                 for word, child in action.choices.items():
                     if "raycast" not in word:

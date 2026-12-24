@@ -479,10 +479,11 @@ public final class ControlSocket {
           guard let stage = request.arguments["stage"]?.string, let digest = request.arguments["digest"]?.string,
             let generation = request.arguments["generation"]?.int else { throw ControlRefusal.invalid_arguments }
           let removing = handler == .scripts_uninstall
+          let installing = request.arguments["installing"]?.string
           let receipt = plan.receipt
           Task { @MainActor [weak self, weak c] in
             let approval = await Task.detached {
-              try? scripts.check(stage: stage, generation: generation, digest: digest, removing: removing)
+              try? scripts.check(stage: stage, generation: generation, digest: digest, removing: removing, installing: installing)
             }.value
             guard let self, let c, c.allowed() else { return }
             var result = receipt

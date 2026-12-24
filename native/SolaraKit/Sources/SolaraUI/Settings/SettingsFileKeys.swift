@@ -11,7 +11,6 @@ public enum SettingsFileKeys {
     "appearance.pageScrollBars": ["pageScrollBars"],
     "appearance.theme": ["appearance"],
     "advanced.batterySaver": ["batterySaverWhen"],
-    "agents.exec": ["cliControl"],
     "engines.defaultEngine": ["pageEngine"],
     "profiles.loadAllProfilesAtLaunch": ["loadAllProfilesAtLaunch"],
     "tabs.newTabOpens": ["newTabOpens"],

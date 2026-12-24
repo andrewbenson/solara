@@ -187,11 +187,6 @@ enum ProbeHostB {
         let model = store.state.windows[id], model.incognito, let tab = model.tabIds.first else { throw ProbeFailure.notReady }
       SettingsDriverProbe.materialize(before: before, after: store.state)
       return ["windowId": id, "profileId": model.profileId, "tabId": tab]
-    case "revokeCLI":
-      guard Set(args.keys) == ["action", "windowId"] else { throw ProbeFailure.invalidArgument }
-      try checkAction(window)
-      _ = try store.dispatch(Command("updateSettings", [["cliControl": false]]), origin: .native)
-      return ["applied": true]
     case "historyPage", "historyImport", "historyAdd", "historyQuery", "historyEnsure", "historyMigration",
       "historyOpen", "historyNavigate", "historySelect", "historyMutation", "historyFocus", "historyWindow", "historyCanonical":
       if ["historyOpen", "historyNavigate", "historySelect", "historyWindow"].contains(action) { try checkAction(window) }
@@ -881,7 +876,7 @@ enum ProbeHostB {
     case "omniboxCatalogs":
       return ["history": NativeHistoryCatalog.snapshot(engineProfile: ""),
         "bookmarks": NativeHistoryCatalog.bookmarksSnapshot(engineProfile: "")]
-    case "mediaRows", "mediaSurfaces", "mediaHoverEnd", "mediaPiP", "mediaIndicator", "mediaCapture", "mediaCast",
+    case "mediaRows", "mediaSurfaces", "mediaHoverEnd", "mediaPiP", "mediaCapture", "mediaCast",
       "mediaScroll", "mediaWindow", "mediaSample", "mediaSwipe":
       try checkAction(window)
       return try await media(action, args, windowId, window, store)
@@ -1403,11 +1398,6 @@ enum ProbeHostB {
     case "mediaPiP":
       if args["minimize"] as? Bool == true { PictureInPictureCenter.shared.minimize() }
       return ["holder": PictureInPictureCenter.shared.tabID ?? ""]
-    case "mediaIndicator":
-      guard let shown = args["shown"] as? Bool else { throw ProbeFailure.invalidArgument }
-      let product = Bundle.main.productName
-      CliPillIndicator.shared.set(shown: shown, product: product, command: product.lowercased())
-      return ["ok": true]
     case "mediaCapture":
       guard let operation = args["operation"] as? String else { throw ProbeFailure.invalidArgument }
       if operation == "state" { return NativeDisplayCapture.debugState() }

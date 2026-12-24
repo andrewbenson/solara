@@ -28,7 +28,7 @@ public enum CopyLinkCommand {
     if groupId != nil && (group?.windowId != windowId || group?.profileId != window.profileId) { return nil }
     let requested = group?.tabIds ?? ids ?? (multi ? selected : [tabId])
     if command == "copyTabId" {
-      guard TabMenuPlan.allowsCopyID(state), !window.incognito, !Ids.isIncognitoProfile(tab.profileId),
+      guard TabMenuPlan.agentsEnabled, !window.incognito, !Ids.isIncognitoProfile(tab.profileId),
         !requested.isEmpty, requested.allSatisfy({ state.tabs[$0]?.windowId == windowId && state.tabs[$0]?.profileId == tab.profileId }) else { return nil }
       return CopyLinkPlan(windowId: windowId, tabId: tabId, url: tab.url, text: requested.joined(separator: "\n"),
         count: requested.count, title: requested.count == 1 ? "Copied Tab ID" : "Copied \(requested.count) Tab IDs", offerQuote: false)

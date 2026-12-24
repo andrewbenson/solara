@@ -119,9 +119,9 @@ const untilSnapshot = async (what, accept, ms = 8000) => {
   throw new Error(`${what}: native snapshot never matched (${JSON.stringify(last)})`);
 };
 const near = (a, b) => a && b && a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= 0.5);
-const overlayMasks = ({ find, pill }) => [find, [0, pill[1] - 4, pill[0] + pill[2] + 8, pill[3] + 8]];
+const overlayMasks = ({ find }) => [find];
 function compareSplitFrames(first, second) {
-  for (const key of ["find", "pill"]) assert.ok(near(first[key], second[key]), `${key}: ${first[key]} vs ${second[key]}`);
+  for (const key of ["find"]) assert.ok(near(first[key], second[key]), `${key}: ${first[key]} vs ${second[key]}`);
   for (const id of ["a", "b"]) {
     for (const key of ["frame", "renderer"]) {
       assert.ok(near(first.pages[id][key], second.pages[id][key]), `${id} ${key}: ${first.pages[id][key]} vs ${second.pages[id][key]}`);
@@ -193,15 +193,14 @@ try {
       await drive("activate", "a");
       await drive("setFind", "a", { open: true, query: "selectable" });
       assert.ok((await placement("status")).accepted);
-      await controls("cliIndicatorOn");
       await untilSnapshot("the left pane is selected", (state) => state.windows[0]?.selectedTabId === "a");
       await sleep(1200);
-      g.split = { find: await until("find bar", () => overlayFrame("find")), pill: await until("native CLI pill", () => overlayFrame("cliPill")), pages };
+      g.split = { find: await until("find bar", () => overlayFrame("find")), pages };
       await snap("split");
 
       await drive("updateSplit", id, { sizes: [0.35, 0.65] });
       await sleep(1000);
-      g["split-resized"] = { find: await until("resized find", () => overlayFrame("find")), pill: await until("native CLI pill", () => overlayFrame("cliPill")) };
+      g["split-resized"] = { find: await until("resized find", () => overlayFrame("find")) };
       g["split-resized"].pages = await splitPages();
       assert.ok(g["split-resized"].pages.a.frame[2] < g.split.pages.a.frame[2], "the left pane shrinks");
       assert.ok(g["split-resized"].pages.b.frame[2] > g.split.pages.b.frame[2], "the right pane grows");
@@ -209,7 +208,6 @@ try {
       await drive("separateSplit", id);
       await drive("activate", "a");
       await drive("setFind", "a", { open: false, query: "" });
-      await controls("cliIndicatorOff");
       await sleep(800);
       return { split: g.split, resized: g["split-resized"] };
     });
@@ -277,7 +275,7 @@ try {
       if (on.pages) compareSplitFrames(off, on);
       const d = pixelDiff(off.shot, on.shot, on.scale, on.pages ? overlayMasks(on) : []);
       if (d.max > 8) throw new Error(`snapshots differ: ${JSON.stringify(d)}`);
-      return { find: on.find, pill: on.pill, pixels: d };
+      return { find: on.find, pixels: d };
     });
   }
 

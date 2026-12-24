@@ -5,9 +5,8 @@ from datetime import date
 from solara_cli import __version__, cli, commands, identity
 
 
-LEGACY = ("exec", "mcp")
 OPEN = (
-    "", "start", "bug", "mcp install", "scripts new", "skills install",
+    "", "start", "bug", "scripts new", "skills install",
 )
 
 
@@ -49,8 +48,6 @@ def access(parser, path):
     if path == "update":
         check = commands.TABLE["update_check"]["access"].title()
         return f'{commands.TABLE["update"]["access"].title()} (--check requires {check})'
-    if path in LEGACY:
-        return "none (legacy access)"
     return "none"
 
 
@@ -136,9 +133,6 @@ Page script tests require Developer in the current profile. Installation require
 Developer in every normal profile. Both require Developer for Terminal.
 Tests run after load and cannot inject at document start or into cross-origin frames.
 Approved scripts keep running with agent access off. Reinstall unapproved scripts from trusted source.
-.PP
-Legacy access for {command} exec starts off. It also serves the old Python MCP
-server and bypasses profile limits. Page scripts never use this endpoint.
 .SH EXIT STATUS
 0 on success, 1 for local errors or failed code, 2 for usage, control or
 connection errors, and 3 for an unconfirmed userscript change.
@@ -147,7 +141,7 @@ An interrupted command returns 130, and a cancelled one 143.
 .TP
 .B ~/Library/Application Support/{escape(identity.BUNDLE_ID)}
 Default data directory. Control/v1.sock and Control/cli.key provide Terminal
-access. Chromium/SolaraControl.json locates the legacy endpoint.
+access.
 .TP
 .B ~/Library/Application Support/{product}/CLI/current
 Active CLI installation.
@@ -155,9 +149,6 @@ Active CLI installation.
 .TP
 .B SOLARA_DATA_DIR
 Override the default data directory. An explicit \-\-data\-dir takes precedence.
-.TP
-.B SOLARA_CDP_URL
-WebSocket endpoint for exec unless \-\-ws or \-\-port is given.
 .SH EXAMPLES
 .nf
 {command} current url

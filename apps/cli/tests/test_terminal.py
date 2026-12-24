@@ -5,7 +5,7 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
-from solara_cli import redact, terminal
+from solara_cli import terminal
 
 HOSTILE = "a\x1b]52;c;eA==\x07b\x9b2J\u202ec\r\n\tcafé"
 
@@ -22,7 +22,7 @@ class Output(io.StringIO):
 class TerminalTests(unittest.TestCase):
     def emit(self, text, tty):
         out = Output(tty)
-        with redirect_stdout(redact.RedactingStream(out)) as stream:
+        with redirect_stdout(out) as stream:
             terminal.emit(text)
             stream.flush()
         return out.getvalue()
@@ -38,8 +38,11 @@ class TerminalTests(unittest.TestCase):
 
     def test_page_listings_only_print_through_the_shared_filter(self):
         source = Path(terminal.__file__).parent
-        for name in ("adapters", "inventory", "sidebar", "tab_actions", "tab_memory"):
+        for name in ("adapters", "inventory", "sidebar", "tab_memory"):
             text = (source / f"{name}.py").read_text(encoding="utf-8")
-            self.assertIn("terminal.emit(", text)
+            if name == "adapters":
+                self.assertIn("terminal.emit(", text)
+            else:
+                self.assertNotIn("sys.stdout", text)
             self.assertNotIn("sys.stdout.write(", text)
             self.assertIsNone(re.search(r"print\((?!.*file=sys.stderr)", text), name)

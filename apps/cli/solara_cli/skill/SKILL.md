@@ -144,6 +144,3 @@ allow it, the item may be restricted or have changed. Report blocked profiles
 by count only. For an unavailable connection, ask the user to check that Solara
 is running, agent access is on and the intended client is enabled. Never retry
 a change blindly after a disconnect or use another grant to bypass a refusal.
-
-Use `solara exec` only if the user enabled Legacy access, authorized the code
-and nothing else can do the job. It bypasses profile limits. See [legacy usage](references/legacy.md).

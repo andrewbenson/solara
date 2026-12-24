@@ -134,7 +134,7 @@ public struct ScriptApproval: Sendable {
     return bytes
   }
 
-  public func check(stage: String, generation: Int, digest: String, removing: Bool) throws -> Change {
+  public func check(stage: String, generation: Int, digest: String, removing: Bool, installing: String? = nil) throws -> Change {
     guard generation > 0 else { throw Invalid() }
     let previous = try? record.load(Approval.self)
     if stage.isEmpty {
@@ -150,6 +150,12 @@ public struct ScriptApproval: Sendable {
       let removed = Set(old.entries.map(\.path)).subtracting(kept)
       guard generation > old.generation, removed.count == 1,
         old.entries.filter({ kept.contains($0.path) }) == next.entries else { throw Invalid() }
+    } else {
+      guard let installing else { throw Invalid() }
+      let path = "js/\(installing).js"
+      let retained = (previous?.entries ?? []).filter { $0.path != path }
+      guard next.entries.contains(where: { $0.path == path }),
+        next.entries.filter({ $0.path != path }) == retained else { throw Invalid() }
     }
     return Change(previous: previous?.digest, next: next)
   }
@@ -188,23 +194,9 @@ public struct ScriptApproval: Sendable {
     return (try? Self.names(fd).contains { !$0.hasPrefix(".") }) ?? true
   }
 
-  public func prepare(legacy: Bool) throws {
+  public func prepare() throws {
     let first = !exists(record.file)
-    if first {
-      var approval = Approval()
-      if legacy, !exists(published), let old = try? Snapshot(engine),
-        let fd = try? Self.directory(scripts) {
-        defer { close(fd) }
-        if let data = try? Self.file(fd, "status.json", 1 << 20),
-          let status = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-          status["generation"] as? Int == old.approval.generation,
-          let profiles = status["profiles"] as? [String: [String: Any]],
-          profiles.values.contains(where: { $0["ok"] as? Bool == true || $0["disabled"] as? Bool == true }) {
-          approval = old.approval
-        }
-      }
-      try record.save(approval)
-    }
+    if first { try record.save(Approval()) }
     guard exists(scripts), let fd = try? Self.directory(scripts) else { return }
     defer { close(fd) }
     if first && exists(engine) {

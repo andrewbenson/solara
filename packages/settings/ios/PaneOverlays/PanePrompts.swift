@@ -54,10 +54,6 @@ enum PanePrompts {
   private static var automaticMoves: [String: EngineOffer] = [:]
   private static var movedToasts: [String: (id: Int, window: String, site: String, profile: String)] = [:]
   private static var nextMoveToast = -1_000_000
-  private static var cliShown = false
-  private static var cliRevealed = false
-  private static var cliHideUntil: TimeInterval = 0
-  static let cliHideDelay: TimeInterval = 0.25
   private(set) static var activatedAt: TimeInterval = 0
 
   static func start() {
@@ -112,10 +108,6 @@ enum PanePrompts {
       }
     }
     PaneOverlayLook.start { NativePaneOverlays.refresh($0) }
-    NotificationCenter.default.addObserver(forName: CliPillIndicator.changed, object: CliPillIndicator.shared, queue: .main) { _ in
-      MainActor.assumeIsolated { cliIndicatorChanged() }
-    }
-    cliIndicatorChanged()
     NativePaneOverlays.registerInline()
   }
 
@@ -174,7 +166,6 @@ enum PanePrompts {
       }
       DispatchQueue.main.async {
         tabsMoved()
-        if cliDrawn { refreshCliWindows() }
       }
     }
   }
@@ -214,7 +205,6 @@ enum PanePrompts {
 
   static func draws(_ windowId: String) -> Bool {
     if holds(windowId) { return true }
-    if cliDrawn, NativeStoreHandle.store?.state.windows[windowId] != nil { return true }
     return engineOffers.values.contains(where: { $0.scope.tab.windowId == windowId })
   }
 
@@ -1010,43 +1000,6 @@ enum PanePrompts {
     windows[windowId] = nil
   }
 
-  private static var cliDrawn: Bool { cliShown || cliHideUntil > ProcessInfo.processInfo.systemUptime }
-
-  private static func refreshCliWindows() {
-    for windowId in NativeStoreHandle.store?.state.windows.keys.map({ $0 }) ?? [] { NativePaneOverlays.refresh(windowId) }
-  }
-
-  private static func cliIndicatorChanged() {
-    let shown = CliPillIndicator.shared.status?.shown == true
-    guard shown != cliShown else { return refreshCliWindows() }
-    cliShown = shown
-    cliRevealed = false
-    if shown {
-      DispatchQueue.main.async {
-        MainActor.assumeIsolated {
-          guard cliShown else { return }
-          cliRevealed = true
-          refreshCliWindows()
-        }
-      }
-    } else {
-      cliHideUntil = ProcessInfo.processInfo.systemUptime + cliHideDelay
-      DispatchQueue.main.asyncAfter(deadline: .now() + cliHideDelay + 0.01) {
-        MainActor.assumeIsolated { refreshCliWindows() }
-      }
-    }
-    refreshCliWindows()
-  }
-
-  static func cliPills(in windowId: String) -> [(tabId: String, state: CliPillState)] {
-    guard cliDrawn, let status = CliPillIndicator.shared.status, let theme = PaneOverlayLook.media(windowId),
-      let state = NativeStoreHandle.store?.state, state.peeks[windowId] == nil,
-      let pill = encode(["shown": cliShown && cliRevealed, "command": status.command, "product": status.product, "theme": theme])
-        .flatMap(CliPillState.decode) else { return [] }
-    let panes = Splits.visiblePaneIds(state, windowId: windowId)
-    let active = state.activeTabId(windowId)
-    return panes.compactMap { tabId in (panes.count == 1 || tabId == active) && owns(tabId) ? (tabId, pill) : nil }
-  }
 
 }
 

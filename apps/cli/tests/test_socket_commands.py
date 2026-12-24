@@ -1,4 +1,3 @@
-from legacy_routes import legacy_routes
 import io
 import json
 import shlex
@@ -90,6 +89,12 @@ def fixture(kind):
 
 
 class SocketCommands(Peer):
+    def disable(self, *names):
+        for name in names:
+            gate = patch.dict(commands.TABLE[name], socket=False)
+            gate.start()
+            self.addCleanup(gate.stop)
+
     def enable(self, *names):
         for name in names:
             gate = patch.dict(commands.TABLE[name], socket=True)
@@ -180,10 +185,10 @@ class SocketCommands(Peer):
 
     def test_gates(self):
         self.assertEqual({n for n, row in commands.TABLE.items() if row["socket"]}, (set(CASES) | SCRIPT_COMMANDS | {"update", "update_check", "update_restart", "update_status", "quit", "restart"}))
-        self.assertEqual(set(CASES) | {"send_keys", "send_mouse"}, commands.TABLE.keys() - SCRIPT_COMMANDS - {"exec", "update", "update_check", "update_restart", "update_status", "quit", "restart"})
+        self.assertEqual(set(CASES) | {"send_keys", "send_mouse"}, commands.TABLE.keys() - SCRIPT_COMMANDS - {"update", "update_check", "update_restart", "update_status", "quit", "restart"})
         self.assertIn("bookmarks", cli.build_parser().format_help())
         self.assertIn("downloads", cli.build_parser().format_help())
-        legacy_routes(self, "list_bookmarks", "list_downloads")
+        self.disable("list_bookmarks", "list_downloads")
         self.assertNotIn("bookmarks", cli.build_parser().format_help())
         self.enable("list_bookmarks")
         self.assertIn("bookmarks", cli.build_parser().format_help())
@@ -192,6 +197,8 @@ class SocketCommands(Peer):
     def test_script_approval_arguments_reach_the_socket(self):
         for name in ("scripts_install", "scripts_uninstall"):
             args = {"stage": ".extension-0123456789ab", "generation": 9, "digest": "a" * 64}
+            if name == "scripts_install":
+                args["installing"] = "one"
             self.serve(lambda _: {"result": {"success": True, "approved": args["digest"]}})
             self.assertEqual(control.call(name, args, self.root)["approved"], args["digest"])
             self.assertEqual(self.request["arguments"], args)
@@ -292,15 +299,15 @@ class SocketCommands(Peer):
                 self.assertEqual(self.invoke(command)[0], 2, command)
             call.assert_not_called()
 
-    def test_raycast_never_uses_legacy(self):
-        with patch("solara_cli.inventory.run") as legacy:
+    def test_raycast_requires_its_socket(self):
+        with patch("socket.socket.connect") as connect:
             self.assertEqual(self.invoke("--raycast tabs --json")[0], 2)
-            legacy.assert_not_called()
+            connect.assert_not_called()
         self.enable("list_tabs")
         self.assertIn("Cannot reach Solara", self.invoke("--raycast tabs --json")[2])
 
     def test_independent_pin_gate(self):
-        legacy_routes(self, "pin_tab")
+        self.disable("pin_tab")
         self.enable("sidebar_edit")
         args = cli.build_parser().parse_args(["tab", "pin", "A"])
         self.assertIsNone(getattr(args, "control_command", None))
@@ -337,7 +344,7 @@ class SocketCommands(Peer):
         self.assertNotIn("Open a new GitHub issue", self.invoke("bug --help")[1])
 
     def test_raycast_cannot_request_owner_session(self):
-        with patch("solara_cli.cli.run_exec") as execute:
+        with patch("solara_cli.control.call") as execute:
             self.assertEqual(self.invoke("--raycast exec --json")[0], 2)
             execute.assert_not_called()
         self.enable("bug")

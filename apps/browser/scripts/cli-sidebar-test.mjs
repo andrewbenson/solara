@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, renameSync, writeFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -13,14 +13,14 @@ import { fixturePage } from "../../../scripts/lib/fixture-html.mjs";
 const args = process.argv.slice(2);
 const appArg = args.find((arg) => !arg.startsWith("--"));
 if (!appArg) {
-  console.error("usage: node cli-sidebar-test.mjs <Debug Solara.app> [--python=/path/to/python] [--keep-data]\n\nExercises sidebar commands through the token CLI channel, dry-run and refusal invariance, native workspace snapshots, and profile/window moves. Requires the CLI's locked Python dependencies and an engine with Solara.sidebar support.");
+  console.error("usage: node cli-sidebar-test.mjs <Debug Solara.app> [--python=/path/to/python] [--keep-data]\n\nExercises sidebar commands through the Terminal socket, dry-run and refusal invariance, native workspace snapshots, and profile/window moves.");
   process.exit(2);
 }
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const python = args.find((arg) => arg.startsWith("--python="))?.slice(9) || "python3";
 const keep = args.includes("--keep-data");
 if (keep) process.env.AC_KEEP_DATA = "1";
-const scratch = mkdtempSync(join(tmpdir(), "ac-cli-sidebar-"));
+const scratch = mkdtempSync(join(tmpdir(), "s"));
 const data = join(scratch, "data");
 const rep = reporter(join(scratch, "cli-sidebar-test.log"), { name: "cli-sidebar-test" });
 const execute = promisify(execFile);
@@ -30,20 +30,36 @@ const server = createServer((req, res) => {
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const url = (id) => `http://127.0.0.1:${server.address().port}/${id}`;
+const workId = "p-work-1";
 const fixture = session({
-  profiles: ["Personal", "Work"],
+  profiles: ["Personal", { id: workId, name: "Work" }],
   windows: [{ id: "w1", activeTabIds: { default: "a" } }, { id: "w2" }],
   tabs: [..."abcdefgh"].map((id) => ({ id, url: url(id), title: id.toUpperCase() })).concat([{ id: "z", windowId: "w2", url: url("z"), title: "Z" }]),
-  settings: { cliControl: true },
 });
 
 let app;
+const access = async (enabled) => {
+  const key = join(data, "Control", "cli.key");
+  const deadline = Date.now() + 12000;
+  while (enabled && !existsSync(key) && app.alive && Date.now() < deadline) await sleep(100);
+  assert.ok(existsSync(key));
+  const file = join(data, "AgentGrants.json");
+  const policy = JSON.parse(readFileSync(file, "utf8"));
+  if (enabled) {
+    policy.clients.terminal.cap = "act";
+    for (const profile of Object.values(policy.profiles)) profile.level = "act";
+  } else delete policy.clients.terminal;
+  writeFileSync(file + ".next", JSON.stringify(policy), { mode: 0o600, flag: "wx" });
+  renameSync(file + ".next", file);
+  while (!enabled && existsSync(key) && app.alive && Date.now() < deadline) await sleep(100);
+  assert.equal(existsSync(key), enabled);
+};
 const invoke = async (words, { json = true, code = 0 } = {}) => {
   let result;
   try {
     result = await execute(python, ["-B", "-m", "solara_cli", ...words, "--data-dir", data, ...(json ? ["--json"] : [])], {
       cwd: root,
-      env: { ...process.env, PYTHONPATH: join(root, "apps/cli"), PYTHONDONTWRITEBYTECODE: "1", SOLARA_CDP_URL: "", SOLARA_DATA_DIR: data },
+      env: { ...process.env, PYTHONPATH: join(root, "apps/cli"), PYTHONDONTWRITEBYTECODE: "1", SOLARA_DATA_DIR: data },
       timeout: 15000,
       maxBuffer: 4 * 1024 * 1024,
     });
@@ -93,9 +109,11 @@ const nativeMatches = async () => {
   }
   throw new Error(`native workspace disagrees with CLI inventory: ${JSON.stringify(last)}`);
 };
+const previewWords = (words) => words[0] === "tab" && ["pin", "unpin"].includes(words[1])
+  ? ["sidebar", "edit", "tab." + words[1], "--id", words[2], "--dry-run"] : [...words, "--dry-run"];
 const mutate = async (...words) => {
   const before = await editState();
-  const preview = await invoke([...words, "--dry-run"]);
+  const preview = await invoke(previewWords(words));
   assert.equal(preview.dryRun, true);
   assert.ok(preview.changes.length > 0, "dry-run describes the edit");
   assert.deepEqual(await editState(), before, `${words.join(" ")}: dry-run changed the sidebar`);
@@ -107,14 +125,15 @@ const mutate = async (...words) => {
 const refuse = async (words, message) => {
   const before = await editState();
   for (const dry of [[], ["--dry-run"]]) {
-    const error = await invoke([...words, ...dry], { code: 1 });
+    const error = await invoke(dry.length ? previewWords(words) : words, { code: 2 });
     assert.match(error, message);
     assert.deepEqual(await editState(), before, "refusal changed the sidebar");
   }
 };
 
 try {
-  app = await launch(resolve(appArg), { data, control: true, session: fixture, onboarded: true });
+  app = await launch(resolve(appArg), { data, session: fixture, onboarded: true, probe: true, env: { SOLARA_TEST_AGENTS: "1" } });
+  await access(true);
   rep.log(`instance: pid ${app.pid}, data ${data}`);
   await rep.check("sidebar lists native IDs and matches the native workspace", async () => {
     const state = await inventory();
@@ -171,7 +190,7 @@ try {
       ["tab", "reorder", "h", "--before", "missing"], ["group", "rename", "missing", "No"],
       ["group", "delete", "missing"], ["folder", "rename", "missing", "No"], ["folder", "delete", "missing"],
       ["group", "create", "No", "--tabs", "h", "missing"], ["folder", "create", "No", "--tabs", "h", "missing"],
-    ]) await refuse(words, /unknown|not found/i);
+    ]) await refuse(words, /unavailable/i);
   });
   await rep.check("private tabs, profiles and windows are refused and absent from inventory", async () => {
     const privateState = await app.probe("driver.b", { action: "privateFixtureWindow", windowId: "w1", url: url("private") });
@@ -185,7 +204,7 @@ try {
       ["tab", "move", "h", "--to-profile", privateState.profileId],
       ["group", "create", "No", "--tabs", "h", privateState.tabId],
       ["folder", "create", "No", "--window", privateState.windowId],
-    ]) await refuse(words, /private|incognito/i);
+    ]) await refuse(words, /unavailable/i);
   });
   await rep.check("group delete closes its tabs using the native delete action", async () => {
     await mutate("group", "delete", groupId);
@@ -194,15 +213,9 @@ try {
     for (const id of ["a", "b", "c"]) assert.equal(tab(state, id), undefined);
   });
   await rep.check("control off prevents sidebar edits", async () => {
-    await app.probe("driver.b", { action: "revokeCLI", windowId: "w1" });
-    const deadline = Date.now() + 5000;
-    while (existsSync(join(data, "Chromium", "SolaraControl.json")) && Date.now() < deadline) {
-      if (!app.alive) throw new Error("sidebar instance exited");
-      await sleep(100);
-    }
-    assert.equal(existsSync(join(data, "Chromium", "SolaraControl.json")), false, "token control did not stop");
+    await access(false);
     const stderr = await invoke(["tab", "rename", "h", "No"], { code: 2 });
-    assert.match(stderr, /isn't running|control|off/i);
+    assert.match(stderr, /Terminal|Agents/i);
     assert.notEqual((await app.probe("settings.workspace", { action: "state" })).tabs.h.customTitle, "No");
   });
 } finally {

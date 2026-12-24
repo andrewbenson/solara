@@ -983,7 +983,7 @@ static void StartEarlyWindow() {
       "--enable-smooth-scrolling",
       "--disable-stack-profiler",
       "--keep-old-history",
-      std::string("--disable-features=MacAppCodeSignClone,DevToolsAcceptDebuggingConnections") +
+      std::string("--disable-features=MacAppCodeSignClone") +
           (biometricsCheckPerTab ? "" : ",AutofillAiWalletPrivatePasses") +
           (freezeLeastRecentTabs ? "" : ",InfiniteTabsFreezing"),
       std::string("--enable-features=WebContentsDiscard,BrowserInitiatedAutomaticPictureInPicture,ImprovedStartupBestEffortDelay:StartupDelayStopOnLoadingTimedOut/true,"

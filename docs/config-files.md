@@ -137,8 +137,8 @@ Setting names are the names Solara's settings store uses. Each value must have t
 | `websiteEngines` | an object of sites and `"chromium"` or `"webkit"` |
 | `protectedVideoInWebKit` | true or false |
 
-The file can't set these. `allowJavaScriptFromAppleEvents` and `cliControl` let other apps and programs drive the
-browser, so you can turn them on only in Settings. `shortcuts` goes under `keybindings`. `developerMode`,
+The file can't set these. `allowJavaScriptFromAppleEvents` lets other apps and programs drive the
+browser, so you can turn it on only in Settings. `shortcuts` goes under `keybindings`. `developerMode`,
 `defaultProfileId` and `extensionSearchEngines` belong to a profile or an extension. Solara keeps `chosen`,
 `inferred`, `migrations` and `keepAwakeAdoptedProfiles` itself.
 

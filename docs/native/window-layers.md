@@ -35,7 +35,7 @@ behind the active page, since Chrome throttles a page under a hidden view.
 | `DropTargets`, `fileDrop` (window and file drops) | :320, fileDrop.tsx | 1, the card registers the drag types | settings-ui |
 | `NewTabPage`, `EmptyCard`, `InternalPage` | :440 | 2, until each is native | port-shell (hosting) |
 | `SplitEmptyState` | :440 | native split pane, else 2 | port-sidebar-live |
-| `FindBar`, `StatusBubble`, `CliControlPill` | :495 | 2 | port-shell |
+| `FindBar`, `StatusBubble` | :495 | 2 | port-shell |
 | prompts: permission, password, autofill, external app, engine offer, device chooser | :505 | 2 | port-shell |
 | `SiteControls`, `BlockedPopupsPrompt` | :510 | 2 | port-shell |
 | `BesidePeekPopovers` (`popoversOverCard`, :259) | :313 | 2, the active tab's root, left of the Peek edge | port-shell |

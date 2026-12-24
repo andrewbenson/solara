@@ -122,7 +122,6 @@ public enum ConfigCatalog {
   public static let refused: [String: String] = [
     "shortcuts": "set shortcuts under \"keybindings\" instead",
     "allowJavaScriptFromAppleEvents": "lets other apps run scripts in your pages, so it can only be turned on in Settings",
-    "cliControl": "lets other programs control the browser, so it can only be turned on in Settings",
     "developerMode": "is kept per profile in Settings",
     "defaultProfileId": "is chosen in Settings › Profiles",
     "extensionSearchEngines": "is set by extensions",

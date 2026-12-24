@@ -70,7 +70,7 @@ func configReader(_ files: [String: String]) -> (String) -> ConfigRead {
           "settings": {
             "sidebarWidth": "wide",
             "SHOWFULLURL": true,
-            "cliControl": true,
+            "allowJavaScriptFromAppleEvents": true,
             "tabLayout": "bottom"
           },
           "keybindings": { "newTab": "t" },
@@ -83,7 +83,7 @@ func configReader(_ files: [String: String]) -> (String) -> ConfigRead {
     #expect(byKey["settings.sidebarWidth"]?.line == 3)
     #expect(byKey["settings.sidebarWidth"]?.message == "expected a number from 140 to 600")
     #expect(byKey["settings.SHOWFULLURL"]?.message.contains("did you mean \"showFullUrl\"") == true)
-    #expect(byKey["settings.cliControl"]?.message.hasPrefix("can't be set from a file") == true)
+    #expect(byKey["settings.allowJavaScriptFromAppleEvents"]?.message.hasPrefix("can't be set from a file") == true)
     #expect(byKey["settings.tabLayout"]?.message == #"expected one of "sidebar", "top""#)
     #expect(byKey["keybindings.newTab"]?.message.contains("needs cmd or ctrl") == true)
     #expect(byKey["colour"] != nil)

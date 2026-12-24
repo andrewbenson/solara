@@ -18,4 +18,3 @@ if [ "$(uname -s)" = Darwin ]; then
 else
   echo "Skipping macOS framework tests"
 fi
-bun run test:cli-sidebar

@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from solara_cli import browsing, cli, control, endpoint, identity, scripts_store, scripts_test, urlmatch, userscript
+from solara_cli import cli, control, endpoint, identity, scripts_store, scripts_test, urlmatch, userscript
 from solara_cli.scripts_store import Store, StoreError
 from solara_cli.userscript import Meta, ScriptError, build, parse_meta, url_runs
 
@@ -236,7 +236,7 @@ class Confinement(unittest.TestCase):
         (self.work / "secret.js").write_text("export default 1;\n")
         self.data = self.tree / "data"
         (self.data / "Chromium").mkdir(parents=True)
-        (self.data / "Chromium" / "SolaraControl.json").write_text('{"token": "x"}\n')
+        (self.data / "Chromium" / "Preferences.json").write_text('{"token": "x"}\n')
 
     def tearDown(self):
         shutil.rmtree(self.work, ignore_errors=True)
@@ -261,7 +261,7 @@ class Confinement(unittest.TestCase):
 
     def test_data_dir_refused_even_inside(self):
         with self.assertRaisesRegex(ScriptError, "data folder"):
-            build(self.script('import s from "./data/Chromium/SolaraControl.json";\nconsole.log(s);\n'), data_dirs=[self.data])
+            build(self.script('import s from "./data/Chromium/Preferences.json";\nconsole.log(s);\n'), data_dirs=[self.data])
 
     def test_data_dir_by_identity_not_spelling(self):
         support = self.tree / "support"
@@ -529,7 +529,10 @@ class ReadOnlyDefaults(unittest.TestCase):
 
     def run_cli(self, *argv) -> int:
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            return cli.main(list(argv))
+            try:
+                return cli.main(list(argv))
+            except SystemExit as error:
+                return error.code
 
     def snapshot(self) -> dict:
         found = {}
@@ -591,8 +594,7 @@ class ReadOnlyDefaults(unittest.TestCase):
         os.environ["SOLARA_CDP_URL"] = "ws://localhost/devtools/browser/ignored"
         source = self.script.read_text()
         built = userscript.Build(parse_meta(source, self.script.name), source, self.script, "console.log(1);", None, [])
-        with mock.patch.object(userscript, "build", return_value=built), mock.patch.object(endpoint, "resolve", side_effect=AssertionError), \
-                mock.patch.object(endpoint, "require_control", side_effect=AssertionError):
+        with mock.patch.object(userscript, "build", return_value=built), mock.patch("socket.socket.connect", side_effect=AssertionError):
             for op, args in [("install", [str(self.script)]), ("test", [str(self.script)]), ("list", []), ("uninstall", ["s"])]:
                 for reason in ("denied", "unauthorized", "unavailable", "unsupported", "protocol", "timeout"):
                     with self.subTest(op=op, reason=reason), mock.patch.object(control, "call", side_effect=control.ControlError(reason)) as call:
@@ -666,6 +668,7 @@ class ReadOnlyDefaults(unittest.TestCase):
                 mock.patch.object(control, "call", side_effect=lambda cmd, args, root: {"success": True, "showProfiles": True, "approved": args.get("digest")}) as call, \
                 mock.patch.object(Store, "wait_status", return_value=("reported", status)):
             self.assertEqual(self.run_cli("scripts", "install", str(self.script)), 0)
+            self.assertEqual(call.call_args_list[1].args[1]["installing"], built.meta.id)
             self.assertEqual([item.args[0] for item in call.call_args_list], ["scripts_install", "scripts_install", "scripts_list"])
         before = self.snapshot()
         with mock.patch.object(userscript, "build", return_value=built), \
@@ -744,62 +747,3 @@ if (orig !== console.log) throw Error();
         self.assertEqual([row["frame"] for row in report.console], [None, "iframe"])
         self.assertEqual([row["frame"] for row in report.exceptions], [None, "iframe"])
         self.assertIn("Cross-origin", report.warnings[-1])
-
-
-class Deadlines(unittest.TestCase):
-    def test_progress_handler_interrupts(self):
-        import sqlite3
-        import time
-
-        connection = browsing.connect(":memory:", time.monotonic() + 0.2)
-        started = time.monotonic()
-        self.addCleanup(connection.close)
-        with self.assertRaises(sqlite3.OperationalError):
-            connection.execute("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT count(*) FROM n").fetchone()
-        self.assertLess(time.monotonic() - started, 2)
-
-    def test_exit_hook_stops_workers_and_cleans(self):
-        import threading
-        import time
-
-        self.addCleanup(setattr, browsing, "_closing", False)
-        work = browsing.new_work_dir()
-        stopped = threading.Event()
-
-        def worker():
-            while not browsing._closing:
-                time.sleep(0.01)
-            with self.assertRaises(browsing.OutOfTime):
-                browsing.new_work_dir()
-            stopped.set()
-            with browsing._state:
-                browsing._workers.discard(thread)
-
-        thread = threading.Thread(target=worker, daemon=True)
-        with browsing._state:
-            browsing._workers.add(thread)
-        thread.start()
-        browsing._shut_down()
-        self.assertTrue(stopped.is_set())
-        self.assertFalse(Path(work).exists())
-        with self.assertRaises(browsing.OutOfTime):
-            browsing.out_of_time(time.monotonic() + 10, "x")
-
-    def test_run_bounded_returns_promptly(self):
-        import asyncio
-        import time
-
-        def slow(deadline):
-            time.sleep(5)
-
-        async def main():
-            started = time.monotonic()
-            with self.assertRaises(browsing.OutOfTime):
-                await browsing.run_bounded(slow, budget=0.2)
-            return time.monotonic() - started
-
-        self.assertLess(asyncio.run(main()), 3)
-
-
-if __name__ == "__main__":
-    unittest.main()

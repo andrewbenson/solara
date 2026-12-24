@@ -22,9 +22,10 @@ import Testing
     var state = try BrowserState(stateJSON: fixture["state"]?.object ?? [:])
     let window = fixture["windowId"]!.string!
     let tab = fixture["tabId"]!.string!
-    func ids() -> [String] { TabMenuPlan.items(state, windowId: window, tabId: tab)?.compactMap(\.id) ?? [] }
+    var enabled = false
+    func ids() -> [String] { TabMenuPlan.items(state, windowId: window, tabId: tab, agents: enabled)?.compactMap(\.id) ?? [] }
     #expect(!ids().contains("copyTabId"))
-    state.settings["cliControl"] = true
+    enabled = true
     #expect(Array(ids().prefix(2)) == ["copy", "copyTabId"])
     state.windows[window]?.incognito = true
     #expect(!ids().contains("copyTabId"))

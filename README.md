@@ -88,7 +88,7 @@ Programs that run commands in your shell share your Terminal permissions.
 Access starts off on each Mac. In Settings › Agents, turn on “Allow agent access”. Under Apps, click Add…
 beside Claude Desktop, Claude Code, Codex, Cursor or VS Code, review the change and restart that app.
 For other apps, choose Copy Snippet… under Other app. The [MCP connection](docs/cli-mcp.md) works without installing the
-terminal command or enabling Terminal or Legacy access.
+terminal command or enabling Terminal access.
 
 New apps start at Read. The lower of the app and profile limits wins. For example, an app set to Act
 can list tabs in a Read profile but can't close them. Off hides a profile. Private windows are excluded.

@@ -2,12 +2,45 @@ import base64
 import json
 import re
 import sys
+from urllib.parse import urlsplit
 
-from solara_cli import commands, control, inventory, mcp_tools, sidebar, tab_memory, terminal
+from solara_cli import commands, control, inventory, sidebar, tab_memory, terminal
 from solara_cli.endpoint import data_root
 
 RAYCAST = {"list_tabs", "list_profiles", "activate_tab", "close_tab", "reload_tab", "switch_profile", "open_tab", "new_window"}
 COLLECTIONS = {"tabs", "windows", "profiles", "history", "pins", "matches", "bookmarks", "downloads"}
+
+
+SECTIONS = ("profiles", "windows", "tabs", "groups", "folders")
+OPERATIONS = {
+    "group.create": ({"name", "tabs", "color", "windowId"}, {"name", "tabs"}),
+    "folder.create": ({"name", "tabs", "windowId"}, {"name", "tabs"}),
+    "group.rename": ({"id", "name", "windowId"}, {"id", "name"}),
+    "folder.rename": ({"id", "name", "windowId"}, {"id", "name"}),
+    "group.delete": ({"id", "windowId"}, {"id"}),
+    "folder.delete": ({"id", "windowId"}, {"id"}),
+    "tab.move": ({"id", "toGroup", "toFolder", "toWindow", "toProfile"}, {"id"}),
+    "tab.pin": ({"id"}, {"id"}),
+    "tab.unpin": ({"id"}, {"id"}),
+    "tab.rename": ({"id", "title"}, {"id", "title"}),
+    "tab.reorder": ({"id", "before", "after"}, {"id"}),
+}
+
+
+def web_url(value):
+    try:
+        parts = urlsplit(value)
+        if parts.scheme not in ("http", "https") or not parts.hostname or parts.username is not None or parts.password is not None or any(ord(char) < 33 for char in value):
+            raise ValueError()
+        parts.port
+    except ValueError:
+        raise ValueError("URL must be HTTP(S), with a host and without credentials or whitespace") from None
+    return value
+
+
+def normal_profile(row):
+    profile_id = row.get("id")
+    return isinstance(profile_id, str) and not any(profile_id.casefold().startswith(prefix) for prefix in ("incognito:", "guest:", "private:", "system:", "guest profile", "system profile"))
 
 
 def form_field(value):
@@ -70,7 +103,7 @@ def bind(parser, row):
 
 def register(actions, existing, groups):
     for row in commands.TABLE.values():
-        if not row["socket"] or row.get("requiresExec") or row["result"] in ("update", "lifecycle") or row["name"].startswith("scripts_"):
+        if not row["socket"] or row["result"] in ("update", "lifecycle") or row["name"].startswith("scripts_"):
             continue
         spelling = row["cli"]
         parser = existing.get(spelling) or generated_parser(actions, groups, existing, row)
@@ -95,8 +128,6 @@ def arguments_for(row, args):
     schema = row["inputSchema"]
     fields = schema["properties"]
     values = vars(args).copy()
-    if values.get("ws") is not None or values.get("port") is not None:
-        raise ValueError()
     if values.get("focus") and ("focus" not in fields or values.get("background")):
         raise ValueError()
     if "background" in fields:
@@ -113,13 +144,13 @@ def arguments_for(row, args):
     result = {key: values[key] for key in fields if values.get(key) is not None}
     commands.validate(result, schema)
     if "url" in result:
-        mcp_tools.web_url(result["url"])
+        web_url(result["url"])
     if row["name"] == "config_set":
         parsed = json.loads(result["value"], object_pairs_hook=control.unique_object)
         json.dumps(parsed, allow_nan=False, ensure_ascii=False).encode()
     if "operation" in result:
         operation = result["operation"]
-        allowed, required = mcp_tools.OPERATIONS[operation]
+        allowed, required = OPERATIONS[operation]
         supplied = result.keys() - {"operation", "dry_run"}
         if supplied - allowed or required - supplied - {"tabs"}:
             raise ValueError()
@@ -141,7 +172,7 @@ def check_listing(result, sections):
             if not isinstance(item, dict) or any(item.get(k) for k in ("private", "isPrivate", "incognito", "isIncognito", "blocked")):
                 raise control.ControlError("protocol")
             for field in ("profileId", "id"):
-                if field in item and not mcp_tools.normal_profile({"id": item[field]}):
+                if field in item and not normal_profile({"id": item[field]}):
                     raise control.ControlError("protocol")
     return count
 
@@ -153,13 +184,13 @@ def format_result(kind, result, args):
         value = result["value"]
         return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
     if kind in COLLECTIONS or kind == "sidebar":
-        sections = mcp_tools.SECTIONS if kind == "sidebar" else (kind,)
+        sections = SECTIONS if kind == "sidebar" else (kind,)
         if kind == "sidebar" and "parkedPins" in result:
             sections = (*sections, "parkedPins")
         count = check_listing(result, sections)
         if kind == "sidebar":
-            text = sidebar.format_text(dict(result, operation="sidebar.list"))
-        elif kind == "tabs" and args.memory and all(tab_memory.valid_row(row, "id") for row in result[kind]):
+            text = sidebar.format_text(result)
+        elif kind == "tabs" and args.memory and all(tab_memory.valid_row(row) for row in result[kind]):
             text = tab_memory.table(result[kind], args.full)
         elif kind == "downloads":
             text = "\n".join("  ".join(tab_memory.clean(str(cell)) for cell in (
@@ -174,7 +205,7 @@ def format_result(kind, result, args):
         if args.command == "bug":
             if result.keys() != {"url"} or not isinstance(result["url"], str):
                 raise control.ControlError("protocol")
-            mcp_tools.web_url(result["url"])
+            web_url(result["url"])
         return result[kind]
     if kind == "page":
         if result.keys() != {"title", "url", "text", "truncated"} or type(result["truncated"]) is not bool:
@@ -219,12 +250,12 @@ def run(args):
         row = commands.TABLE[name]
         try:
             arguments = arguments_for(row, args)
-        except (ValueError, RecursionError, mcp_tools.ToolError, control.ControlError):
+        except (ValueError, RecursionError, control.ControlError):
             raise control.ControlError("invalid_arguments") from None
         result = control.call(name, arguments, data_root(args.data_dir), raycast=args.raycast)
         try:
             text = format_result(row["result"], result, args)
-        except (KeyError, TypeError, AttributeError, ValueError, mcp_tools.ToolError):
+        except (KeyError, TypeError, AttributeError, ValueError):
             raise control.ControlError("protocol") from None
         if args.json:
             terminal.emit(json.dumps(result, ensure_ascii=False))
@@ -236,6 +267,9 @@ def run(args):
             if result.get("truncated"):
                 print("Page text was truncated.", file=sys.stderr)
         return 0
+    except OverflowError:
+        print("Cannot display the result.", file=sys.stderr)
+        return 1
     except control.ControlError as error:
         print(str(error), file=sys.stderr)
         return 1 if error.code == "page_error" else 2

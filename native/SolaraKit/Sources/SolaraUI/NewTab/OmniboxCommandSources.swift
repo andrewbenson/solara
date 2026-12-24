@@ -15,7 +15,7 @@ public enum OmniboxCommandSources {
       switch d.needs {
       case "page": if tab?.url.isEmpty != false { continue }
       case "tabID":
-        guard let tab, window?.incognito == false, !Ids.isIncognitoProfile(tab.profileId), TabMenuPlan.allowsCopyID(s, agents: agents) else { continue }
+        guard let tab, window?.incognito == false, !Ids.isIncognitoProfile(tab.profileId), agents else { continue }
       case "tab": if tab == nil { continue }
       case "profiles": if window?.incognito == true { continue }
       case "pins": if !context.canTidyPins { continue }

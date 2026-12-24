@@ -35,7 +35,6 @@ public struct AgentPolicy: Codable, Sendable {
   }
 
   public var enabled = false
-  public var ownerExecEnabled = false
   public var clients: [String: AgentClient] = [:]
   private var profiles: [String: Entry] = [:]
 

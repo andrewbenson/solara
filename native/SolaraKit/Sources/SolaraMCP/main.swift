@@ -33,7 +33,7 @@ struct Server {
       let catalog = try load("commands.json").array, Set(catalog.compactMap { $0["name"]?.string }).count == catalog.count
     else { throw ControlClient.Failure.invalid }
     client = ControlClient(directory: URL(filePath: args[1]).appending(path: "Control"), registration: id, descriptor: spec)
-    rows = catalog.filter { $0["socket"] == true && $0["ownerOnly"] == nil && $0["requiresExec"] == nil && $0["name"] != "exec" }
+    rows = catalog.filter { $0["socket"] == true && $0["ownerOnly"] == nil }
   }
 
   mutating func handle(_ data: Data) -> JSONValue? {

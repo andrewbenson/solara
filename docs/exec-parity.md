@@ -1,6 +1,6 @@
 # Replacing `solara exec`
 
-**Keep exec and Legacy access.** The Mac comparisons use hidden scratch profiles and loopback pages. Legacy disconnected before Terminal ran. Commands below follow `solara`, and T is a Solara tab ID. Both the client and profile need the stated access. A deliberate difference still needs the owner's acceptance before retiring a use.
+**The owner approved removal on 2026-12-23 with the differences recorded below.** These comparisons describe the pre-removal builds. The Mac comparisons use hidden scratch profiles and loopback pages. Legacy disconnected before Terminal ran. Commands below follow `solara`, and T is a Solara tab ID. Both the client and profile need the stated access. A deliberate difference still needs the owner's acceptance before retiring a use.
 
 | Row | Replacement | Verdict | Evidence |
 |---|---|---|---|

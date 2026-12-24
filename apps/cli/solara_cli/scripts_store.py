@@ -441,7 +441,10 @@ class Store:
         try:
             staged_extension, digest = self.build_extension(plan, generation) if plan else (None, extension_digest({}))
             if authorize:
-                authorize({"generation": generation, "digest": digest, "stage": staged_extension or ""})
+                change = {"generation": generation, "digest": digest, "stage": staged_extension or ""}
+                if add is not None:
+                    change["installing"] = add.meta.id
+                authorize(change)
                 if staged_extension and staged_digest(self.root_fd, staged_extension) != digest:
                     raise StoreError("scripts changed after approval; install them again")
             if not plan and self.extension_present():

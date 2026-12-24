@@ -115,7 +115,6 @@ public final class AgentsPaneModel: SettingsPaneProvider {
   func terminal(_ on: Bool) {
     update {
       $0.clients["terminal"] = on ? AgentClient() : nil
-      $0.ownerExecEnabled = false
     }
   }
 
@@ -127,12 +126,6 @@ public final class AgentsPaneModel: SettingsPaneProvider {
     guard raycastInstalled else { return }
     update {
       if $0.clients["raycast"] == nil { $0.clients["raycast"] = AgentClient() }
-    }
-  }
-
-  func exec(_ on: Bool) {
-    update {
-      if $0.clients["terminal"] != nil { $0.ownerExecEnabled = on }
     }
   }
 
@@ -321,7 +314,6 @@ private struct AgentsPane: View {
         }
         if let advanced = context?.panes[.advanced] as? AdvancedPaneModel {
           let services = advanced.services
-          let store = advanced.store
           let install = services.cliInstall
           SettingsAnchor("agents.cliInstall") {
             LabeledContent {
@@ -333,12 +325,6 @@ private struct AgentsPane: View {
                 .foregroundStyle(install.error != nil && !install.installing ? Color.red : Color.secondary)
                 .textSelection(.enabled)
             }
-          }
-          let on = store.bool("cliControl")
-          SettingRow("agents.exec", description: .text("Legacy DevTools access for Python and the old MCP server bypasses agent limits. " + AdvancedPaneModel.serverNote(on: on, server: services.cliServer))) {
-            Toggle("", isOn: store.toggle("cliControl"))
-              .labelsHidden()
-              .toggleStyle(.settingsSwitch)
           }
         }
       }

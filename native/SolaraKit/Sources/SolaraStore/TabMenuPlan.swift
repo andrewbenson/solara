@@ -66,16 +66,12 @@ public enum TabMenuPlan {
     set { agents.withLock { $0 = newValue } }
   }
 
-  public static func allowsCopyID(_ state: BrowserState, agents: Bool = agentsEnabled) -> Bool {
-    state.settings.bool("cliControl") || agents
-  }
-
-  private static func addCopyID(_ rows: inout [TabMenuItem], state: BrowserState, incognito: Bool) {
-    guard !incognito, allowsCopyID(state), let index = rows.firstIndex(where: { $0.id == "copy" }) else { return }
+  private static func addCopyID(_ rows: inout [TabMenuItem], agents: Bool, incognito: Bool) {
+    guard !incognito, agents, let index = rows.firstIndex(where: { $0.id == "copy" }) else { return }
     rows.insert(.init(id: "copyTabId", title: "Copy Tab ID", symbol: "number"), at: index + 1)
   }
 
-  public static func items(_ state: BrowserState, windowId: String, tabId: String, calendarItem: TabMenuItem? = nil) -> [TabMenuItem]? {
+  public static func items(_ state: BrowserState, windowId: String, tabId: String, calendarItem: TabMenuItem? = nil, agents: Bool = agentsEnabled) -> [TabMenuItem]? {
     guard let tab = state.tabs[tabId], let window = state.windows[windowId], tab.windowId == windowId else { return nil }
     let selected = state.viewTabIds(windowId).filter { state.selection[windowId]?.ids.contains($0) == true }
     if selected.count > 1, selected.contains(tabId) { return nil }
@@ -164,11 +160,11 @@ public enum TabMenuPlan {
         ]),
       ]
     }
-    addCopyID(&rows, state: state, incognito: incognito)
+    addCopyID(&rows, agents: agents, incognito: incognito)
     return rows
   }
 
-  public static func multiItems(_ state: BrowserState, windowId: String, ids: [String], folders: [TabMenuItem]) -> [TabMenuItem] {
+  public static func multiItems(_ state: BrowserState, windowId: String, ids: [String], folders: [TabMenuItem], agents: Bool = agentsEnabled) -> [TabMenuItem] {
     let tabs = ids.compactMap { state.tabs[$0] }
     guard !tabs.isEmpty, tabs.count == ids.count, tabs.allSatisfy({ $0.windowId == windowId }), let window = state.windows[windowId] else { return [] }
     let n = ids.count
@@ -206,7 +202,7 @@ public enum TabMenuPlan {
       .divider,
       .init(id: "close", title: "Close \(n) Tabs", symbol: "xmark"),
     ]
-    addCopyID(&rows, state: state, incognito: incognito)
+    addCopyID(&rows, agents: agents, incognito: incognito)
     return rows
   }
 

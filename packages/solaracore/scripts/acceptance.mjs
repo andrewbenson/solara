@@ -33,10 +33,10 @@ import { bookmarkProbe } from "../../../scripts/lib/bookmark-probe.mjs";
 import { pageProbe } from "../../../scripts/lib/page-probe.mjs";
 import { bookmarkOwnershipAcceptance } from "./bookmark-ownership-acceptance.mjs";
 import { acceptancePage as page, acceptancePathPage, adFirstPage, capturerPage, frameHostResponse, solidPage } from "./fixture-pages.mjs";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { assertNotificationAuthorizationLog } from "./notification-authorization-log.mjs";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { readlinkSync, symlinkSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { createServer as createHttpsServer } from "node:https";
@@ -50,7 +50,7 @@ import { assertNativeLaunch, attach as attachInstance, crashReportsForInstance, 
 const usesPageA = [
   "visibility", "occlusion", "favicon", "navigate-back-forward-reload", "target-blank", "window-open",
   "cmd-click", "evaluate", "tab-strips", "tab-switch", "status-text", "load-error", "chrome-strings",
-  "tab-memory", "tab-cpu", "cli-tabs-memory", "context-menu-search", "duplicate-and-reopen", "device-chooser", "bluetooth-chooser",
+  "tab-memory", "tab-cpu", "retired-control", "context-menu-search", "duplicate-and-reopen", "device-chooser", "bluetooth-chooser",
   "bluetooth-settings", "cast-dialog", "cast-routes", "theme-commit", "theme-modern-colors", "user-selection",
   "password-prompt", "screen-share-activation", "screen-share-picker", "screen-share-stop-startup", "screen-share-handoff", "tab-capture", "share-instead-two-captures", "share-bar-layout",
   "restore-after-close", "discard-outcomes", "sleep-eligibility", "keep-awake-sites", "sleep-pinned-capture", "native-tab-sleep", "capture-picture", "unresponsive", "permission-dismissed", "permission-status-detached",
@@ -3649,88 +3649,67 @@ try {
     assert.equal(refused.value.error, `${name} requires an empty profile`);
   };
 
-  await check("cli-tabs-memory", async () => {
-    const tokenData = mkdtempSync(join(scratch, "cli-tabs-"));
-    writeFileSync(join(tokenData, ".solara-probe-scratch"), "", { flag: "wx", mode: 0o600 });
-    const marker = randomUUID();
-    const normalUrl = `${base}/c?cli-tabs-${marker}`;
-    const privateUrl = `${base}/c?cli-tabs-private-${marker}`;
-    let controlled = null;
-    let privateWindow = null;
+  await check("retired-control", async () => {
+    const profile = mkdtempSync(join(scratch, "retired-control-"));
+    const chromium = join(profile, "Chromium");
+    mkdirSync(chromium, { mode: 0o700 });
+    writeFileSync(join(profile, ".solara-probe-scratch"), "", { mode: 0o600 });
+    const files = ["SolaraControl.json", ".SolaraControl.json.0123456789ABCDEF"];
+    for (const file of [...files, ".SolaraControl.json.keep"]) writeFileSync(join(chromium, file), "stale", { mode: 0o600 });
+    const marker = join(chromium, ".retired-control-cleaned");
+    symlinkSync("missing-marker", marker);
+    const linked = join(chromium, ".SolaraControl.json.123456789ABCDEF0");
+    symlinkSync(".SolaraControl.json.keep", linked);
+    const options = {
+      data: profile, probe: true, debugging: false, onboarded: true,
+      session: fixtureSession({ settings: { cliControl: true, appearance: "dark", showFullUrl: true },
+        tabs: [{ id: "upgrade", url: base + "/c?upgrade" }] }),
+      switches: "--disable-audio-output",
+      env: { SOLARA_ALLOW_AUDIO: "0", SOLARA_CLI_HOME: join(profile, "cli-home"), SOLARA_CLI_BIN_DIR: join(profile, "cli-bin") },
+    };
+    const safe = await launchInstance(app, { ...options, keepData: true, env: { ...options.env, SOLARA_TEST_FAILED_LAUNCHES: "1" } });
     try {
-      controlled = await launchInstance(app, {
-        data: tokenData, probe: true, control: true, onboarded: true,
-        log: join(scratch, "cli-tabs.out.log"),
-        session: fixtureSession({ settings: { cliControl: true }, tabs: [{ id: "cli-memory", url: normalUrl }] }),
-        switches: "--disable-audio-output",
-        env: { SOLARA_ALLOW_AUDIO: "0", SOLARA_CLI_HOME: join(tokenData, "cli-home"), SOLARA_CLI_BIN_DIR: join(tokenData, "cli-bin") },
-      });
-      const controlledDriver = acceptanceProbe(() => controlled);
-      const call = async (name, args) => JSON.parse(await controlledDriver.engine("engineCall", name, "", JSON.stringify(args)));
-      const control = JSON.parse(readFileSync(join(tokenData, "Chromium", "SolaraControl.json"), "utf8"));
-      assert.equal(control.pid, controlled.pid);
-      assert.equal(control.port, controlled.port);
-      const url = `http://127.0.0.1:${control.port}/solara/tabs`;
-      const request = (token = control.token, options = {}) => fetch(`${url}?token=${encodeURIComponent(token)}`, { ...options, redirect: "error", signal: AbortSignal.timeout(15000) });
-      const inventory = async () => {
-        const response = await request();
-        assert.equal(response.status, 200, "the token inventory is available");
-        const rows = await response.json();
-        assert.ok(Array.isArray(rows));
-        assert.equal(new Set(rows.map((row) => row.targetId)).size, rows.length);
-        for (const row of rows) {
-          assert.deepEqual(Object.keys(row).sort(), ["bytes", "discarded", "profile", "targetId", "title", "url"]);
-          for (const key of ["targetId", "title", "url", "profile"]) assert.equal(typeof row[key], "string");
-          assert.equal(typeof row.discarded, "boolean");
-          assert.ok(row.bytes === null || (Number.isSafeInteger(row.bytes) && row.bytes >= 0));
-          if (row.discarded) assert.equal(row.bytes, null);
-          assert.notEqual(row.url, privateUrl, "private URL omitted");
-        }
-        return rows;
-      };
-      await until("the token fixture tab loaded", () => controlledDriver.read(s => s.tabs["cli-memory"]?.title === "Page C" && !s.live["cli-memory"]?.isLoading), 30000);
-      const sessionId = await until("the token fixture session ID", async () => {
-        const browser = await controlledDriver.browserOf("cli-memory");
-        const id = browser ? await controlledDriver.engine("chromeTabId", browser) : null;
-        return Number.isInteger(id) && id >= 0 ? { id } : null;
-      }, 10000);
-      privateWindow = await controlledDriver.openWindow({ incognito: true, url: privateUrl });
-      await until("the token private fixture loaded", () => controlledDriver.read(s => s.windows[privateWindow]?.tabIds.some(id =>
-        s.tabs[id]?.url === privateUrl && s.tabs[id]?.title === "Page C" && !s.live[id]?.isLoading)), 15000);
-      assert.equal((await request(`${control.token}-wrong`)).status, 404, "a bad token is refused");
-      assert.equal((await request(control.token, { headers: { Origin: base } })).status, 404, "an Origin is refused");
-      assert.equal((await request(control.token, { method: "POST" })).status, 404, "non-GET is refused");
-      assert.equal((await fetch(url, { signal: AbortSignal.timeout(5000) })).status, 404, "a missing token is refused");
-      assert.equal((await fetch(`http://127.0.0.1:${port}/solara/tabs?token=wrong`, { signal: AbortSignal.timeout(5000) })).status, 404, "the plain DevTools server exposes no inventory");
-      const sample = await until("exact equality with ac_tabs_memory", async () => {
-        const before = (await call("ac_tabs_memory", { tabIds: [sessionId.id] })).tabs?.find((row) => row.tabId === sessionId.id);
-        const row = (await inventory()).find((row) => row.url === normalUrl);
-        const after = (await call("ac_tabs_memory", { tabIds: [sessionId.id] })).tabs?.find((row) => row.tabId === sessionId.id);
-        return before && row && after && row.profile === "Personal" && before.bytes === row.bytes && row.bytes === after.bytes && row.bytes > 0 ? row : null;
-      }, 30000);
-      assert.equal(sample.discarded, false);
-      assert.ok(sample.targetId.length > 0);
-      assert.equal(sample.profile, "Personal");
-      await controlledDriver.command("updateProfile", "default", { name: "CLI renamed" });
-      await until("the renamed profile in the token inventory", async () => (await inventory()).find((row) => row.targetId === sample.targetId)?.profile === "CLI renamed", 10000);
-      const foreground = await controlledDriver.command("newTab", await controlledDriver.windowFor("cli-memory"), { url: `${base}/c?cli-tabs-foreground-${marker}` });
-      await controlledDriver.activate(foreground);
-      await until("the token fixture in the background", async () => await controlledDriver.read(s => {
-        const w = s.windows[s.tabs["cli-memory"].windowId];
-        return w.activeTabIds[w.profileId] === foreground;
-      }) && await controlledDriver.mounted(foreground), 15000);
-      assert.equal(await controlledDriver.page("cli-memory", "discard"), "discarded");
-      await until("the sleeping tab retained with null memory", async () => {
-        const row = (await inventory()).find((row) => row.url === normalUrl);
-        return row?.discarded === true && row.bytes === null;
-      }, 10000);
-      return { bytes: sample.bytes, targetId: sample.targetId, privateExcluded: true, badTokenRefused: true, originRefused: true, renamedProfile: true, sleepingRetained: true };
+      await safe.waitForSnapshot({}, state => state.windows.some(window => window.kind === "browser"));
+      assert.equal((await safe.probe("storeUnavailable.state")).safeModeReason, "failedLaunches");
+      for (const file of files) assert.equal(readFileSync(join(chromium, file), "utf8"), "stale");
+      assert.equal(readlinkSync(linked), ".SolaraControl.json.keep");
+      assert.equal(readlinkSync(marker), "missing-marker");
     } finally {
-      if (controlled) {
-        if (privateWindow) await pageProbe(controlled).closeWindow(privateWindow).catch(() => null);
-        await controlled.quit();
+      await safe.quit();
+    }
+    for (const retry of [false, true]) {
+      if (retry) {
+        rmSync(marker);
+        for (const file of files) writeFileSync(join(chromium, file), "stale", { mode: 0o600, flag: "wx" });
+      }
+      const upgraded = await launchInstance(app, { ...options, session: retry ? undefined : options.session, keepData: !retry });
+      try {
+        const state = await until("upgraded workspace", async () => {
+          try { return await upgraded.probe("settings.workspace", { action: "state" }); }
+          catch (error) {
+            if (error.code !== "notReady") throw error;
+            return null;
+          }
+        }, 30000);
+        if (retry) assert.ok(statSync(marker).isFile());
+        else assert.equal(readlinkSync(marker), "missing-marker");
+        assert.ok(!readdirSync(chromium).includes(".SolaraControl.json.123456789ABCDEF0"));
+        assert.equal(state.settings.appearance, "dark");
+        assert.equal(state.settings.showFullUrl, true);
+        for (let i = 0; i < 10; i++) {
+          await sleep(300);
+          assert.ok(upgraded.alive);
+          for (const file of files) assert.ok(!existsSync(join(chromium, file)), file);
+          const listening = spawnSync("lsof", ["-nP", "-a", "-p", String(upgraded.pid), "-iTCP", "-sTCP:LISTEN"], { encoding: "utf8", timeout: 5000 });
+          assert.equal(listening.status, 1, listening.error?.message ?? listening.stdout);
+          assert.equal(listening.stderr, "");
+        }
+        assert.equal(readFileSync(join(chromium, ".SolaraControl.json.keep"), "utf8"), "stale");
+      } finally {
+        await upgraded.quit();
       }
     }
+    return { listening: false, credentialsRemoved: true };
   });
 
   await check("tab-memory", async () => {

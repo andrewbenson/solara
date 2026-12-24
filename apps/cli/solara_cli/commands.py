@@ -21,25 +21,19 @@ def required_access(row, arguments):
     return row["access"]
 
 
-def tools(allow_actions=False, *, legacy=False, developer=False):
+def tools(allow_actions=False, *, developer=False):
     visible = {"read", "act"} if allow_actions else {"read"}
-    if developer and not legacy:
+    if developer:
         visible.update(("act", "developer"))
     definitions = []
     for name, row in TABLE.items():
-        if not row["socket"] and not legacy:
+        if not row["socket"]:
             continue
-        if row.get("ownerOnly") or row["access"] not in visible or (legacy and not row.get("legacy")):
+        if row.get("ownerOnly") or row["access"] not in visible:
             continue
         tool = deepcopy({key: row[key] for key in ("name", "title", "description", "inputSchema", "annotations")})
         if "outputSchema" in row:
             tool["outputSchema"] = deepcopy(row["outputSchema"])
-        if legacy and "legacyArguments" in row:
-            schema = tool["inputSchema"]
-            if name == "open_tab":
-                schema["required"] = ["url"]
-                tool["description"] = "Open an HTTP(S) URL in a background tab. Returns a verified Solara ID or reports an uncertain outcome."
-            schema["properties"] = {key: schema["properties"][key] for key in row["legacyArguments"]}
         if "developer" not in visible:
             for key in row.get("developerArguments", ()):
                 del tool["inputSchema"]["properties"][key]

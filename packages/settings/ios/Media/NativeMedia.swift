@@ -4,7 +4,6 @@ import SolaraUI
 
 @MainActor
 enum NativeMedia {
-  static let cliPill = "media.cliPill"
   static let sidebarPlayer = "media.sidebarPlayer"
   static let hoverPlayer = "media.hoverPlayer"
   static let shareBar = "media.shareBar"
@@ -14,13 +13,8 @@ enum NativeMedia {
 
   private static var mounted: [(kind: String, windowId: String, view: WeakMediaView)] = []
 
-  private static var indicatorMirror: NSObjectProtocol?
-  nonisolated private static let cliShownLock = NSLock()
-  nonisolated(unsafe) private static var cliShownValue: Bool?
-  nonisolated static var cliShown: Bool? { cliShownLock.withLock { cliShownValue } }
 
   static func register() {
-    mirrorCliIndicator()
     MediaImages.load = { SettingsAdapters.image($0) }
     MediaImages.favicons.loader = { request in
       return await NativeHistoryCatalog.favicon(page: request.url, source: request.favicon, profileId: request.profileId, dark: request.dark)
@@ -37,29 +31,6 @@ enum NativeMedia {
         update()
       }
     }
-    HostedViews.register(cliPill) { windowId in
-      let view = CliControlPillView()
-      view.onStop = { NativeCliControl.shared.stop() }
-      return content(cliPill, windowId, view) { json in
-        if let state = CliPillState.decode(json) { view.update(state) }
-      }
-    }
-  }
-
-  private static func mirrorCliIndicator() {
-    guard indicatorMirror == nil else { return }
-    indicatorMirror = NotificationCenter.default.addObserver(forName: CliPillIndicator.changed, object: CliPillIndicator.shared, queue: .main) { _ in
-      MainActor.assumeIsolated {
-        guard let status = CliPillIndicator.shared.status else { return }
-        cliShownLock.withLock { cliShownValue = status.shown }
-      }
-    }
-    let seeded = CliPillIndicator.shared.status?.shown
-    cliShownLock.withLock { cliShownValue = seeded }
-  }
-
-  private static func content(_ kind: String, _ windowId: String, _ view: NSView, takesFocus: Bool = false, onState: @escaping (String) -> Void) -> HostedContent {
-    HostedContent(view: view, onUnmount: track(kind, windowId, view), takesFocus: takesFocus, onState: onState)
   }
 
   static func track(_ kind: String, _ windowId: String, _ view: NSView) -> () -> Void {
@@ -86,7 +57,6 @@ enum NativeMedia {
     if kind == castPicker { views += NativeCast.views(windowID: windowId) }
     if kind == sidebarPlayer { views += NativeSidebar.players(windowId: windowId) }
     if kind == hoverPlayer { views += NativeSidebarHoverCard.players(windowId: windowId) }
-    views += NativePaneOverlays.host(windowId)?.mediaViews(kind) ?? []
     if kind == sharePicker { views += NativeDisplayCapture.views(windowID: windowId) }
     if kind == shareBar { views += NativeShareBand.bars(windowId) + NativeDisplayCapture.inlineBars(windowId) }
     func frames(_ view: NSView, _ controls: [String: CGRect]) -> [String: [Double]] {
@@ -132,13 +102,7 @@ enum NativeMedia {
             "py": Double(player.layer?.presentation()?.frame.minY ?? player.frame.minY), "px": Double(player.layer?.presentation()?.frame.minX ?? player.frame.minX),
             "opacity": Double(player.layer?.presentation()?.opacity ?? Float(player.alphaValue))]
         }
-        guard let pill = view as? CliControlPillView, let content = pill.window?.contentView else { return nil }
-        let frame = pill.convert(pill.pillFrame, to: content)
-        let presented = pill.subviews.first?.layer?.presentation()
-        return [
-          "shown": pill.shown, "progress": pill.progress, "opacity": Double(presented?.opacity ?? 0), "t": CACurrentMediaTime(), "stopClipped": pill.stopTitleClipped,
-          "frame": [frame.minX, content.bounds.height - frame.maxY, frame.width, frame.height],
-        ]
+        return nil
       }
       guard var row = readRow() else { return nil }
 #if SOLARA_PROBES
@@ -180,7 +144,6 @@ public enum MediaRead {
     let labels: [String: String]
     if let player = view as? SidebarPlayerView { labels = player.controlLabels }
     else if let mini = view as? MiniPlayerView { labels = mini.controlLabels }
-    else if let pill = view as? CliControlPillView { labels = pill.controlLabels }
     else if let bar = view as? ShareBarView { labels = bar.controlLabels }
     else if let popover = view as? PopoverView, let picker = popover.body as? CastPickerView { labels = picker.controlLabels }
     else if let popover = view as? PopoverView, let picker = popover.body as? SharePickerView { labels = picker.controlLabels }

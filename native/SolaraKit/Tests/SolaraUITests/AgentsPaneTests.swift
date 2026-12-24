@@ -54,24 +54,19 @@ struct AgentsPaneTests {
     #expect(model.policy.clients["terminal"]?.cap == .read)
   }
 
-  @Test func terminalAndExecRequireSeparateChoices() throws {
+  @Test func terminalAndMasterRequireSeparateChoices() throws {
     let service = try AgentFixture()
     defer { service.clean() }
     let model = AgentsPaneModel(service, home: service.root)
     #expect(!model.policy.enabled)
     model.terminal(true)
-    model.exec(true)
     #expect(service.writes == 0)
     model.enable(true)
     #expect(model.policy.clients.isEmpty)
     model.terminal(true)
     #expect(model.policy.clients["terminal"]?.cap == .read)
-    #expect(!model.policy.ownerExecEnabled)
-    model.exec(true)
-    #expect(service.grants.read().ownerExecEnabled)
     model.terminal(false)
     #expect(model.policy.clients.isEmpty)
-    #expect(!model.policy.ownerExecEnabled)
   }
 
   @Test func developerWaitsForConsentAndScopeCanBeEmpty() throws {
@@ -108,7 +103,6 @@ struct AgentsPaneTests {
     #expect(model.policy.level(client: "Editor", profile: service.agentProfiles[1], incognito: false) == .off)
     model.remove("Editor")
     #expect(service.grants.read().clients.isEmpty)
-    #expect(!model.policy.ownerExecEnabled)
   }
 
   @Test func unreadableRequiresExplicitReset() throws {

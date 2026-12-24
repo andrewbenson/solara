@@ -69,7 +69,6 @@ Eight patches were refreshed while preserving their existing purpose:
 |---|---|
 | `chromium-helium-branding.patch` | Retain the inserted cache-encryption flag block; use the new origin override binding as context |
 | `chromium-notification-platform-bridge-hook.patch` | Retain Chromium's new Mojo callback helper include |
-| `chromium-devtools-control-token.patch` | Retain the new upstream peer-address constructor argument, initializer, member and call arguments alongside our token factory |
 | `chromium-component-updater-security-only.patch` | Remove Helium's revised component gate, retaining Solara's existing security policy |
 | `chromium-extension-window-hidden.patch` | Refresh dispatch contexts around Chromium's prebuilt navigation event argument lists |
 | `chromium-helium-ublock-off.patch` | Refresh the three resource-header removal contexts |

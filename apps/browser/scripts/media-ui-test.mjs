@@ -29,8 +29,7 @@ if (!appArg || args.some((arg) => arg.startsWith("--") && !["--shell", "--prompt
 
 The media controls on a local tone page: the sidebar player shows for a playing tab that isn't shown, its play
 button pauses and plays, Close and Pause hides it and pauses without moving to the tab, a new play brings it back, Back
-to Tab shows the tab and ends the player; the pinned tab's hover player scrolls a long title and ticks its time; the
-CLI pill appears and hides while the toolbar slides. Cast and share pickers open at the expected size
+to Tab shows the tab and ends the player; the pinned tab's hover player scrolls a long title and ticks its time. Cast and share pickers open at the expected size
 and answer their buttons. Use --prompts for the capture fixtures.`);
 
   process.exit(2);
@@ -81,7 +80,6 @@ const probe = (kind) => media().rows(kind);
 const nativeOnly = async () => assertNativeLaunch(await app.probe("storeUnavailable.state"));
 const hover = (p) => media().hover("w1", p);
 const click = (p) => media().click("w1", p);
-const indicator = (shown) => drive("mediaIndicator", { shown });
 const overlays = async () => JSON.parse((await media().surfaces()).panes);
 
 const centre = (f) => [Math.round(f[0] + f[2] / 2), Math.round(f[1] + f[3] / 2)];
@@ -252,7 +250,7 @@ try {
 
   await rep.check("native-kinds", async () => {
     const kinds = await run(async (state) => { return (await media().surfaces()).kinds; });
-    const want = ["media.cliPill", "media.tabBadge", "media.sharePicker"];
+    const want = ["media.tabBadge", "media.sharePicker"];
     for (const kind of ["media.hoverPlayer", "media.sidebarPlayer"]) assert.ok(!kinds.includes(kind), `stale hosted player kind ${kind}`);
     const have = want.filter((k) => kinds.includes(k));
     if (have.length !== want.length) throw new Error(`native kinds missing: ${JSON.stringify(kinds)}`);
@@ -260,7 +258,7 @@ try {
       const live = await run(async (state) => { return (await media().surfaces()).kinds; });
       return !!window && want.every((kind) => window.mediaKinds.includes(kind) === live.includes(kind) && live.includes(kind) === kinds.includes(kind));
     });
-    for (const kind of ["media.sidebarPlayer", "media.hoverPlayer", "media.cliPill", "media.castPicker", "media.sharePicker", "media.shareBar", "littleSolara.bar"]) {
+    for (const kind of ["media.sidebarPlayer", "media.hoverPlayer", "media.castPicker", "media.sharePicker", "media.shareBar", "littleSolara.bar"]) {
       const rows = await run(async (state) => { return probe(kind); });
       await crossCheckMedia(`${kind} initial rows`, kind, rows);
     }
@@ -443,91 +441,22 @@ try {
     });
     return { inCard: true };
   };
-  await rep.check("cli-pill-timing", async () => {
-
-    const samples = await run(async () => {
-      const out = [];
-      const sample = (until) => performance.now() >= until ? Promise.resolve() : firstRow("media.cliPill").then((row) => { if (row) out.push(row); return settle(16); }).then(() => sample(until));
-      await indicator(true);
-      await sample(performance.now() + 260);
-      await indicator(false);
-      await sample(performance.now() + 320);
-      return out;
-    });
-    const on = samples.filter((s) => s.shown);
-    const off = samples.filter((s) => !s.shown);
-    if (!on.length || !off.length) throw new Error(`no samples: ${JSON.stringify(samples.slice(0, 3))}`);
-    const peak = Math.max(...on.map((s) => s.opacity));
-    if (peak < 0.99) throw new Error(`never fully shown: ${peak}`);
-    if (off.at(-1).opacity > 0.01) throw new Error(`still visible 320 ms after hiding: ${off.at(-1).opacity}`);
-    if (on[0].opacity > 0.9) throw new Error(`appeared at once instead of animating in: ${on[0].opacity}`);
-    const left = await run(async (state) => { return settle(100).then(() => firstRow("media.cliPill")) });
-    if (left) throw new Error(`a hidden pill stays mounted: ${JSON.stringify(left)}`);
-    await untilSnapshot("CLI pill unmounted", (window) => window?.media?.["media.cliPill"]?.length === 0);
-    await run(async (state) => { return indicator(true).then(() => true); });
-    try {
-      const pill = await until("CLI pill row at rest", async (state) => { return firstRow("media.cliPill").then((r) => r && r.opacity > 0.99 ? r : null); }, 3000);
-      await crossCheckMedia("CLI pill rows and labels at rest", "media.cliPill", [pill]);
-      assert.equal(pill.shown, true);
-      assert.equal(pill.stopClipped, false);
-      assert.equal(pill.labels.stop, "Stop");
-    } finally {
-      await run(async (state) => { return indicator(false).then(() => true); });
-      await sleep(320);
-    }
-    const pane = await (async () => {
-      if (!shell) return null;
-      await run(async (state) => { return indicator(true).then(() => true); });
-      try {
-        const where = await inPane("media.cliPill", "cliPill");
-        await nativeOnly();
-        return where;
-      } finally {
-        await run(async (state) => { return indicator(false).then(() => true); });
-      }
-    })();
-    return { samples: samples.length, frame: on.at(-1).frame, peak, pane };
-  });
-  await rep.check("cli-pill-auto-hide", async () => {
-
+  if (!prompts) await rep.check("toolbar-auto-hide", async () => {
     await drive("barSettings", { values: { hideToolbarWhileScrolling: true } });
-    await indicator(true);
     try {
-      await until("pill shown", async (state) => { return firstRow("media.cliPill").then((r) => r && r.opacity > 0.99 ? r : null); }, 3000);
       await sleep(600);
-      const pill = await run(async (state) => { return firstRow("media.cliPill"); });
-      await crossCheckMedia("CLI pill before toolbar slide", "media.cliPill", [pill]);
-      const rest = pill.frame;
-      await untilSnapshot("CLI pill frame", async (window) => {
-        const live = await run(async (state) => { return firstRow("media.cliPill"); });
-        const row = mediaRow(window, "media.cliPill");
-        return row?.opacity > 0.99 && nearRect(row.frame, live?.frame) && nearRect(row.frame, rest);
-      });
-      const frames = [];
       const top = async () => (await drive("drawnPages")).views.find((v) => v.found && v.alpha > 0)?.y;
       const tops = [await top()];
       for (const direction of ["down", "up"]) {
         const w = (await media().workspace()).windows.w1;
         await drive("mediaScroll", { tabId: w.activeTabIds[w.profileId], direction });
-        for (const until = performance.now() + 700; performance.now() < until; await sleep(8))
-          frames.push((await firstRow("media.cliPill")).frame);
+        await sleep(700);
         tops.push(await top());
       }
-
-      if (!prompts && (!(tops[1] < tops[0]) || tops[2] !== tops[0])) throw new Error(`the toolbar never hid and came back: page tops ${JSON.stringify(tops)}`);
-      const off = frames.filter((f) => !nearRect(f, rest));
-      if (off.length) throw new Error(`the pill moved off ${JSON.stringify(rest)} while the toolbar slid: ${JSON.stringify(off.slice(0, 5))}`);
-      const slid = await run(async (state) => { return overlays().then((d) => d.tabs[state.windows.w1.activeTabIds[state.windows.w1.profileId]].cliPill.frame); });
-      const tabId = await run(async (state) => { return state.windows.w1.activeTabIds[state.windows.w1.profileId]; });
-      await untilSnapshot("CLI pill slot after toolbar slide", async (window) => {
-        const live = await run(async (state) => { return overlays().then((d) => d.tabs[state.windows.w1.activeTabIds[state.windows.w1.profileId]].cliPill.frame); });
-        return nearRect(window?.paneOverlays?.tabs?.[tabId]?.cliPill?.frame, live)
-          && nearRect(window?.paneOverlays?.tabs?.[tabId]?.cliPill?.frame, slid);
-      });
-      return { rest, samples: frames.length, pageTops: tops, slot: slid };
+      assert.ok(tops[1] < tops[0] && tops[2] === tops[0], `toolbar failed to hide and return at page tops ${JSON.stringify(tops)}`);
+      return { pageTops: tops };
     } finally {
-    await drive("barSettings", { values: { hideToolbarWhileScrolling: false } });
-    await indicator(false);
+      await drive("barSettings", { values: { hideToolbarWhileScrolling: false } });
       await sleep(400);
     }
   });
@@ -657,27 +586,6 @@ try {
     await run(async (state) => { return drive("keyPress", { press: { key: "\r", keyCode: 36, modifiers: [], send: true, asKey: true, wait: 30 } }).then(() => true); });
     await until("Return answers the selected source", pendingShare, 3000);
     return out;
-  });
-  await rep.check("cli-pill-native-indicator", async () => {
-    const set = indicator;
-    await set(true);
-    try {
-      await nativeOnly();
-      await until("native indicator is shown", async () => (await firstRow("media.cliPill"))?.shown, 3000);
-      await sleep(1500);
-
-      const pill = await until("the native pill shows after settling", async (state) => { return firstRow("media.cliPill").then((r) => r && r.opacity > 0.99 ? r : null); }, 5000);
-      if (pill) await crossCheckMedia("native indicator rows after settling", "media.cliPill", [pill]);
-      if (pill) await untilSnapshot("native indicator after settling", async (window) => {
-        const live = await run(async (state) => { return firstRow("media.cliPill").then((r) => r && r.opacity > 0.99 ? r : null); });
-        return nearRect(mediaRow(window, "media.cliPill")?.frame, live?.frame) && nearRect(mediaRow(window, "media.cliPill")?.frame, pill.frame);
-      });
-      await set(false);
-      await until("native indicator is off", async () => !(await firstRow("media.cliPill"))?.shown, 3000);
-      return { pill: pill ? pill.frame : null };
-    } finally {
-      await set(false).catch(() => {});
-    }
   });
   const settledShareBar = (title) => async () => (await drive("shellGeometry")).shareBand?.ticking === true
     ? null : firstRow("media.shareBar").then((row) => row?.primary === title ? row : null);

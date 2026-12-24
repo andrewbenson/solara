@@ -409,7 +409,6 @@ final class PaneOverlayHost {
   private var sadTabs: [String: SadTabView] = [:]
   private var histories: [String: PanePopover<HistoryPanelView>] = [:]
   private var historyInstances: [String: Int] = [:]
-  private var cliPills: [String: CliControlPillView] = [:]
   private var swipes: [String: (wrap: PanePopoverWrap, capsule: SwipeCapsuleView)] = [:]
   private var navigationSwipes: [String: NativeNavigationSwipe] = [:]
   private var fromJS: [String: Any] = [:]
@@ -439,7 +438,7 @@ final class PaneOverlayHost {
   func refresh() { apply(fromJS) }
 
   func shows(_ tabId: String) -> Bool {
-    sadTabs[tabId] != nil || cliPills[tabId] != nil || prompts.values.contains { $0.tabId == tabId } || choosers.values.contains { $0.tabId == tabId }
+    sadTabs[tabId] != nil || prompts.values.contains { $0.tabId == tabId } || choosers.values.contains { $0.tabId == tabId }
   }
 
   func apply(_ tabs: [String: Any]) {
@@ -447,7 +446,6 @@ final class PaneOverlayHost {
     fromJS = tabs
     var sad = Set<String>()
     var listed = Set<String>()
-    var piloted = Set<String>()
     for (tabId, value) in tabs {
       if !PanePrompts.owns(tabId), let data = entry(value, kind: "sadTab", tabId: tabId), let json = String(data: data, encoding: .utf8), let state = SadTabState.decode(json), state.mode != nil {
         sad.insert(tabId)
@@ -470,14 +468,6 @@ final class PaneOverlayHost {
         history.body.update(state)
         history.popover.set(placement: placement, dark: state.dark)
       }
-      if let data = entry(value, kind: "cliPill", tabId: tabId), let json = String(data: data, encoding: .utf8), let state = CliPillState.decode(json) {
-        piloted.insert(tabId)
-        (cliPills[tabId] ?? makeCliPill(tabId)).update(state)
-      }
-    }
-    for found in PanePrompts.cliPills(in: windowId) {
-      piloted.insert(found.tabId)
-      (cliPills[found.tabId] ?? makeCliPill(found.tabId)).update(found.state)
     }
     for tabId in PanePrompts.sadTabs(in: windowId) {
       guard let state = PanePrompts.sadTab(windowId, tabId) else { continue }
@@ -535,10 +525,6 @@ final class PaneOverlayHost {
       history.wrap.removeFromSuperview()
       histories[tabId] = nil
       historyInstances[tabId] = nil
-    }
-    for (tabId, pill) in cliPills where !piloted.contains(tabId) {
-      pill.removeFromSuperview()
-      cliPills[tabId] = nil
     }
     relayout()
   }
@@ -613,21 +599,6 @@ final class PaneOverlayHost {
     return history
   }
 
-  private func makeCliPill(_ tabId: String) -> CliControlPillView {
-    let pill = CliControlPillView(frame: .zero)
-    pill.onStop = { NativeCliControl.shared.stop() }
-    pill.autoresizingMask = [.width, .height]
-    cliPills[tabId] = pill
-    return pill
-  }
-
-  func mediaViews(_ kind: String) -> [NSView] {
-    switch kind {
-    case NativeMedia.cliPill: return Array(cliPills.values)
-    default: return []
-    }
-  }
-
   func swipe(_ tabId: String, _ message: [String: Any]) {
     let op = message["op"] as? String
     if op == "show" {
@@ -680,14 +651,12 @@ final class PaneOverlayHost {
     navigationSwipes = [:]
     sadTabs.values.forEach { $0.removeFromSuperview() }
     histories.values.forEach { $0.wrap.removeFromSuperview() }
-    cliPills.values.forEach { $0.removeFromSuperview() }
     swipes.values.forEach { $0.wrap.removeFromSuperview() }
     prompts.values.forEach { $0.popover.wrap.removeFromSuperview() }
     choosers.values.forEach { $0.popover.wrap.removeFromSuperview() }
     sadTabs = [:]
     histories = [:]
     historyInstances = [:]
-    cliPills = [:]
     swipes = [:]
     prompts = [:]
     choosers = [:]
@@ -713,7 +682,6 @@ final class PaneOverlayHost {
       entry.refit()
     }
     for (tabId, history) in histories { history.place(in: slot(tabId)) }
-    for (tabId, pill) in cliPills { Self.place(pill, in: slot(tabId), bottom: false) }
     for (tabId, entry) in swipes {
       Self.place(entry.wrap, in: slot(tabId), bottom: false)
       entry.capsule.frame = entry.wrap.bounds
@@ -837,7 +805,6 @@ final class PaneOverlayHost {
       for (tabId, history) in histories { tabs[tabId, default: [:]]["history"] = history.describe(inWindow) }
       let casts = NativeCast.panePickers(windowId)
       for (tabId, cast) in casts { tabs[tabId, default: [:]]["castPicker"] = cast.describe(inWindow) }
-      for (tabId, pill) in cliPills { tabs[tabId, default: [:]]["cliPill"] = ["frame": inWindow(pill, pill.bounds), "pill": inWindow(pill, pill.pillFrame), "shown": pill.shown, "progress": pill.progress] }
       let shares = NativeDisplayCapture.panePickers(windowId)
       for (tabId, share) in shares {
         var info = share.describe(inWindow)
@@ -856,7 +823,7 @@ final class PaneOverlayHost {
       }
       let card = NativeWindowShell.host(windowId)?.shell.card
       let layer = PaneOverlays.shared.layer(windowId: windowId)
-      return ["top": layer != nil && card?.subviews.last === layer, "inCard": !(sadTabs.isEmpty && histories.isEmpty && swipes.isEmpty && cliPills.isEmpty && casts.isEmpty && shares.isEmpty) && layer != nil && layer?.superview === card, "tabs": tabs]
+      return ["top": layer != nil && card?.subviews.last === layer, "inCard": !(sadTabs.isEmpty && histories.isEmpty && swipes.isEmpty && casts.isEmpty && shares.isEmpty) && layer != nil && layer?.superview === card, "tabs": tabs]
     }
   #endif
 }
@@ -934,16 +901,8 @@ public enum PaneOverlayRead {
     (NativePaneOverlays.snapshot(windowId)?["tabs"] as? [String: [String: Any]])?[tabId]?["swipe"] as? [String: Any]
   }
 
-  public static func cliPill(windowId: String, tabId: String) -> [String: Any]? {
-    (NativePaneOverlays.snapshot(windowId)?["tabs"] as? [String: [String: Any]])?[tabId]?["cliPill"] as? [String: Any]
-  }
-
   public static func toast(windowId: String) -> [String: Any]? {
     NativeSplitChrome.toastSnapshot(windowId)
-  }
-
-  public static func setCliIndicator(shown: Bool) {
-    CliPillIndicator.shared.set(shown: shown, product: Bundle.main.productName, command: Bundle.main.productName.lowercased())
   }
 }
 #endif

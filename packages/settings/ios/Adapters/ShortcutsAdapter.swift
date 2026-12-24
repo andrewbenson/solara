@@ -35,14 +35,11 @@ final class ShortcutsAdapter: ShortcutsServices {
     if let listener { store?.unsubscribe(listener) }
     store = current
     listener = current?.subscribe { [weak current] commit in
-      let keys: Set<String> = ["shortcuts", "shortcutPrecedence", "cliControl"]
+      let keys: Set<String> = ["shortcuts", "shortcutPrecedence"]
       guard commit.changes.settingsChanged.contains(where: keys.contains) || commit.changes.settingsRemoved.contains(where: keys.contains) else { return }
       Task { @MainActor in
         guard let current, store === current else { return }
         publish(current.state)
-        if commit.changes.settingsChanged.contains("cliControl") || commit.changes.settingsRemoved.contains("cliControl") {
-          NotificationCenter.default.post(name: .init("SolaraMenuShortcutsChanged"), object: nil)
-        }
       }
     }
     publish(current?.state)
@@ -72,7 +69,7 @@ final class ShortcutsAdapter: ShortcutsServices {
   static func hint(_ id: String) -> String? { snapshot.hint(id) }
 
   func menuShortcuts() async -> [MenuShortcutItem] {
-    let enabled = Self.store.map { TabMenuPlan.allowsCopyID($0.state) } ?? false
+    let enabled = Self.store != nil && TabMenuPlan.agentsEnabled
     return ShellMenus.menuShortcuts().filter { enabled || $0["id"] as? String != "copyTabId" }.compactMap(Self.item)
   }
 

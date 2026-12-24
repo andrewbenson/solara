@@ -67,8 +67,4 @@ typedef NS_ERROR_ENUM(SolaraCoreBookmarkURLErrorDomain, SolaraCoreBookmarkURLErr
 #endif
 @end
 
-@interface SolaraCoreCliSidebar : NSObject
-+ (BOOL)setHandler:(nullable NSString * (^)(NSString *request))handler;
-@end
-
 NS_ASSUME_NONNULL_END

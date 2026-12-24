@@ -133,7 +133,6 @@ struct ControlSocketTests {
     let rows = try JSONValue.parse(Data(contentsOf: resources.appending(path: "commands.json"))).array ?? []
     for row in rows {
       let name = row["name"]!.string!
-      if name == "exec" { continue }
       var args: JSONObject = [:]
       for key in row["inputSchema"]!["required"]!.array!.compactMap(\.string) {
         switch key {

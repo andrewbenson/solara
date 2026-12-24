@@ -15,6 +15,39 @@ public final class NativeStore: Sendable {
   nonisolated(unsafe) public private(set) static var safeModeAfterFailedLaunches = false
   nonisolated(unsafe) public private(set) static var safeModeRequestedAfterFailedOpen = false
 
+  private static func removeRetiredCredentials(_ folder: URL) {
+    let path = folder.appendingPathComponent("Chromium").path
+    let fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    guard fd >= 0 else { return }
+    let marker = ".retired-control-cleaned"
+    var info = stat()
+    if fstatat(fd, marker, &info, AT_SYMLINK_NOFOLLOW) == 0,
+      info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(), info.st_nlink == 1,
+      info.st_size == 0, info.st_mode & 0o777 == 0o600 {
+      close(fd)
+      return
+    }
+    guard let directory = fdopendir(fd) else { close(fd); return }
+    defer { closedir(directory) }
+    var failed = false
+    while true {
+      errno = 0
+      guard let entry = readdir(directory) else {
+        guard errno == 0, !failed else { return }
+        break
+      }
+      let name = withUnsafeBytes(of: entry.pointee.d_name) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+      if name == "SolaraControl.json" || name.range(of: #"^\.SolaraControl\.json\.[A-Fa-f0-9]{16}\z"#, options: .regularExpression) != nil {
+        if unlinkat(fd, name, 0) != 0 && errno != ENOENT {
+          failed = true
+          NSLog("[store] could not remove a retired control credential")
+        }
+      }
+    }
+    let done = openat(fd, marker, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    if done >= 0 { close(done) }
+  }
+
   static func config(_ folder: URL) -> StoreConfig {
     var config = StoreConfig()
     config.safeMode = safeMode
@@ -142,6 +175,7 @@ public final class NativeStore: Sendable {
       folderLock = lock
       let switches = LaunchSwitches.countLaunch()
       safeMode = switches.safeMode
+      if !safeMode { removeRetiredCredentials(folder) }
       safeModeAfterFailedLaunches = switches.safeModeAfterFailedLaunches
       safeModeRequestedAfterFailedOpen = switches.safeModeRequestedAfterFailedOpen
       countedLaunch = switches.countedLaunch
@@ -179,7 +213,7 @@ public final class NativeStore: Sendable {
       var state = launch.state
       if !safeMode {
         let scripts = ScriptApproval(root: folder)
-        do { try scripts.prepare(legacy: state.settings.bool("cliControl")) }
+        do { try scripts.prepare() }
         catch {
           NSLog("[scripts] couldn't check installed scripts, leaving them off: %@", String(describing: error))
           scripts.stop()

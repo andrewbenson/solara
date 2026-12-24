@@ -396,6 +396,15 @@ class Listener(unittest.TestCase):
                 self.scripts("install", second, code=2)
                 update("developer", profiles={other: "developer"})
                 time.sleep(.4)
+                retained = root / "Scripts" / "scripts" / "one" / "script.js"
+                original = retained.read_bytes()
+                try:
+                    retained.write_bytes(b"void 0")
+                    self.scripts("install", second, code=1)
+                    self.assertEqual(inventory(), ["one"])
+                    self.assertEqual((root / "Scripts" / "published" / "js" / "one.js").read_bytes(), original)
+                finally:
+                    retained.write_bytes(original)
                 self.scripts("install", second)
                 self.assertEqual(inventory(), ["one", "two"])
                 publication = root / "Scripts" / "published"

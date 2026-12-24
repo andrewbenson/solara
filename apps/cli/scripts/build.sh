@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the solara CLI tarball: a relocatable CPython 3.13 with solara_cli, its pinned dependencies and esbuild.
+# Builds the solara CLI tarball: a relocatable CPython 3.13 with solara_cli and esbuild.
 #
 #   apps/cli/scripts/build.sh <version> <out dir>
 #   apps/cli/scripts/build.sh -h | --help
@@ -7,9 +7,6 @@
 # Writes <out dir>/solara-cli-<version>-macos-arm64.tar.gz and its .sha256. The app's identity (product name, bundle id
 # and release repo) is baked into solara_cli/identity.py: from AC_PRODUCT_NAME, AC_BUNDLE_ID and AC_RELEASE_REPO when
 # all three are set (release.sh passes them), else from scripts/identity.sh (Identity.xcconfig).
-# Needs the network (python-build-standalone from GitHub, wheels and esbuild from npm) and uv (~/.local/bin/uv or on
-# PATH). The Python and esbuild downloads are pinned by sha256 (esbuild also by npm's sha512 integrity) and cached in
-# SOLARA_CLI_BUILD_CACHE (default ~/Library/Caches/solara-cli-build).
 set -eu
 
 python_release=20261013
@@ -43,9 +40,6 @@ fi
 printf '%s\n' "$AC_PRODUCT_NAME" | grep -Eq '^[A-Za-z][A-Za-z0-9-]{0,31}$' || { echo "build.sh: bad product name: $AC_PRODUCT_NAME" >&2; exit 1; }
 printf '%s\n' "$AC_BUNDLE_ID" | grep -Eq '^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$' || { echo "build.sh: bad bundle id: $AC_BUNDLE_ID" >&2; exit 1; }
 printf '%s\n' "$AC_RELEASE_REPO" | grep -Eq '^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$' || { echo "build.sh: bad release repo: $AC_RELEASE_REPO" >&2; exit 1; }
-uv=$(command -v uv 2>/dev/null || true)
-[ -n "$uv" ] || uv=$HOME/.local/bin/uv
-[ -x "$uv" ] || { echo "build.sh: uv not found" >&2; exit 1; }
 
 cache=${SOLARA_CLI_BUILD_CACHE:-$HOME/Library/Caches/solara-cli-build}
 mkdir -p "$cache" "$out"
@@ -74,9 +68,8 @@ python=$root/python/bin/python3
 pyver=$("$python" -I -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')
 lib=$root/python/lib/python$pyver
 site=$lib/site-packages
+mkdir -p "$site"
 
-UV_CACHE_DIR=$cache/uv "$uv" pip install --quiet --python "$python" --break-system-packages --link-mode copy \
-  --no-build --require-hashes -r "$cli_dir/requirements.lock"
 cp -R "$cli_dir/solara_cli" "$site/solara_cli"
 printf '__version__ = "%s"\n' "$version" >"$site/solara_cli/__init__.py"
 "$python" -I - "$site/solara_cli/identity.py" "$AC_PRODUCT_NAME" "$AC_BUNDLE_ID" "$AC_RELEASE_REPO" <<'EOF'
@@ -112,7 +105,7 @@ find "$root" -type l | while IFS= read -r link; do
     /*|..|../*|*/../*|*/..) rm -f "$link" ;;
   esac
 done
-"$python" -I -c 'import solara_cli.cli, solara_cli.scripts_cli, solara_cli.scripts_test, solara_cli.scripts_store, solara_cli.browsing, pydoll, sqlite3, ssl, zoneinfo, ctypes, lzma; from solara_cli.userscript import find_esbuild; assert find_esbuild().endswith("solara_cli/bin/esbuild")' >/dev/null
+"$python" -I -c 'import solara_cli.cli, solara_cli.scripts_cli, solara_cli.scripts_test, solara_cli.scripts_store, solara_cli.adapters, ssl, zoneinfo, ctypes, lzma; from solara_cli.userscript import find_esbuild; assert find_esbuild().endswith("solara_cli/bin/esbuild")' >/dev/null
 "$python" -I -c 'import sys; from solara_cli import identity; assert (identity.PRODUCT, identity.COMMAND, identity.BUNDLE_ID, identity.RELEASE_REPO) == (sys.argv[1], sys.argv[1].lower(), sys.argv[2], sys.argv[3])' \
   "$AC_PRODUCT_NAME" "$AC_BUNDLE_ID" "$AC_RELEASE_REPO" || { echo "build.sh: the baked identity doesn't match" >&2; exit 1; }
 

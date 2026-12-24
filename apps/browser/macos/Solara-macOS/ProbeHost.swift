@@ -1177,14 +1177,10 @@ final class ProbeHost {
       return ["armed": NewTabRead.armChipSelection(windowId: windowId, tabId: tabId, targetId: targetId)]
     case "pane.controls":
       guard Set(request.args.keys) == ["windowId", "kind"], let kind = request.args["kind"] as? String,
-        ["siteControls", "zoom", "historyBack", "historyForward", "cliIndicatorOn", "cliIndicatorOff"].contains(kind),
+        ["siteControls", "zoom", "historyBack", "historyForward"].contains(kind),
         let tabId = store.state.activeTabId(windowId)
       else { throw ProbeFailure.invalidArgument }
       try checkAction(request, window: window)
-      if kind.hasPrefix("cliIndicator") {
-        PaneOverlayRead.setCliIndicator(shown: kind == "cliIndicatorOn")
-        return ["opened": true]
-      }
       if kind.hasPrefix("history") {
         return ["opened": PaneOverlayRead.openHistory(windowId: windowId, tabId: tabId, back: kind == "historyBack")]
       }
@@ -1531,10 +1527,6 @@ final class ProbeHost {
               "items": (swipe["items"] as? [String])?.count ?? 0, "list": swipe["list"] ?? NSNull(),
               "frame": Self.rect(swipe["frame"]), "area": Self.rect(swipe["area"])])
           }
-          if let pill = PaneOverlayRead.cliPill(windowId: id, tabId: tabId) {
-            overlays.append(["id": "cliPill.\(tabId)", "kind": "cliPill", "tabId": tabId, "visible": pill["shown"] as? Bool == true,
-              "progress": pill["progress"] ?? NSNull(), "frame": Self.rect(pill["pill"]), "area": Self.rect(pill["frame"])])
-          }
         }
         if let toast = PaneOverlayRead.toast(windowId: id) {
           overlays.append(["id": "toast", "kind": "toast", "visible": true, "title": toast["title"] ?? NSNull(),
@@ -1582,7 +1574,7 @@ final class ProbeHost {
           if let toolbar = ToolbarStateRead.snapshot(windowId: id, tabId: tabId) { toolbarStates[tabId] = toolbar }
         }
         var media: [String: Any] = [:]
-        for kind in ["media.sidebarPlayer", "media.hoverPlayer", "media.cliPill", "media.castPicker", "media.sharePicker", "media.shareBar", "littleSolara.bar"] {
+        for kind in ["media.sidebarPlayer", "media.hoverPlayer", "media.castPicker", "media.sharePicker", "media.shareBar", "littleSolara.bar"] {
           media[kind] = MediaRead.rows(kind: kind, windowId: id)
         }
         let hitSlot = hitPoint.flatMap { WindowShellRead.hitSlot(windowId: id, x: $0[0], y: $0[1]) }

@@ -231,10 +231,6 @@ final class AdvancedAdapter: AdvancedServices {
 
   private var cli: [String: Any] { NativeCliControl.shared.topic }
 
-  var cliServer: CliServerStatus? {
-    cli.dict("server").map { CliServerStatus(state: $0.string("state") ?? "off", reason: $0.string("reason"), connections: $0.int("connections")) }
-  }
-
   var cliInstall: CliInstallState {
     CliInstallState(
       installing: cli.bool("installing") ?? false,

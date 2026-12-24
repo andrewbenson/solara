@@ -155,7 +155,7 @@
       <h2>Agents and Terminal</h2>
       <p>Access starts off. Open Settings › Agents and turn on “Allow agent access” on this Mac. Under Profile access, set any profile you want to keep out of reach to Off. Private windows are always excluded.</p>
       <h3>Connect an app</h3>
-      <p>Under Apps, choose Add… next to a detected app, review the change and restart the app. For other apps, choose Copy Snippet… and add the entry to the app’s MCP settings. Use a separate snippet for each app. The built-in MCP helper needs neither Terminal nor Legacy access.</p>
+      <p>Under Apps, choose Add… next to a detected app, review the change and restart the app. For other apps, choose Copy Snippet… and add the entry to the app’s MCP settings. Use a separate snippet for each app. The built-in MCP helper runs without Terminal access.</p>
       <p>New apps start at Read. The lower of the app and profile limits wins. Use Rotate Key to replace one app’s key and end its pending calls. Restart the app after changing either limit to refresh the tools it offers.</p>
       <ul>
         <li><strong>Read</strong> allows an app to list tabs and read page content, console previews and network summaries.</li>
@@ -171,8 +171,6 @@ solara update --check</code></pre>
       <dl class="terms">
         <dt><code>solara tabs</code></dt>
         <dd>Lists accessible tabs with their IDs without waking sleeping tabs. Use <code>solara tabs --memory</code> to sort the table by memory use.</dd>
-        <dt><code>solara exec</code></dt>
-        <dd>Runs Python through the separate “Legacy access for solara exec” switch under Terminal. It starts off and bypasses agent and profile limits. The old <code>solara mcp</code> server also uses it.</dd>
         <dt><code>solara sidebar</code>, <code>group</code>, <code>folder</code>, <code>tab</code></dt>
         <dd>List and arrange the sidebar: make groups and folders, and move, pin, rename and reorder tabs. Add <code>--dry-run</code> to see a change first.</dd>
         <dt><code>solara config</code></dt>

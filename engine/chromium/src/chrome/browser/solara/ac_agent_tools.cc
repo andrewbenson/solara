@@ -21,7 +21,6 @@
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "chrome/browser/solara/ac_agent_policy.h"
-#include "chrome/browser/solara/ac_cli_token_policy.h"
 #include "chrome/browser/solara/ac_engine.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
@@ -30,21 +29,26 @@
 #include "components/sessions/core/session_id.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/browser_thread.h"
+#include "content/public/browser/child_process_security_policy.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/devtools_agent_host_client.h"
 #include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "extensions/browser/process_map.h"
 #include "third_party/blink/public/common/web_preferences/web_preferences.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size.h"
 #include "url/gurl.h"
+#include "url/origin.h"
+#include "solara/core/ac_hooks.h"  // nogncheck
 #include "solara/core/ac_devtools_call.h"  // nogncheck
 
 namespace solara {
@@ -60,6 +64,45 @@ auto& Running() {
 AgentQueue& Queue() {
   static base::NoDestructor<AgentQueue> queue;
   return *queue;
+}
+
+bool IsPrivilegedContents(content::WebContents* contents) {
+  if (!contents) {
+    return true;
+  }
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(contents);
+  if (!browser) {
+    return true;
+  }
+  return g_solara_hidden_from_extensions &&
+         g_solara_hidden_from_extensions(browser);
+}
+
+bool IsWebProcess(content::RenderProcessHost* process) {
+  if (!process) {
+    return false;
+  }
+  if (content::ChildProcessSecurityPolicy::GetInstance()->HasWebUIBindings(
+          process->GetID())) {
+    return false;
+  }
+  extensions::ProcessMap* extension_processes =
+      extensions::ProcessMap::Get(process->GetBrowserContext());
+  return extension_processes && !extension_processes->Contains(process->GetID());
+}
+
+bool AgentWebFrame(content::RenderFrameHost* frame) {
+  if (!frame || !g_solara_hidden_from_extensions ||
+      IsPrivilegedContents(content::WebContents::FromRenderFrameHost(frame)) ||
+      !IsWebProcess(frame->GetProcess()) || !frame->IsActive() ||
+      !frame->IsRenderFrameLive() || frame->IsErrorDocument() ||
+      !frame->GetLastCommittedURL().SchemeIsHTTPOrHTTPS()) {
+    return false;
+  }
+  const auto& origin = frame->GetLastCommittedOrigin();
+  return !origin.opaque() &&
+         (origin.scheme() == "http" || origin.scheme() == "https");
 }
 
 bool Busy(content::WebContents* tab) {
@@ -1053,9 +1096,13 @@ extern "C" AC_ENGINE_EXPORT void ac_agent_tools_v2(
   if (!tab || tab->GetBrowserContext() != profile ||
       stamp != call.String("document"))
     return call.TakeReply().Error("not_found");
-  g_solara_devtools_may_attach = &solara::TokenClientMayAttach;
+  g_solara_devtools_may_attach = [](content::DevToolsAgentHostClient* client,
+                                    content::DevToolsAgentHost* host) {
+    solara::YieldAgentTab(client, host);
+    return true;
+  };
   if (call.String("command") == "send_keys" || call.String("command") == "send_mouse")
-    g_solara_devtools_may_input = &solara::TokenClientMayInput;
+    g_solara_devtools_may_input = &solara::AgentMayInput;
   auto deadline = began + base::Milliseconds(std::min(
       remaining_ms, solara::AgentDeadlineMs(call.String("command"))));
   auto work = base::MakeRefCounted<solara::Work>(tab, call, deadline, current,

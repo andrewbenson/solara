@@ -162,11 +162,6 @@ AC_ENGINE_EXPORT void ac_agent_tools_v2(const char* profile_dir,
                                         void* context);
 AC_ENGINE_EXPORT void ac_agent_cancel_v1(const char* lease);
 
-typedef char* (*ac_cli_sidebar_handler_v1_t)(const char* request_json);
-typedef void (*ac_cli_sidebar_register_v1_t)(ac_cli_sidebar_handler_v1_t handler);
-
-AC_ENGINE_EXPORT void ac_cli_sidebar_register_v1(ac_cli_sidebar_handler_v1_t handler);
-
 typedef int (*ac_engine_abi_version_t)(void);
 typedef void (*ac_engine_set_event_sink_t)(ac_engine_event_t sink,
                                            void* context);

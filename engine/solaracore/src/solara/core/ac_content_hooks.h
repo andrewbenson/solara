@@ -5,24 +5,18 @@
 #include <stdint.h>
 
 #include <array>
-#include <memory>
 #include <optional>
 #include <string>
-#include <string_view>
 
 #include "base/containers/flat_map.h"
 #include "base/functional/callback_forward.h"
-#include "base/values.h"
 #include "extensions/common/extension_id.h"
 #include "third_party/blink/public/common/helium_noise/noise_token.h"
-
-class GURL;
 
 namespace content {
 class BrowserContext;
 class DevToolsAgentHost;
 class DevToolsAgentHostClient;
-class DevToolsSocketFactory;
 class RenderFrameHost;
 class WebContents;
 
@@ -99,45 +93,6 @@ extern void (*g_solara_dnr_rulesets_in_force)(
     content::BrowserContext* browser_context,
     const extensions::ExtensionId& extension_id,
     bool all_loaded);
-
-extern bool (*g_solara_devtools_token_factory)(
-    const content::DevToolsSocketFactory* factory);
-
-extern bool (*g_solara_devtools_token_accepts)(
-    const content::DevToolsSocketFactory* factory,
-    std::string_view token);
-
-extern void (*g_solara_devtools_token_server)(
-    const content::DevToolsSocketFactory* factory,
-    std::string_view browser_path,
-    int port,
-    size_t connections);
-
-extern bool (*g_solara_devtools_active_target)(
-    const content::DevToolsSocketFactory* factory,
-    std::string_view token,
-    std::string* target_id);
-
-extern bool (*g_solara_devtools_tabs)(
-    const content::DevToolsSocketFactory* factory,
-    std::string_view token,
-    base::OnceCallback<void(std::optional<base::ListValue>)> callback);
-
-class SolaraDevToolsTokenClient {
- public:
-  virtual ~SolaraDevToolsTokenClient() = default;
-  virtual bool FilterCommand(std::string& message, std::string* reply) = 0;
-  virtual bool FilterEvent(std::string& message) = 0;
-  virtual bool ShouldClose() const = 0;
-  virtual bool MayAttachToURL(const GURL& url, bool is_webui) = 0;
-  virtual bool MayAttachToRenderFrameHost(
-      content::RenderFrameHost* render_frame_host) = 0;
-};
-
-extern std::unique_ptr<SolaraDevToolsTokenClient> (*g_solara_devtools_token_client)(
-    const content::DevToolsSocketFactory* factory,
-    content::DevToolsAgentHostClient* client,
-    content::DevToolsAgentHost* host);
 
 extern bool (*g_solara_devtools_may_attach)(
     content::DevToolsAgentHostClient* root_client,

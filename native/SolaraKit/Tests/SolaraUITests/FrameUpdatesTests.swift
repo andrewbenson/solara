@@ -63,6 +63,78 @@ struct FrameUpdatesTests {
     #expect(rendered == [5])
   }
 
+  @Test func aControllerCanSupersedeAnUnrenderedShellInTheSamePass() {
+    let controller = Owner(), shell = Owner()
+    var rendered: [String] = []
+    FrameUpdates.schedule(controller) {
+      FrameUpdates.schedule(shell) { rendered.append("current") }
+    }
+    FrameUpdates.schedule(shell) { rendered.append("stale") }
+    FrameUpdates.flush()
+    #expect(rendered == ["current"])
+  }
+
+  @Test func anImmediateReadCannotBeOverwrittenByAnOlderOuterPass() {
+    let controller = Owner(), shell = Owner()
+    var geometry = 0
+    FrameUpdates.schedule(controller) {
+      FrameUpdates.schedule(shell) { geometry = 2 }
+      #expect(FrameUpdates.readOnMain { geometry } == 2)
+    }
+    FrameUpdates.schedule(shell) { geometry = 1 }
+    FrameUpdates.flush()
+    #expect(geometry == 2)
+  }
+
+  @Test func replacingAnUnrenderedOwnerKeepsItsPlace() {
+    let first = Owner(), second = Owner(), third = Owner()
+    var rendered: [Int] = []
+    FrameUpdates.schedule(first) {
+      rendered.append(1)
+      FrameUpdates.schedule(second) { rendered.append(2) }
+    }
+    FrameUpdates.schedule(second) { rendered.append(-1) }
+    FrameUpdates.schedule(third) { rendered.append(3) }
+    FrameUpdates.flush()
+    #expect(rendered == [1, 2, 3])
+  }
+
+  @Test func nestedFlushesShareThePassLimit() {
+    let owner = Owner()
+    var count = 0
+    func again() {
+      FrameUpdates.schedule(owner) {
+        count += 1
+        if count < FrameUpdates.passLimit + 2 {
+          again()
+          FrameUpdates.flush()
+        }
+      }
+    }
+    again()
+    FrameUpdates.flush()
+    #expect(count == FrameUpdates.passLimit)
+    FrameUpdates.flush()
+    #expect(count == FrameUpdates.passLimit + 2)
+  }
+
+  @Test func aNewOwnerCannotInheritAReleasedOwnersPlace() {
+    var original: Owner? = Owner()
+    let released = { [weak original] in original == nil }
+    let middle = Owner()
+    var order: [Int] = []
+    FrameUpdates.schedule(original!) { [weak original] in
+      if original != nil { order.append(0) }
+    }
+    FrameUpdates.schedule(middle) { order.append(1) }
+    original = nil
+    let replacement = Owner()
+    #expect(released())
+    FrameUpdates.schedule(replacement) { order.append(2) }
+    FrameUpdates.flush()
+    #expect(order == [1, 2])
+  }
+
   @Test func ownersRenderInTheOrderTheyFirstScheduled() {
     let first = Owner()
     let second = Owner()

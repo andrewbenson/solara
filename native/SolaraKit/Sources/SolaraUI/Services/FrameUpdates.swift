@@ -3,8 +3,23 @@ import AppKit
 @MainActor
 public enum FrameUpdates {
   public static let passLimit = 8
-  private static var pending: [ObjectIdentifier: @MainActor () -> Void] = [:]
-  private static var order: [ObjectIdentifier] = []
+  private final class Update {
+    weak var owner: AnyObject?
+    let key: ObjectIdentifier
+    var pass: UInt64
+    var render: @MainActor () -> Void
+
+    init(owner: AnyObject, pass: UInt64, render: @escaping @MainActor () -> Void) {
+      self.owner = owner
+      key = ObjectIdentifier(owner)
+      self.pass = pass
+      self.render = render
+    }
+  }
+  private static var pass: UInt64 = 0
+  private static var passes = 0
+  private static var pending: [ObjectIdentifier: Update] = [:]
+  private static var order: [Update] = []
   private static var observer: CFRunLoopObserver?
   private static var flushPosted = false
   #if SOLARA_PROBES
@@ -12,29 +27,40 @@ public enum FrameUpdates {
   #endif
 
   public static func schedule(_ owner: AnyObject, _ render: @escaping @MainActor () -> Void) {
-    let needsWake = pending.isEmpty
+    let needsWake = order.isEmpty
     let key = ObjectIdentifier(owner)
-    if pending.updateValue(render, forKey: key) == nil { order.append(key) }
+    if let update = pending[key], update.owner === owner {
+      update.render = render
+      guard update.pass != pass else { return }
+      update.pass = pass
+      order.append(update)
+    } else {
+      let update = Update(owner: owner, pass: pass, render: render)
+      pending[key] = update
+      order.append(update)
+    }
     installObserver()
     if needsWake { CFRunLoopWakeUp(CFRunLoopGetMain()) }
   }
 
   public static func flush() {
-    var passes = 0
+    let outermost = passes == 0
+    defer { if outermost { passes = 0 } }
     while !order.isEmpty, passes < passLimit {
       passes += 1
-      let keys = order
-      let renders = pending
+      let updates = order
+      pass &+= 1
       order = []
-      pending = [:]
-      for key in keys {
+      for update in updates {
+        guard pending[update.key] === update else { continue }
+        pending[update.key] = nil
         #if SOLARA_PROBES
-        if renders[key] != nil { NativeWorkCounters.deferredJobs += 1 }
+        NativeWorkCounters.deferredJobs += 1
         #endif
-        renders[key]?()
+        update.render()
       }
     }
-    if !order.isEmpty { postFlush() }
+    if outermost, !order.isEmpty { postFlush() }
   }
 
   public nonisolated static func readOnMain<T: Sendable>(_ read: @MainActor () throws -> T) rethrows -> T {

@@ -16,7 +16,9 @@ function run(file, args) {
           new Error(
             error.startsWith("Solara refused this.")
               ? error.trim()
-              : "Solara control unavailable. Check Settings > Agents.",
+              : error.startsWith("The requested item is unavailable.")
+                ? "This item is unavailable. Refresh the list and check profile access."
+                : "Solara is unavailable. Open Solara, turn on agent access, and add Raycast in Settings › Agents.",
           ),
         );
         return;
@@ -30,6 +32,11 @@ function run(file, args) {
   });
 }
 
+function webURL(value) {
+  if (typeof value !== "string" || !/^https?:\/\//i.test(value)) throw new Error("Enter an HTTP or HTTPS URL.");
+  return value;
+}
+
 function id(value) {
   if (typeof value !== "string" || !value || value.startsWith("-")) throw new Error("Target unavailable.");
   return value;
@@ -37,6 +44,7 @@ function id(value) {
 
 export function createControl(file = join(homedir(), ".local/bin/solara"), prefix = []) {
   const call = (...args) => run(file, [...prefix, "--raycast", ...args, "--json"]);
+  const page = (offset, limit) => ["--offset", String(offset), "--limit", String(limit)];
   async function action(...args) {
     const result = await call(...args);
     if (result.success !== true) throw new Error("Solara could not complete the action.");
@@ -51,6 +59,7 @@ export function createControl(file = join(homedir(), ".local/bin/solara"), prefi
           if (!windows.has(tab.windowId)) windows.set(tab.windowId, windows.size + 1);
           return {
             tabId: id(tab.id),
+            profileId: tab.profileId,
             windowId: tab.windowId,
             windowIndex: windows.get(tab.windowId),
             title: tab.title ?? "",
@@ -61,6 +70,13 @@ export function createControl(file = join(homedir(), ".local/bin/solara"), prefi
         }),
       };
     },
+    history: (query, offset, limit) =>
+      run(file, [...prefix, "--raycast", "history", "--days", "365", ...page(offset, limit), "--json", "--", query]),
+    bookmarks: (query, offset, limit) => call("bookmarks", "--query=" + query, ...page(offset, limit)),
+    openPage: async (row) => action("open", webURL(row.url), "--profile", id(row.profileId), "--focus"),
+    search: async (query) => action("open", "--search=" + query, "--focus"),
+    openAddress: async (url) => action("open", webURL(url), "--focus"),
+    newPrivateWindow: async () => action("window", "new", "--private", "--focus"),
     profiles: () => call("profiles"),
     focusTab: async (tab) => action("tab", "activate", id(tab.tabId), "--focus"),
     closeTab: async (tab) => action("tab", "close", id(tab.tabId)),

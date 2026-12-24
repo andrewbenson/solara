@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import SolaraEngine
 import SolaraModel
 import SolaraStore
 
@@ -57,7 +58,7 @@ public final class ControlSocket {
   public var workspace: () -> Store? = { nil }
   public var changed: (BrowserState, BrowserState, String?) -> Void = { _, _, _ in }
   public var picture: (String, @escaping @MainActor (Data?) -> Void) -> Void = { _, done in done(nil) }
-  public var history: (String) -> [JSONObject] = { _ in [] }
+  public var history: (String) -> [HistoryEntry] = { _ in [] }
   public var memory: ([String], @escaping @MainActor ([String: Double]) -> Void) -> Void = { _, done in done([:]) }
   private let instance = UUID().uuidString
   public var update: (String, String?) -> JSONObject = { _, _ in ["status": "unavailable"] }
@@ -362,6 +363,7 @@ public final class ControlSocket {
     }
     guard let handler = ControlHandler(rawValue: request.command),
       let grant = policy.clients[client], grant.cap >= request.access else { fail(.denied); return }
+    if request.arguments["private"] != nil && client != "terminal" && client != "raycast" { fail(.denied); return }
     let available = Set(snapshot.profiles.values.filter {
       policy.level(client: client, profile: $0, incognito: false) >= request.access
     }.map(\.id))
@@ -537,8 +539,10 @@ public final class ControlSocket {
           return try store.dispatch(commands)
         }
         var result = plan.receipt
-        let id = knownID ?? commit.result?.string
-        if let id { result["id"] = .string(id) }
+        let created = commit.result?.string
+        let id = plan.opensWindowForTab ? created.flatMap { store.state.activeTabId($0) } : knownID ?? created
+        if plan.opensWindowForTab { plan.focus = created }
+        if let id, request.arguments["private"] != true { result["id"] = .string(id) }
         if handler != .config_set {
           changed(snapshot, store.state, handler == .new_window && request.arguments["focus"] == true ? id : plan.focus)
         }

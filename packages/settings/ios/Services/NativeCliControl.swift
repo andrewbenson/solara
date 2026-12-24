@@ -142,12 +142,7 @@ final class NativeCliControl: AgentSettings {
           NSApp.activate(ignoringOtherApps: true)
         }
       }
-      agents?.history = { profile in
-        NativeHistoryCatalog.catalog.history(engineProfile: profile).entries.map { entry in
-          ["title": .string(String(entry.title.prefix(4096))), "url": .string(entry.url),
-            "visits": JSONValue(entry.visits), "lastVisit": .number(entry.lastVisit)]
-        }
-      }
+      agents?.history = { NativeHistoryCatalog.catalog.history(engineProfile: $0).entries }
       agents?.memory = { ids, done in NativeHeavyTabs.sample(ids, true) { done($0?.memoryBytes ?? [:]) } }
       agents?.picture = Self.readControlPicture
       agents?.bugURL = { NativeBugReport.shared.url(windowId: $0) }

@@ -77,7 +77,7 @@ Use `solara --help` to see what your installed version supports.
 | Tabs | `open [URL | --search TEXT] [--window ID] [--profile ID_OR_NAME] [--background]`, `tab activate ID`, `tab reload ID [--bypass-cache]`, `tab duplicate ID`, `tab mute ID [--unmute]`, `tab sleep ID`, `tab pin ID`, `tab unpin ID`. These ID operands use sidebar IDs. |
 | Bulk | `tab close-duplicates` and `tab sleep-idle [--minutes N]` accept `--window ID` and `--profile ID_OR_NAME`. The idle threshold defaults to 30 minutes. |
 | Sidebar | `sidebar edit OPERATION` accepts named fields, for example `sidebar edit tab.move --id A --to-window W`. The friendly group, folder and tab edits below remain available. Use the separate destructive commands `group delete ID [--window ID]` and `folder delete ID [--window ID]`. Dissolving a folder keeps its pins. |
-| Windows and profiles | `window new [--profile ID_OR_NAME]`, `window close ID`, `window move TAB_ID WINDOW_ID`, `profile switch PROFILE [--window ID]`. |
+| Windows and profiles | `window new [--profile ID_OR_NAME | --private]`, `window close ID`, `window move TAB_ID WINDOW_ID`, `profile switch PROFILE [--window ID]`. |
 | Bookmarks and downloads | `bookmark add URL [--title TITLE] [--profile ID_OR_NAME]`, `bookmark rename ID TITLE`, `bookmark move ID PARENT_FOLDER_ID`, `bookmark remove ID`. Use folder IDs from `bookmarks` in the same bookmark catalog. Downloads show file names only. Use `download pause ID`, `download resume ID` or `download cancel ID`. |
 | Settings | Owner terminal only. Use `config list`, `config get KEY` or `config set KEY JSON_VALUE`. Quote strings as JSON, for example `solara config set appearance '"dark"'`. Use Read for lookup and Act for changes on both Terminal and the current profile. Only approved preferences are exposed. A file override reports `config.json` and leaves both the file and the underlying preference unchanged. |
 | Reports | Owner-only `bug` prints the app-built link without opening it. `--no-open` remains accepted. |
@@ -86,6 +86,11 @@ Bulk actions preview for everyone. Tab moves, sidebar edits and group or folder 
 or `--dry-run` to request a preview explicitly. Only `open`, `tab activate`, `window new` and
 `profile switch` accept `--focus` (alias `--activate`). Open defaults to the background.
 Web URLs must use HTTP or HTTPS without credentials.
+
+`solara window new --private` opens one empty private window. Only Terminal and Raycast can ask.
+The caller and the default normal profile both need Act, regardless of focus. Add `--focus` to bring
+Solara forward. No profile, address or search can be supplied. The only result is `{"success":true}`.
+Private windows and tabs remain absent from listings and counts, and cannot be targeted. MCP has no private option.
 
 The hidden `--raycast` prefix selects a separate grant for the [Raycast](../extras/raycast-solara/README.md)
 extension. It requires JSON and uses only the Raycast grant.
@@ -128,10 +133,13 @@ Developer requires separate approval for the app and profile. Page JavaScript ca
   select their union. Matching is literal and case-insensitive. JSON rows carry `source` (`tab`, `pin` or
   `history`). History defaults to seven days in `find` and one day in `history`; both default to 200 rows.
   `--days` must be finite, greater than zero and at most 365; `--limit` accepts integers from 1 through 500.
-- `solara history [QUERY] [--days N] [--limit N] [--profile ID|NAME] [--domains] [--json]`
-  reads recent history from permitted profiles. Use `--domains` to group by domain.
+- `solara history [QUERY] [--days N] [--limit N] [--offset N] [--profile ID|NAME] [--domains] [--json]`
+  reads recent history from permitted profiles. Use `--domains` to group by domain. Offset skips matching rows.
+- `solara bookmarks --query TEXT [--offset N] [--limit N]` searches titles, addresses and folder paths.
+  An empty query lists web bookmarks. Omit the query for the original tree listing, including folder IDs.
+  Pages start at offset zero and accept limits of 1–500.
 - `solara open [URL | --search TEXT] [--background | --focus | --activate] [--profile ID|NAME] [--window ID] [--json]`
-  opens a blank New Tab with no input. Pass an HTTP(S) address or search with the destination profile’s engine. It opens a background tab by default and returns its Solara ID. A window and profile supplied together must match.
+  opens a blank New Tab with no input. Pass an HTTP(S) address or search with the destination profile’s engine. It opens a background tab by default and returns its Solara ID. A focused URL open with an explicit profile creates a normal window if that profile has none. A window and profile supplied together must match.
 - `solara tab activate|close|reload|duplicate|mute|sleep ID` takes the ID from `solara tabs`.
   Activation selects the tab in its window. Add `--focus` to bring Solara forward.
 - `solara tab close-duplicates` compares URLs within each window and profile and preserves pinned and active tabs.

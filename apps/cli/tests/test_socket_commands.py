@@ -299,6 +299,23 @@ class SocketCommands(Peer):
                 self.assertEqual(self.invoke(command)[0], 2, command)
             call.assert_not_called()
 
+    def test_private_window_is_an_empty_act_request(self):
+        row = commands.TABLE["new_window"]
+        self.assertEqual(row["access"], "act")
+        self.assertEqual(row["localArguments"], ["private"])
+        tool = next(tool for tool in commands.tools(developer=True) if tool["name"] == "new_window")
+        self.assertNotIn("private", tool["inputSchema"]["properties"])
+        self.serve(lambda _: {"result": {"success": True}})
+        status, out, err = self.invoke("window new --private --json")
+        self.assertEqual((status, json.loads(out), err), (0, {"success": True}, ""))
+        self.assertEqual(self.request["arguments"], {"private": True, "focus": False})
+        with patch("socket.socket.connect") as connect:
+            for suffix in ("--profile Work", "--search cats", URL, "--url " + URL):
+                self.assertEqual(self.invoke("window new --private " + suffix)[0], 2)
+            connect.assert_not_called()
+        self.serve(lambda _: {"result": {"success": True, "id": "hidden"}})
+        self.assertEqual(self.invoke("window new --private --json")[:2], (2, ""))
+
     def test_raycast_requires_its_socket(self):
         with patch("socket.socket.connect") as connect:
             self.assertEqual(self.invoke("--raycast tabs --json")[0], 2)

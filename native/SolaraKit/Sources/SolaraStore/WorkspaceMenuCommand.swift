@@ -18,6 +18,13 @@ public struct WorkspaceMenuPlan: Equatable, Sendable {
 }
 
 public enum WorkspaceMenuCommand {
+  public static func privateWindow(profile: String?, background: Bool = false) -> Command {
+    var options: JSONObject = ["incognito": true]
+    if let profile { options["profileId"] = .string(profile) }
+    if background { options["background"] = true }
+    return Command("createWindow", [.object(options)])
+  }
+
   public static let commands: Set<String> = [
     "newTab", "closeTab", "reopenClosedTab", "restoreClosed", "duplicateTab", "moveTabUp", "moveTabDown",
     "moveTabToWindow", "moveTabToProfile", "selectTab", "selectLastTab", "nextTab", "previousTab",
@@ -69,9 +76,9 @@ public enum WorkspaceMenuCommand {
         ?? state.windowOrder.first { state.windows[$0] != nil && !closing.contains($0) }
       let window = source.flatMap { state.windows[$0] }
       let profile = window.flatMap { $0.incognito ? $0.originalProfileId : $0.profileId }.flatMap { state.profiles[$0] != nil ? $0 : nil }
+      if command == "newIncognitoWindow" { return WorkspaceMenuPlan(commands: [privateWindow(profile: profile)]) }
       var options: JSONObject = [:]
-      if let profile = command == "newWindow" ? (arg ?? profile) : profile { options["profileId"] = .string(profile) }
-      if command == "newIncognitoWindow" { options["incognito"] = true }
+      if let profile = arg ?? profile { options["profileId"] = .string(profile) }
       return run("createWindow", [.object(options)])
     }
     if command == "reopenClosedWindow" { return run("reopenClosedWindow") }

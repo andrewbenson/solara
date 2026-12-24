@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import JavaScriptCore
+import SolaraEngine
 import SolaraModel
 import SolaraStore
 import Testing
@@ -67,6 +68,106 @@ struct ControlSocketTests {
         #expect(reply["error"]?["code"] == "denied")
       }
     }
+  }
+
+  @Test func privateWindowIsAnActOnlyBlindRequest() async throws {
+    let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)))
+    try store.dispatch(Command("createWindow", [["url": "https://visible.test/"]]))
+    let normal = try #require(store.state.profiles["default"])
+    let root = FileManager.default.temporaryDirectory.appending(path: "pw\(getpid())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let grants = AgentGrants(root: root)
+    try grants.reconcile([normal], blocked: [])
+    try grants.update {
+      $0.enabled = true
+      $0.clients["raycast"] = AgentClient()
+      $0.clients["terminal"] = AgentClient(cap: .act)
+      $0.clients["app"] = AgentClient(cap: .developer, registration: UUID())
+      $0.setLevel(.act, for: normal)
+    }
+    let server = try ControlSocket(root: root, resources: resources, state: { store.state }, text: { _, done in done(nil) })
+    defer { server.stop() }
+    server.workspace = { store }
+    var focused: String?
+    server.changed = { _, _, id in focused = id }
+    try server.refresh()
+    let path = root.appending(path: "Control/v1.sock").path
+    let raycast = try server.rotate("raycast")
+    let terminal = try server.rotate("terminal")
+    let app = try server.rotate("app")
+    let request: JSONValue = ["private": true, "focus": true]
+    let initial = store.state
+    for key in [raycast, app] {
+      #expect(try await exchange(path, key, "new_window", request)["error"]?["code"] == "denied")
+    }
+    for level in [AgentAccess.read, .off] {
+      try grants.update { $0.setLevel(level, for: normal) }
+      #expect(try await exchange(path, terminal, "new_window", request)["error"]?["code"] == "denied")
+    }
+    try grants.update {
+      $0.setLevel(.act, for: normal)
+      $0.clients["raycast"] = AgentClient(cap: .act)
+    }
+    for field in ["url", "search", "profile", "window", "id"] {
+      let args: JSONObject = ["private": true, field: "default"]
+      #expect(try await exchange(path, raycast, "new_window", .object(args))["error"]?["code"] == "invalid_arguments")
+    }
+    #expect(store.state == initial)
+    let listings = ["list_profiles", "list_windows", "list_tabs", "list_sidebar", "list_pins", "search_history"]
+    var before = [String: JSONValue]()
+    for name in listings {
+      let reply = try await exchange(path, raycast, name, [:])
+      #expect(reply["result"]?["blockedProfiles"] == 0)
+      before[name] = reply["result"]
+    }
+    for key in [raycast, terminal] {
+      let previous = store.state.windowOrder
+      let reply = try await exchange(path, key, "new_window", request)
+      #expect(reply["result"] == ["success": true])
+      let id = try #require(focused)
+      #expect(!previous.contains(id))
+      #expect(store.state.windowOrder.count == previous.count + 1)
+      let window = try #require(store.state.windows[id])
+      #expect(window.incognito)
+      #expect(window.originalProfileId == normal.id)
+      #expect(window.tabIds.count == 1)
+      let tab = try #require(window.tabIds.first)
+      #expect(store.state.tabs[tab]?.url == "")
+      #expect(try await exchange(path, key, "activate_tab", ["id": .string(tab)])["error"]?["code"] == "not_found")
+      #expect(try await exchange(path, key, "close_window", ["id": .string(id)])["error"]?["code"] == "not_found")
+      for name in listings {
+        let after = try await exchange(path, raycast, name, [:])
+        #expect(after["result"] == before[name])
+      }
+    }
+    try grants.update { $0.enabled = false }
+    try server.refresh()
+    #expect(!FileManager.default.fileExists(atPath: path))
+    #expect(server.client(for: raycast) == nil)
+    #expect(store.state.windowOrder.count == initial.windowOrder.count + 2)
+  }
+
+  @Test func historyPagesMergeVisibleProfilesBeforeSkippingMatches() throws {
+    let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)))
+    let other = try #require(try store.dispatch(Command("createProfile", [["name": "Other"]])).result?.string)
+    let state = store.state
+    let now = Date().timeIntervalSince1970 * 1000
+    var plan = ControlPlan(handler: .search_history, args: ["query": "cats", "offset": 1, "limit": 2],
+      state: state, available: ["default", other], owner: false)
+    guard case let .listing(ids, count) = try plan.resolve() else { Issue.record("Missing listing"); return }
+    let result = try plan.listing(ids, blocked: count) { engine in
+      if engine == state.engineProfile(other) {
+        return [.init(url: "https://cats.test/2", title: "", visits: 1, lastVisit: now - 2, visitTimes: [])]
+      }
+      return [
+        .init(url: "https://skip.test/", title: "Dogs", visits: 1, lastVisit: now, visitTimes: []),
+        .init(url: "https://cats.test/1", title: "", visits: 1, lastVisit: now - 1, visitTimes: []),
+        .init(url: "https://example.test/3", title: "Cats", visits: 1, lastVisit: now - 3, visitTimes: [])
+      ]
+    }
+    let rows = try #require(result["history"]?.array)
+    #expect(rows.compactMap { $0["profileId"]?.string } == [other, "default"])
+    #expect(rows.compactMap { $0["url"]?.string } == ["https://cats.test/2", "https://example.test/3"])
   }
 
   @Test func quitNeedsThePreviewingInstance() async throws {
@@ -612,6 +713,17 @@ struct ControlSocketTests {
       var read = ControlPlan(handler: handler, args: [:], state: state, available: ["default"], owner: true)
       _ = try read.resolve()
       #expect(read.profiles.isEmpty)
+    }
+    for offset in [0, 1, 10_000_000] {
+      var history = ControlPlan(handler: .search_history, args: ["offset": JSONValue(offset), "limit": 1],
+        state: state, available: ["default"], owner: false)
+      guard case let .listing(ids, count) = try history.resolve() else { Issue.record("Missing listing"); return }
+      let result = try history.listing(ids, blocked: count) { _ in
+        Issue.record("Read a shared engine with a blocked alias")
+        return []
+      }
+      #expect(result["history"]?.array == [])
+      #expect(result["blockedProfiles"] == 1)
     }
     for handler in [ControlHandler.pause_download, .cancel_download, .resume_download] {
       var edit = ControlPlan(handler: handler, args: ["id": "A"], state: state, available: ["default"], owner: true)

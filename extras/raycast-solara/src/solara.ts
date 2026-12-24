@@ -4,7 +4,7 @@ import { profileNamed, type Profile as ListedProfile, type Tab } from "./scripts
 
 export type Profile = Pick<ListedProfile, "id" | "name">;
 export type { Tab };
-const client = createControl();
+export const client = createControl();
 
 export function useTabs() {
   return usePromise(async (): Promise<{ tabs: Tab[]; blockedProfiles: number }> => client.tabs(), []);

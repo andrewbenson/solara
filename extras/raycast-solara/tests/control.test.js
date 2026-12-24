@@ -101,7 +101,8 @@ test("no terminal fallback when Raycast access is removed", async (t) => {
 test("new window accepts no profile and new tabs accept blank, search and only web URLs", async (t) => {
   const { client, requests } = await peer(t, () => ({ result: { success: true } }));
   await client.newWindow();
-  for (const query of ["file:///example", "javascript:alert(1)", "https://user@example.org"]) await assert.rejects(client.newTab(query));
+  for (const query of ["file:///example", "javascript:alert(1)", "https://user@example.org"])
+    await assert.rejects(client.newTab(query));
   for (const query of ["", "cats", "--focus"]) await client.newTab(query);
   assert.deepEqual(requests, [
     ["new_window", { focus: true }],
@@ -109,4 +110,181 @@ test("new window accepts no profile and new tabs accept blank, search and only w
     ["open_tab", { search: "cats", background: false, focus: true }],
     ["open_tab", { search: "--focus", background: false, focus: true }],
   ]);
+});
+
+test("paged searches use the Raycast grant and keep query text out of options", async (t) => {
+  const { load } = await import("../src/search.ts");
+  const rows = Array.from({ length: 41 }, (_, i) => ({
+    profileId: "Work",
+    title: "Page",
+    url: `https://test.invalid/${i}`,
+  }));
+  let first = true;
+  const { client, requests } = await peer(t, (name) => {
+    if (name === "list_profiles") return { result: { profiles: [{ id: "Work", name: "Work" }], blockedProfiles: 2 } };
+    if (name === "search_history") {
+      const history = first ? rows : rows.slice(40);
+      first = false;
+      return { result: { history, blockedProfiles: 2 } };
+    }
+    if (name === "list_bookmarks")
+      return { result: { bookmarks: [{ ...rows[0], folder: "Bar / Cats" }], blockedProfiles: 2 } };
+    return { result: { success: true } };
+  });
+  const start = await load(client, "history", "--domains");
+  assert.equal(start.pages.history.rows.length, 40);
+  assert.equal(start.pages.history.more, true);
+  const end = await load(client, "history", "--domains", start);
+  assert.deepEqual(end.pages.history, { rows, more: false });
+  assert.equal(end.blockedProfiles, 2);
+  const saved = await load(client, "bookmarks", "Cats");
+  assert.equal(saved.pages.bookmarks.rows[0].folder, "Bar / Cats");
+  await client.openPage(saved.pages.bookmarks.rows[0]);
+  await client.openPage(end.pages.history.rows[40]);
+  await client.search("example.org");
+  await client.newPrivateWindow();
+  assert.deepEqual(requests, [
+    ...[0, 40].flatMap((offset) => [
+      ["search_history", { query: "--domains", domains: false, days: 365, offset, limit: 41 }],
+      ["list_profiles", {}],
+    ]),
+    ["list_bookmarks", { query: "Cats", offset: 0, limit: 41 }],
+    ...[0, 40].map((i) => ["open_tab", { url: rows[i].url, profile: "Work", focus: true, background: false }]),
+    ["open_tab", { search: "example.org", focus: true, background: false }],
+    ["new_window", { private: true, focus: true }],
+  ]);
+});
+
+test("combined search promotes a folder match to its open tab and keeps each URL once", async (t) => {
+  const { load, sections, address, openAddress } = await import("../src/search.ts");
+  const row = { profileId: "P", title: "Example", url: "https://example.org/" };
+  const second = { ...row, title: "Work", url: row.url + "two" };
+  const third = { ...second, url: row.url + "three" };
+  const { client, requests } = await peer(t, (name) => ({
+    result: {
+      list_tabs: {
+        tabs: [
+          { ...row, id: "T", windowId: "W" },
+          { ...row, id: "T2", windowId: "W" },
+        ],
+        blockedProfiles: 1,
+      },
+      list_bookmarks: {
+        bookmarks: [{ ...row, url: "https://EXAMPLE.org", folder: "Work" }, second],
+        blockedProfiles: 1,
+      },
+      search_history: { history: [second, third], blockedProfiles: 1 },
+      list_profiles: { profiles: [{ id: "P", name: "Home" }], blockedProfiles: 1 },
+    }[name] ?? { success: true },
+  }));
+  const result = await load(client, "solara", "Work");
+  assert.equal(result.blockedProfiles, 1);
+  const groups = sections(result);
+  assert.deepEqual(
+    groups.map((group) => group.rows.map((item) => item.url)),
+    [[row.url], [second.url], [third.url]],
+  );
+  await client.focusTab(groups[0].rows[0]);
+  assert.deepEqual(requests.at(-1), ["activate_tab", { id: "T", focus: true }]);
+  assert.equal(address("example.org"), row.url);
+  await openAddress(client, result, address("example.org"));
+  assert.deepEqual(requests.at(-1), ["activate_tab", { id: "T", focus: true }]);
+  await openAddress(client, result, address("example.org/next"));
+  assert.deepEqual(requests.at(-1), ["open_tab", { url: "https://example.org/next", focus: true, background: false }]);
+  assert.equal(address("http://localhost:3000/x"), "http://localhost:3000/x");
+  for (const text of [
+    "file:///tmp",
+    "javascript:alert(1)",
+    "https://user@example.org",
+    "two words",
+    "https://example.org:99999",
+  ])
+    assert.equal(address(text), undefined);
+});
+
+test("typing cancels pending work and discards late successes and failures", async (t) => {
+  const { scheduleSearch } = await import("../src/search.ts");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const events = [];
+  const pending = Promise.withResolvers();
+  const failed = Promise.withResolvers();
+  const schedule = (run) =>
+    scheduleSearch(
+      run,
+      (value) => events.push(value),
+      () => events.push("failure"),
+    );
+  schedule(async () => events.push("early"))();
+  const cancel = schedule(() => pending.promise);
+  const discard = schedule(() => failed.promise);
+  t.mock.timers.tick(200);
+  cancel();
+  discard();
+  schedule(async () => "current");
+  t.mock.timers.tick(200);
+  pending.resolve("old");
+  failed.reject(new Error("stale"));
+  await Promise.resolve();
+  assert.deepEqual(events, ["current"]);
+});
+
+test("private opening reports Act refusal once and never retries with another grant", async (t) => {
+  const { client, requests } = await peer(t, () => ({ error: { code: "denied" } }));
+  await assert.rejects(client.newPrivateWindow(), /Act for both Raycast and the profile/);
+  assert.deepEqual(requests, [["new_window", { private: true, focus: true }]]);
+});
+
+test("paging after a profile is blocked discards the previous page", async (t) => {
+  const { load } = await import("../src/search.ts");
+  let blocked = false;
+  const { client, requests } = await peer(t, (name) =>
+    name === "list_profiles"
+      ? { result: { profiles: [{ id: "P", name: "P" }], blockedProfiles: 0 } }
+      : {
+          result: {
+            bookmarks: blocked ? [] : Array(41).fill({ profileId: "P", title: "Saved", url: "https://saved.invalid" }),
+            blockedProfiles: blocked ? 1 : 0,
+          },
+        },
+  );
+  const initial = await load(client, "bookmarks", "");
+  blocked = true;
+  const refreshed = await load(client, "bookmarks", "", initial);
+  assert.equal(refreshed.blockedProfiles, 1);
+  assert.deepEqual(refreshed.pages.bookmarks.rows, []);
+  assert.deepEqual(
+    requests.map(([, args]) => args.offset),
+    [0, undefined, 40, 0],
+  );
+});
+
+test("paging discards cached rows when grants swap at the same blocked count", async (t) => {
+  const { load } = await import("../src/search.ts");
+  let profileId = "Old";
+  const { client } = await peer(t, (name) => ({
+    result: {
+      blockedProfiles: 1,
+      ...(name === "list_profiles"
+        ? { profiles: [{ id: profileId, name: profileId }] }
+        : { bookmarks: Array(41).fill({ profileId, title: "Saved", url: "https://saved.invalid" }) }),
+    },
+  }));
+  const initial = await load(client, "bookmarks", "");
+  profileId = "New";
+  const refreshed = await load(client, "bookmarks", "", initial);
+  assert.equal(refreshed.pages.bookmarks.rows.length, 40);
+  assert.ok(refreshed.pages.bookmarks.rows.every((row) => row.profileId === "New"));
+});
+
+test("a grant swap during the first page cannot cache a revoked profile", async (t) => {
+  const { load } = await import("../src/search.ts");
+  const { client } = await peer(t, (name) => ({
+    result: {
+      blockedProfiles: 1,
+      ...(name === "list_profiles"
+        ? { profiles: [{ id: "New", name: "New" }] }
+        : { bookmarks: Array(41).fill({ profileId: "Old", title: "Saved", url: "https://saved.invalid" }) }),
+    },
+  }));
+  await assert.rejects(load(client, "bookmarks", ""), /Profile access changed/);
 });

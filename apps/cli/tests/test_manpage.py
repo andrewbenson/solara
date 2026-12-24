@@ -52,6 +52,14 @@ class Manual(unittest.TestCase):
             self.assertIn(level, entry)
             self.assertNotIn("legacy access", entry)
 
+    def test_private_window_guidance(self):
+        row = commands.TABLE["new_window"]
+        entry = self.entries["solara window new"]
+        self.assertIn(row["inputSchema"]["properties"]["private"]["description"], entry)
+        skill = (Path(cli.__file__).parent / "skill" / "SKILL.md").read_text()
+        self.assertIn("solara window new --private", skill)
+        self.assertIn("default normal profile", skill)
+
     def test_disabled_input_is_absent(self):
         skill = (Path(cli.__file__).parent / "skill" / "SKILL.md").read_text()
         for name in ("keys", "mouse"):

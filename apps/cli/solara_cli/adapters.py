@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 from solara_cli import commands, control, inventory, sidebar, tab_memory, terminal
 from solara_cli.endpoint import data_root
 
-RAYCAST = {"list_tabs", "list_profiles", "activate_tab", "close_tab", "reload_tab", "switch_profile", "open_tab", "new_window"}
+RAYCAST = {"search_history", "list_bookmarks", "list_tabs", "list_profiles", "activate_tab", "close_tab", "reload_tab", "switch_profile", "open_tab", "new_window"}
 COLLECTIONS = {"tabs", "windows", "profiles", "history", "pins", "matches", "bookmarks", "downloads"}
 
 
@@ -80,6 +80,8 @@ def generated_parser(actions, groups, existing, row):
             names.append("--window")
         if field["type"] == "boolean":
             options["action"] = "store_true"
+            if key in row.get("localArguments", ()):
+                options.update(default=None, help=field["description"])
             if key == "append":
                 options["default"] = None
         elif field["type"] == "array":

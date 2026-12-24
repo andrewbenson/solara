@@ -108,6 +108,8 @@ def call(name, arguments, root, *, raycast=False, timeout=PROTOCOL["timeoutSecon
         raise ControlError("invalid_arguments")
     try:
         validate(arguments, TABLE[name]["inputSchema"])
+        if name == "new_window" and arguments.get("private") and "profile" in arguments:
+            raise ValueError()
         if name == "print_pdf" and not 0 <= arguments.get("last", 20) - arguments.get("first", 1) < 20:
             raise ValueError()
         if name == "wait_tab" and sum(bool(arguments.get(k)) for k in ("url", "loaded", "present", "visible")) > 1:
@@ -142,6 +144,8 @@ def call(name, arguments, root, *, raycast=False, timeout=PROTOCOL["timeoutSecon
                     raise
                 message = refusal(name, arguments, "Raycast" if raycast else "Terminal")
                 raise ControlError("denied", message) from None
+            if name == "new_window" and arguments.get("private") and result.keys() != {"success"}:
+                raise ControlError("protocol")
             if "outputSchema" in TABLE[name]:
                 try:
                     validate(result, TABLE[name]["outputSchema"])

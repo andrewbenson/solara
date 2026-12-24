@@ -71,6 +71,10 @@ struct Server {
       let tools: [JSONValue] = rows.compactMap { row in
         guard let name = row["name"], names.contains(name), let description = row["description"]?.string,
           var schema = row["inputSchema"]?.object, var annotations = row["annotations"]?.object else { return nil }
+        if let keys = row["localArguments"]?.array, var properties = schema["properties"]?.object {
+          for key in keys.compactMap(\.string) { properties[key] = nil }
+          schema["properties"] = .object(properties)
+        }
         if !names.contains("evaluate"), let keys = row["developerArguments"]?.array, var properties = schema["properties"]?.object {
           for key in keys.compactMap(\.string) { properties[key] = nil }
           schema["properties"] = .object(properties)
@@ -95,6 +99,9 @@ struct Server {
         return result(["isError": true, "content": [["type": "text", "text": .string(message)]]])
       }
       guard let row = rows.first(where: { $0["name"]?.string == name }) else { return refusal("unsupported") }
+      if row["localArguments"]?.array?.compactMap(\.string).contains(where: { args[$0] != nil }) == true {
+        return refusal("unsupported")
+      }
       let reply: JSONValue
       do {
         reply = try client.call(name, args)

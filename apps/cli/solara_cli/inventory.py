@@ -49,6 +49,7 @@ def add_parser(commands):
     history.add_argument("--profile", metavar="ID_OR_NAME")
     history.add_argument("--days", type=positive_float, default=1, metavar="N")
     history.add_argument("--limit", type=positive_limit, default=200, metavar="N")
+    history.add_argument("--offset", type=int, metavar="N", help="skip N matching rows")
     history.add_argument("--domains", action="store_true", help="combine pages by domain")
     return dict(parsers, history=history, find=find)
 

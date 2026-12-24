@@ -827,6 +827,7 @@ class Listener(unittest.TestCase):
         update("developer")
         self.scripts("install", self.source("privacy"))
         update()
+        before = self.invoke("sidebar")
         window = json.loads(command("createWindow", {"incognito": True, "url": self.url}))
         command("newTab", window, {"url": self.url + "private-script"})
         wait(lambda: private_result)
@@ -835,7 +836,7 @@ class Listener(unittest.TestCase):
         hidden = json.loads(command("newTab", window, {"url": self.url + "tools"}))
         time.sleep(.6)
         listing = self.invoke("sidebar")
-        self.assertGreaterEqual(listing["blockedProfiles"], 1)
+        self.assertEqual(listing, before)
         self.assertNotIn("incognito:", json.dumps(listing))
         register()
         try:
@@ -858,6 +859,7 @@ class Listener(unittest.TestCase):
         other = json.loads(command("createProfile", {"name": "Blocked data"}))
         wait(lambda: other in json.loads(policy.read_bytes())["profiles"])
         update("act", profiles={other: "act"})
+        counts = {name: call(name)["blockedProfiles"] for name in ("bookmarks", "downloads")}
         hidden = call("bookmark", "add", self.url + "hidden", "--profile", other)["id"]
         update("act", profiles={other: "off"})
         try:
@@ -870,7 +872,7 @@ class Listener(unittest.TestCase):
             self.assertIn("issues/new", call("bug")["url"])
             for name in ("bookmarks", "downloads"):
                 result = call(name)
-                self.assertGreaterEqual(result["blockedProfiles"], 2)
+                self.assertEqual(result["blockedProfiles"], counts[name] + 1)
                 for secret in (other, "incognito:", hidden):
                     self.assertNotIn(secret, json.dumps(result))
                 call(name, "--profile", other, error="not_found")
@@ -888,6 +890,11 @@ class Listener(unittest.TestCase):
             call("bookmark", "rename", item, "Example")
             self.assertEqual(bookmarks()[item]["parentId"], folder)
             self.assertEqual(bookmarks()[item]["title"], "Example")
+            saved = call("bookmarks", "--query", "Example", "--limit", "1", "--offset", "0", "--profile", "default")
+            self.assertEqual([row["id"] for row in saved["bookmarks"]], [item])
+            self.assertEqual(saved["bookmarks"][0]["profileId"], "default")
+            self.assertIn(rows[folder]["title"], saved["bookmarks"][0]["folder"])
+            self.assertEqual(call("bookmarks", "--query", self.url + "hidden")["bookmarks"], [])
             call("bookmark", "remove", item)
             self.assertNotIn(item, bookmarks())
             call("bookmark", "remove", item, error="not_found")

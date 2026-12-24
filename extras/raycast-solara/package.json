@@ -2,7 +2,7 @@
   "$schema": "https://www.raycast.com/schemas/extension.json",
   "name": "solara",
   "title": "Solara",
-  "description": "Search and switch Solara's tabs and profiles, and open new tabs and windows",
+  "description": "Find open tabs, bookmarks, and browsing history in Solara. Switch profiles, search the web, or open a private window.",
   "icon": "icon.png",
   "author": "andrewbenson",
   "platforms": [
@@ -56,6 +56,33 @@
           "required": false
         }
       ]
+    },
+    {
+      "name": "search-history",
+      "title": "Search History",
+      "description": "Find recently visited pages by title or address, then open a page or copy its address",
+      "mode": "view",
+      "subtitle": "Solara"
+    },
+    {
+      "name": "search-bookmarks",
+      "title": "Search Bookmarks",
+      "description": "Find saved pages by title, address, or folder and open them in their original profile",
+      "mode": "view",
+      "subtitle": "Solara"
+    },
+    {
+      "name": "search-solara",
+      "title": "Search Solara",
+      "description": "Switch to an open tab, find a bookmark or recent page, search the web, or open an address",
+      "mode": "view"
+    },
+    {
+      "name": "new-private-window",
+      "title": "New Private Window",
+      "description": "Open an empty private window using the default profile and bring Solara forward",
+      "mode": "no-view",
+      "subtitle": "Solara"
     }
   ],
   "dependencies": {

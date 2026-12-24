@@ -58,10 +58,14 @@ struct ControlPlan {
   var profiles = Set<String>()
   var receipt: JSONObject = ["success": true]
   var focus: String? = nil
+  var opensWindowForTab = false
 
   func selector() throws -> String? {
     guard let value = args["profile"]?.string else { return nil }
     if available.contains(value) { return value }
+    if state.profiles[value] != nil {
+      throw readable.contains(value) ? ControlRefusal.denied : .not_found
+    }
     let matches = available.filter { state.profiles[$0]?.name == value }
     guard matches.count == 1 else { throw ControlRefusal.not_found }
     return matches.first
@@ -79,7 +83,7 @@ struct ControlPlan {
     return tab
   }
 
-  private func validateURL(_ raw: String) throws {
+  func validateURL(_ raw: String) throws {
     guard let url = URLComponents(string: raw), ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
         url.host?.isEmpty == false, url.port.map({ (0...65535).contains($0) }) != false, url.user == nil, url.password == nil, !raw.contains("\\"),
         raw.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil else { throw ControlRefusal.invalid_arguments }
@@ -168,6 +172,15 @@ struct ControlPlan {
       profiles = try state.cliSidebarProfiles(request)
       return .sidebar(request)
     case .new_window:
+      if args["private"] == true {
+        guard args.keys.allSatisfy({ $0 == "private" || $0 == "focus" }) else { throw ControlRefusal.invalid_arguments }
+        let profile = state.settings.defaultProfileId
+        guard !Ids.isIncognitoProfile(profile), available.contains(profile), state.profiles[profile] != nil else {
+          throw ControlRefusal.denied
+        }
+        profiles = [profile]
+        return .commands([WorkspaceMenuCommand.privateWindow(profile: profile, background: !wantsFocus)], nil)
+      }
       let profile: String
       if let selected = try selector() { profile = selected }
       else if let focused = state.ui.focusedWindowId { profile = try window(focused).profileId }
@@ -177,8 +190,14 @@ struct ControlPlan {
     case .open_tab, .switch_profile, .close_window:
       let profile = try selector()
       var target = handler == .close_window ? id : destination ?? state.ui.focusedWindowId
-      if handler == .open_tab, destination == nil, let profile, state.windows[target ?? ""]?.profileId != profile {
+      if handler == .open_tab, destination == nil, let profile,
+        state.windows[target ?? ""]?.profileId != profile || state.windows[target ?? ""]?.isSmall == true {
         target = state.windowOrder.first { state.windows[$0]?.profileId == profile && state.windows[$0]?.isSmall == false }
+        if target == nil, let url = args["url"], args["search"] == nil, wantsFocus, args["background"] != true {
+          profiles = [profile]
+          opensWindowForTab = true
+          return .commands([Command("createWindow", [["profileId": .string(profile), "url": url]])], nil)
+        }
       }
       let w = try window(target)
       profiles.insert(w.profileId)

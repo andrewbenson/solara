@@ -32,6 +32,8 @@ def tools(allow_actions=False, *, developer=False):
         if row.get("ownerOnly") or row["access"] not in visible:
             continue
         tool = deepcopy({key: row[key] for key in ("name", "title", "description", "inputSchema", "annotations")})
+        for key in row.get("localArguments", ()):
+            del tool["inputSchema"]["properties"][key]
         if "outputSchema" in row:
             tool["outputSchema"] = deepcopy(row["outputSchema"])
         if "developer" not in visible:

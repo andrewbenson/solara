@@ -18,6 +18,17 @@ The listener admits eight connections at a time. It reads the focused Chromium H
 
 Raycast uses the reserved client name `raycast` without an MCP registration. Its separate `Control/raycast.key` follows the same private-file and rotation rules as `cli.key`. Installing Raycast grants nothing. Add it in Settings > Agents > Apps to start at Read. Removal deletes the key and ends pending calls. Owner commands and execution are unavailable.
 
+The `new_window` option `private: true` is limited to the reserved Terminal and Raycast grants.
+The listener checks Act for the caller and the default normal profile, independent of focus or prior
+private windows. Only `focus` is optional. The app dispatches the menu’s empty private window action
+and returns only `{"success":true}`. No private identifier or count leaves the app. The catalog marks
+`private` in `localArguments` so MCP omits it. Direct requests from registered apps are denied too.
+
+`search_history` and `list_bookmarks` accept a zero-based `offset` and a `limit` of 1–500. Filtering
+precedes paging. History merges the newest entries from permitted engine profiles. A bookmark `query`
+selects web URLs by title, address or folder path and includes the path in `folder`. Without a query
+the bookmark tree listing still includes folder nodes. Private profiles never contribute to `blockedProfiles`.
+
 The bundled helper asks for `_mcp_tools` with empty arguments on every tools/list. Only a registered app can use this internal request. Solara returns the names of implemented non-owner handlers allowed on at least one normal profile in scope. Every tools/call still goes through the ordinary handler and its target and delivery checks.
 
 For a hidden Debug fixture, run `scripts/agent/agents-listener <Debug app>`. Its opt-in requires `SOLARA_TEST_AGENTS=1`, background mode, an explicit data root and the scratch marker. It exercises the bundled resources, socket and Python command against local pages.

@@ -1,10 +1,11 @@
 import Foundation
+import SolaraEngine
 import SolaraModel
 import SolaraStore
 
 extension ControlPlan {
-  func listing(_ allowed: Set<String>, blocked: Int, history: (String) -> [JSONObject]) throws -> JSONValue {
-    let inventory = try state.controlInventory(allowed)
+  func listing(_ allowed: Set<String>, blocked: Int, history: (String) -> [HistoryEntry]) throws -> JSONValue {
+    let inventory: JSONValue = handler == .search_history ? [:] : try state.controlInventory(allowed)
     var result: JSONObject = ["blockedProfiles": JSONValue(blocked)]
     func rows(_ key: String) -> [JSONValue] { inventory[key]?.array ?? [] }
     func collection(_ key: String, _ items: [JSONValue]) -> JSONValue {
@@ -57,25 +58,47 @@ extension ControlPlan {
     if matches.count < limit && (all || args["history"] == true) {
       let cutoff = Date().timeIntervalSince1970 * 1000 - (args["days"]?.number ?? (handler == .find ? 7 : 1)) * 86400000
       var entries = [JSONValue]()
+      var skip = args["offset"]?.int ?? 0
       let closed = Set(state.profiles.keys.filter { !available.contains($0) }.map(state.engineProfile))
-      for profile in state.profileOrder where allowed.contains(profile) && !closed.contains(state.engineProfile(profile)) {
-        var domains = [String: Int]()
-        for var row in history(state.engineProfile(profile)) where (row["lastVisit"]?.number ?? 0) >= cutoff {
-          guard let url = row["url"]?.string, let parts = URLComponents(string: url),
-            ["https", "http"].contains(parts.scheme?.lowercased() ?? ""), let host = parts.host, parts.user == nil, parts.password == nil else { continue }
-          if args["domains"] == true {
-            domains[host, default: 0] += row["visits"]?.int ?? 1
-          } else {
-            row["profileId"] = .string(profile)
-            entries.append(.object(row))
+      var seen = Set<String>()
+      var sources = [(profile: String, rows: ArraySlice<HistoryEntry>)]()
+      for profile in state.profileOrder where allowed.contains(profile) {
+        let engine = state.engineProfile(profile)
+        guard !closed.contains(engine), seen.insert(engine).inserted else { continue }
+        sources.append((profile, history(engine)[...]))
+      }
+      func host(_ url: String) -> String? {
+        guard let parts = URLComponents(string: url), ["https", "http"].contains(parts.scheme?.lowercased() ?? ""),
+          parts.user == nil, parts.password == nil else { return nil }
+        return parts.host
+      }
+      if args["domains"] == true {
+        for source in sources {
+          var domains = [String: Int]()
+          for entry in source.rows.prefix(while: { $0.lastVisit >= cutoff }) {
+            if let domain = host(entry.url), query.isEmpty || domain.localizedCaseInsensitiveContains(query) {
+              domains[domain, default: 0] += entry.visits
+            }
+          }
+          for domain in domains.keys.sorted() {
+            entries.append(["profileId": .string(source.profile), "domain": .string(domain), "visits": JSONValue(domains[domain, default: 0])])
           }
         }
-        for (domain, count) in domains {
-          entries.append(["profileId": .string(profile), "domain": .string(domain), "visits": JSONValue(count)])
+        entries.sort { ($0["visits"]?.int ?? 0) > ($1["visits"]?.int ?? 0) }
+        entries = Array(entries.dropFirst(skip).prefix(limit))
+      } else {
+        while matches.count + entries.count < limit {
+          guard let index = sources.indices.max(by: {
+            (sources[$0].rows.first?.lastVisit ?? -.infinity) < (sources[$1].rows.first?.lastVisit ?? -.infinity)
+          }), let entry = sources[index].rows.popFirst(), entry.lastVisit >= cutoff else { break }
+          let title = String(entry.title.prefix(4096))
+          guard query.isEmpty || title.localizedCaseInsensitiveContains(query) || entry.url.localizedCaseInsensitiveContains(query),
+            host(entry.url) != nil else { continue }
+          if skip > 0 { skip -= 1; continue }
+          entries.append(["profileId": .string(sources[index].profile), "title": .string(title), "url": .string(entry.url),
+            "visits": JSONValue(entry.visits), "lastVisit": .number(entry.lastVisit)])
         }
       }
-      let sort = args["domains"] == true ? "visits" : "lastVisit"
-      entries.sort { ($0[sort]?.number ?? 0) > ($1[sort]?.number ?? 0) }
       add(entries, source: "history")
     }
     return collection(handler == .find ? "matches" : "history", matches)

@@ -5,7 +5,7 @@ import SolaraStore
 
 extension ControlPlan {
   var blockedCount: Int {
-    Set(state.profiles.keys).union(state.windows.values.filter(\.incognito).map(\.profileId)).subtracting(available).count
+    state.profiles.keys.filter { !Ids.isIncognitoProfile($0) && !available.contains($0) }.count
   }
 
   func implicitProfile() throws -> String {
@@ -56,6 +56,9 @@ extension ControlPlan {
     var seen = Set<String>()
     var rows = [JSONValue]()
     let id = args["id"]?.string ?? ""
+    let query = args["query"]?.string
+    var skip = args["offset"]?.int ?? 0
+    let limit = args["limit"]?.int ?? (query == nil && args["offset"] == nil ? Int.max : 200)
     var target: (String, BookmarkWriterSnapshot)?
     for profile in state.profileOrder where profiles.contains(profile) {
       let engine = state.engineProfile(profile)
@@ -66,18 +69,30 @@ extension ControlPlan {
       if listing {
         let roots = BookmarkFlat.roots(engine)
         let mapped = view.document["roots"]?[profile]
-        var stack = [mapped?["other"]?.string ?? roots.other, mapped?["bar"]?.string ?? roots.bar]
+        var stack = [(mapped?["other"]?.string ?? roots.other, ""), (mapped?["bar"]?.string ?? roots.bar, "")]
         var visited = Set<String>()
-        while let key = stack.popLast() {
+        while let (key, folder) = stack.popLast() {
           guard visited.insert(key).inserted, let node = nodes[key] else { continue }
           var row: JSONObject = ["profileId": .string(profile), "id": .string(key), "title": node["title"] ?? "",
             "kind": node["kind"] ?? "", "parentId": node["parentId"] ?? .null]
           if node["kind"] == "folder" {
-            stack.append(contentsOf: (node["children"]?.array ?? []).compactMap(\.string).reversed())
+            let path = [folder, node["title"]?.string ?? ""].filter { !$0.isEmpty }.joined(separator: " / ")
+            for child in (node["children"]?.array ?? []).reversed() {
+              if let id = child.string { stack.append((id, path)) }
+            }
+            if query != nil { continue }
           } else {
             row["url"] = node["url"]
+            if let query {
+              guard let url = node["url"]?.string, (try? validateURL(url)) != nil,
+                query.isEmpty || [node["title"]?.string ?? "", url, folder].contains(where: { $0.localizedCaseInsensitiveContains(query) })
+              else { continue }
+              row["folder"] = .string(folder)
+            }
           }
+          if skip > 0 { skip -= 1; continue }
           rows.append(.object(row))
+          if rows.count == limit { return ["bookmarks": .array(rows), "blockedProfiles": JSONValue(blockedCount)] }
         }
       } else if handler == .add_bookmark || nodes[id] != nil {
         guard target == nil else { throw ControlRefusal.not_found }

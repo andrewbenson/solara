@@ -27,6 +27,12 @@ It needs no grant and leaves an open copy alone. Only the owner at a Terminal wi
 or higher can use `solara quit` or `solara restart`. Leave these to the owner. Both
 list interruptions and ask first. Restart waits for any staged update before reopening.
 
+Only when explicitly asked, use `solara window new --private` for an empty private
+window. Terminal and the default normal profile both need Act. Add `--focus` only
+to bring Solara forward. Supply no profile, URL or search. The reply gives success
+only. Private windows and tabs remain invisible and cannot be targeted through
+control. MCP has no private option.
+
 ## Find a page and work in your own tab
 
 ```sh

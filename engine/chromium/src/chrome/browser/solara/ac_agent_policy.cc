@@ -636,11 +636,16 @@ std::optional<std::string> AgentExpression(const std::string& command,
     }
     const fields = op === 'type_text' ? [{selector:a.selector,value:a.text}] : a.fields;
     if(!Array.isArray(fields) || !fields.length || fields.length > 32) return false;
+    const writable = node => !node.matches(':disabled') && !node.readOnly &&
+      (node instanceof HTMLTextAreaElement || (node instanceof HTMLInputElement &&
+        ['text','search','tel','url','password','email'].includes(node.type)));
+    if(op === 'fill_form' && a.selectors){
+      const nodes = a.selectors.map(one);
+      if(new Set(nodes).size !== nodes.length || !nodes.every(writable)) return false;
+    }
     for(const {selector,value} of fields){
       const node = one(selector);
-      if(typeof value !== 'string' || [...value].length > 16384 || node.matches(':disabled') || node.readOnly ||
-         !(node instanceof HTMLTextAreaElement || (node instanceof HTMLInputElement &&
-           ['text','search','tel','url','password','email'].includes(node.type)))) return false;
+      if(typeof value !== 'string' || [...value].length > 16384 || !writable(node)) return false;
       if(op === 'type_text'){
         const append = a.position === 'end';
         const start = append ? node.value.length : node.selectionStart ?? node.value.length;

@@ -615,9 +615,20 @@ class Work final : public content::DevToolsAgentHostClient,
 
   void Evaluate() {
     if (command_ == "fill_form") {
+      base::DictValue args;
+      if (!field_) {
+        base::ListValue selectors;
+        for (const auto& field : fields_) {
+          const auto* entry = field.GetIfDict();
+          const auto* selector = entry ? entry->FindString("selector") : nullptr;
+          if (!selector || !entry->FindString("value"))
+            return Fail("invalid_arguments");
+          selectors.Append(*selector);
+        }
+        args.Set("selectors", std::move(selectors));
+      }
       base::ListValue next;
       next.Append(std::move(fields_[field_++]));
-      base::DictValue args;
       args.Set("fields", std::move(next));
       auto expression = AgentExpression(command_, args);
       if (!expression)

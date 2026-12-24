@@ -154,6 +154,8 @@ def format_result(kind, result, args):
         return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
     if kind in COLLECTIONS or kind == "sidebar":
         sections = mcp_tools.SECTIONS if kind == "sidebar" else (kind,)
+        if kind == "sidebar" and "parkedPins" in result:
+            sections = (*sections, "parkedPins")
         count = check_listing(result, sections)
         if kind == "sidebar":
             text = sidebar.format_text(dict(result, operation="sidebar.list"))

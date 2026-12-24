@@ -26,7 +26,7 @@ def add_parser(commands, existing=None):
     if existing is None:
         existing = {}
     groups = {}
-    sidebar = commands.add_parser("sidebar", help="list sidebar tab, group, folder, window and profile ids")
+    sidebar = commands.add_parser("sidebar", help="list sidebar tab, group, folder, window and profile ids", description="Pins include url and homeUrl. Parked pins have parked=true and no live tab ID. Sidebar lists them under parkedPins.")
     existing["sidebar"] = sidebar
     sidebar.set_defaults(sidebar_operation="sidebar.list")
     add_options(sidebar, mutation=False)
@@ -149,13 +149,17 @@ async def exchange(endpoint, request):
 def format_text(value):
     if value["operation"] == "sidebar.list":
         lines = []
-        for key in ("profiles", "windows", "tabs", "groups", "folders"):
+        for key in ("profiles", "windows", "tabs", "groups", "folders", "parkedPins"):
+            if key not in value:
+                continue
             lines.append(key.capitalize())
             for row in value[key]:
-                cells = [row["id"], row.get("name", row.get("title", ""))]
+                cells = ["parked" if key == "parkedPins" else row["id"], row.get("name", row.get("title", ""))]
                 for field in ("profileId", "windowId", "groupId", "folderId"):
                     if row.get(field):
                         cells.append(f"{field}={row[field]}")
+                if row.get("homeUrl"):
+                    cells.append("home=" + row["homeUrl"])
                 if row.get("url"):
                     cells.append(row["url"])
                 if row.get("truncated"):

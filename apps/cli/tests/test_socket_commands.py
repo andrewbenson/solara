@@ -271,6 +271,17 @@ class SocketCommands(Peer):
             self.assertEqual((status, out), (2, ""))
             self.assertNotIn("secret", err)
 
+    def test_sidebar_parked_pins(self):
+        pin = dict(profileId="default", url=URL, homeUrl=URL + "home", parked=True)
+        result = fixture("sidebar") | {"parkedPins": [pin]}
+        self.serve(lambda _: {"result": result})
+        status, out, err = self.invoke("sidebar --json")
+        self.assertEqual((status, err), (0, ""))
+        self.assertEqual(json.loads(out), result)
+        pin["private"] = True
+        self.serve(lambda _: {"result": result})
+        self.assertEqual(self.invoke("sidebar --json")[:2], (2, ""))
+
     def test_invalid_before_connect(self):
         self.enable(*CASES)
         self.assertIn("config", cli.build_parser().format_help())

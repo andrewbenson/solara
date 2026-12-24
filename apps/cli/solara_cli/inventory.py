@@ -233,6 +233,10 @@ def format_text(rows):
     for row in rows:
         cells = [row.get("source"), row.get("id"), row.get("name", row.get("title", row.get("domain", row.get("top_title"))))]
         cells.extend(f"{key}={row[key]}" for key in ("windowId", "profileId", "groupId", "folderId", "profile") if row.get(key))
+        if row.get("parked"):
+            cells.append("parked")
+        if row.get("homeUrl"):
+            cells.append("home=" + row["homeUrl"])
         if row.get("url"):
             cells.append(row["url"])
         if row.get("last_visit"):

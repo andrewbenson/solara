@@ -29,11 +29,13 @@ extension ControlPlan {
     }
     if handler == .list_tabs { return collection("tabs", tabs) }
     if handler == .list_sidebar {
-      for key in ["windows", "profiles", "groups", "folders"] { result[key] = .array(rows(key)) }
+      for key in ["windows", "profiles", "groups", "folders", "parkedPins"] { result[key] = .array(rows(key)) }
       return collection("tabs", tabs)
     }
+    if handler == .list_pins {
+      return collection("pins", tabs.filter { $0["parked"] == false } + rows("parkedPins"))
+    }
     let pins = tabs.filter { $0["pinned"] == true }
-    if handler == .list_pins { return collection("pins", pins) }
     let query = args["query"]?.string ?? ""
     let limit = args["limit"]?.int ?? 200
     let all = !["tabs", "pins", "history"].contains { args[$0] == true }

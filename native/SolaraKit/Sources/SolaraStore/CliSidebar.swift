@@ -333,7 +333,11 @@ private final class CliSidebarPlan {
       guard let folder = tileFolderOf(tab), seen.insert(tab.windowId + "\u{1}" + folder.id).inserted else { continue }
       folders.append(["id": .string(folder.id), "windowId": .string(tab.windowId), "profileId": .string(tab.profileId), "name": .string(folder.name), "tabIds": JSONValue(folderMembers(state, tab.windowId, folder.id).filter { tabIds.contains($0) })])
     }
+    let parked = allowed == nil ? [] : profiles.flatMap { profile in
+      (state.parkedPins[profile.id]?.tabs ?? []).filter { $0.snapshot.profileId == profile.id }
+    }
     var inventory = CliSidebarInventory(counts: ["profiles": JSONValue(profiles.count), "windows": JSONValue(windows.count), "tabs": JSONValue(tabs.count), "groups": JSONValue(groups.count), "folders": JSONValue(folders.count)])
+    if allowed != nil { inventory.includeParked(parked.count) }
     for profile in profiles { inventory.append(["id": .string(profile.id), "name": .string(profile.name)], to: "profiles") }
     for window in windows {
       inventory.append(["id": .string(window.id), "profileId": .string(window.profileId), "tabIds": JSONValue(window.tabIds.filter { tabIds.contains($0) })], to: "windows")
@@ -343,7 +347,21 @@ private final class CliSidebarPlan {
     }
     for folder in folders { inventory.append(folder.object!, to: "folders") }
     for tab in tabs {
-      inventory.append(["asleep": .bool(tab.unloaded == true || state.live[tab.id]?.discarded == true), "id": .string(tab.id), "windowId": .string(tab.windowId), "profileId": .string(tab.profileId), "title": .string(tab.customTitle ?? tab.title), "url": .string(tab.url), "pinned": .bool(tab.pinned), "groupId": JSONValue(Groups.innermostGroupOf(state.groups, tab.id)?.id), "folderId": JSONValue(tileFolderOf(tab)?.id)], to: "tabs")
+      var row: JSONObject = ["asleep": .bool(tab.unloaded == true || state.live[tab.id]?.discarded == true), "id": .string(tab.id), "windowId": .string(tab.windowId), "profileId": .string(tab.profileId), "title": .string(tab.customTitle ?? tab.title), "url": .string(tab.url), "pinned": .bool(tab.pinned), "groupId": JSONValue(Groups.innermostGroupOf(state.groups, tab.id)?.id), "folderId": JSONValue(tileFolderOf(tab)?.id)]
+      if allowed != nil && state.inPinnedContainer(tab.id) {
+        row["homeUrl"] = .string(tab.pinnedUrl ?? tab.url)
+        row["parked"] = false
+      }
+      inventory.append(row, to: "tabs")
+    }
+    for saved in parked {
+      let pin = saved.snapshot
+      inventory.append([
+        "profileId": .string(pin.profileId), "profile": JSONValue(state.profiles[pin.profileId]?.name),
+        "title": .string(pin.customTitle ?? pin.title), "url": .string(pin.url),
+        "homeUrl": .string(pin.pinnedUrl ?? pin.url), "parked": true, "pinned": .bool(pin.pinned),
+        "groupId": JSONValue(saved.groupId)
+      ], to: "parkedPins")
     }
     return inventory.value
   }
@@ -359,8 +377,13 @@ private struct CliSidebarInventory {
     bytes = Self.wireBytes(value) + 32
   }
 
+  mutating func includeParked(_ count: Int) {
+    more["parkedPins"] = JSONValue(count)
+    bytes = Self.wireBytes(value) + 32
+  }
+
   var value: JSONValue {
-    [
+    var result: JSONObject = [
       "operation": "sidebar.list",
       "profiles": .array(rows["profiles"] ?? []),
       "windows": .array(rows["windows"] ?? []),
@@ -369,6 +392,8 @@ private struct CliSidebarInventory {
       "folders": .array(rows["folders"] ?? []),
       "more": .object(more),
     ]
+    if more["parkedPins"] != nil { result["parkedPins"] = .array(rows["parkedPins"] ?? []) }
+    return .object(result)
   }
 
   mutating func append(_ source: JSONObject, to section: String) {
@@ -416,7 +441,7 @@ private struct CliSidebarInventory {
     let limit: Int
     switch key {
     case "id", "windowId", "profileId", "groupId", "folderId", "tabIds": limit = 256
-    case "url": limit = 8192
+    case "url", "homeUrl": limit = 8192
     case "color": limit = 32
     default: limit = 1024
     }

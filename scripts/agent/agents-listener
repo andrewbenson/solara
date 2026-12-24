@@ -463,6 +463,23 @@ class Listener(unittest.TestCase):
         finally:
             update()
 
+    def test_04_form_preflight(self):
+        self.open("tools")
+        tab = next(row["id"] for row in self.invoke("tabs")["tabs"] if row["url"] == self.url + "tools")
+        try:
+            update("developer")
+            self.invoke("tab", "evaluate", tab, """(document.body.innerHTML='<input id=a value=old><input disabled id=b><textarea readonly></textarea>',true)""")
+            for selector in ("#b", "#absent", "input", "textarea", "input:first-child"):
+                with self.subTest(selector=selector):
+                    update("act")
+                    self.invoke("tab", "fill-form", tab, json.dumps(dict(selector="#a", value="new")),
+                                json.dumps(dict(selector=selector, value="other")), error="invalid_arguments")
+                    update("developer")
+                    self.assertEqual(self.invoke("tab", "evaluate", tab, "document.querySelector('#a').value")["value"], "old")
+        finally:
+            update()
+            command("closeTabs", [tab])
+
     def test_04_tools(self):
         self.open("tools")
         tab = next(row["id"] for row in self.invoke("tabs")["tabs"] if row["url"] == self.url + "tools")

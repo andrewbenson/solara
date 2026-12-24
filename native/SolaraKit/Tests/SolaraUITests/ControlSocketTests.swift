@@ -482,6 +482,41 @@ struct ControlSocketTests {
     }
   }
 
+  @Test func pinHomesAndParkedProfiles() throws {
+    let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)))
+    let window = try #require(try store.dispatch(Command("createWindow", [["url": "https://home.test/"]])).result?.string)
+    let tab = try #require(store.state.activeTabId(window))
+    try store.dispatch(Command("pinTabs", [JSONValue([tab]), true]))
+    let other = try #require(try store.dispatch(Command("createProfile", [["name": "Other"]])).result?.string)
+    let second = try #require(try store.dispatch(Command("createWindow", [["profileId": .string(other), "url": "https://park.test/"]])).result?.string)
+    let parked = try #require(store.state.activeTabId(second))
+    try store.dispatch(Command("pinTabs", [JSONValue([parked]), true]))
+    try store.dispatch(Command("closeWindow", [.string(second)]))
+    var state = store.state
+    state.tabs[tab]?.url = "https://away.test/"
+    for handler in [ControlHandler.list_pins, .list_sidebar] {
+      for allowed: Set<String> in [["default"], ["default", other]] {
+        var plan = ControlPlan(handler: handler, args: [:], state: state, available: allowed, owner: false)
+        guard case let .listing(ids, count) = try plan.resolve() else { Issue.record("Missing listing"); return }
+        let result = try plan.listing(ids, blocked: count) { _ in [] }
+        let live = try #require(result[handler == .list_pins ? "pins" : "tabs"]?.array?.first { $0["id"]?.string == tab })
+        #expect(live["url"] == "https://away.test/")
+        #expect(live["homeUrl"] == "https://home.test/")
+        #expect(live["parked"] == false)
+        let rows = result[handler == .list_pins ? "pins" : "parkedPins"]?.array ?? []
+        let saved = rows.filter { $0["parked"] == true }
+        #expect(saved.count == (allowed.contains(other) ? 1 : 0))
+        if allowed.contains(other) {
+          #expect(saved.first?["homeUrl"] == "https://park.test/")
+          #expect(saved.first?["id"] == nil)
+        } else {
+          #expect(count == 1)
+          #expect(!result.text().contains("park.test"))
+        }
+      }
+    }
+  }
+
   @Test func movesCheckBothProfilesAndPreviewByClient() throws {
     let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)))
     let first = try #require(try store.dispatch(Command("createWindow", [["url": "https://one.test/"]])).result?.string)

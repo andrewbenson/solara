@@ -83,7 +83,7 @@ Use `solara --help` to see what your installed version supports.
 
 | Area | Commands |
 |---|---|
-| Inventory | `tabs`, `profiles`, `windows`, `sidebar`, `history [QUERY]`, `find QUERY` retain the filters below. `pins`, `bookmarks` and `downloads` accept `--profile ID_OR_NAME`. |
+| Inventory | `tabs`, `profiles`, `windows`, `sidebar`, `history [QUERY]`, `find QUERY` retain the filters below. `pins`, `bookmarks` and `downloads` accept `--profile ID_OR_NAME`. Pins include url and homeUrl. Parked pins have parked=true and no live tab ID. Sidebar lists them under parkedPins. |
 | Page | `tab read ID` prints page text. `tab screenshot ID` prints base64 PNG data. `tab navigate ID URL` and `tab close ID` use the same Solara ID as every other tab command. Reading a sleeping tab reports that it is asleep. |
 | Tabs | `open [URL | --search TEXT] [--window ID] [--profile ID_OR_NAME] [--background]`, `tab activate ID`, `tab reload ID [--bypass-cache]`, `tab duplicate ID`, `tab mute ID [--unmute]`, `tab sleep ID`, `tab pin ID`, `tab unpin ID`. These ID operands use sidebar IDs. |
 | Bulk | `tab close-duplicates` and `tab sleep-idle [--minutes N]` accept `--window ID` and `--profile ID_OR_NAME`. The idle threshold defaults to 30 minutes. |
@@ -113,7 +113,7 @@ Use the Solara ID from `solara tabs` in a loaded Chromium HTTP(S) tab. The blue 
 | Minimum | Command |
 |---|---|
 | Read | `solara tab console ID` or `solara tab network ID`. Both accept `--duration-ms 1000` (100–25000). Console previews may run getters. |
-| Act | `solara tab click ID SELECTOR`, `solara tab type ID SELECTOR TEXT`, or `solara tab fill-form ID '{"selector":"input","value":"cats"}'`. Each CSS selector must match one element. Pass one JSON argument per field. Earlier changes can persist after an error. |
+| Act | `solara tab click ID SELECTOR`, `solara tab type ID SELECTOR TEXT`, or `solara tab fill-form ID '{"selector":"input","value":"cats"}'`. Each CSS selector must match one element. Pass one JSON argument per field. Every selector must match one distinct writable text field before filling starts. Page changes during filling can leave earlier edits in place. |
 | Developer | `solara tab evaluate ID 'document.title'`, `solara tab emulate ID WIDTH HEIGHT [--mobile] [--duration-ms N]`, or `solara tab network ID --include-bodies`. |
 
 At Developer, `solara tab capture-page ID` captures a visible whole page and `solara tab capture-element ID SELECTOR` captures the box of one visible CSS match. The temporary resize can run page handlers. PNGs include overlays and embedded frames. The limit is 16384 pixels per side and 16 megapixels total after scaling. Use `solara tab pdf ID --first 1 --last 3` for PDF with backgrounds. The range defaults to pages 1–20 and allows up to 20 pages within 1–1000. Printing can continue after cancellation. All three commands print base64 data up to 2 MiB decoded. Add `--json` for `mimeType` and `data`.

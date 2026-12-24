@@ -31,7 +31,7 @@
     "access": "read",
     "result": "sidebar",
     "title": "List sidebar",
-    "description": "List normal-profile sidebar IDs and membership. Tab IDs are Solara IDs.",
+    "description": "List normal-profile sidebar IDs and membership. Tab IDs are Solara IDs. Pins include url and homeUrl. Parked pins have parked=true and no live tab ID. Sidebar lists them under parkedPins.",
     "inputSchema": {"type": "object", "properties": {}, "required": [], "additionalProperties": false},
     "annotations": {"title": "List sidebar", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
     "legacy": true
@@ -244,7 +244,7 @@
     "access": "read",
     "result": "pins",
     "title": "List pins",
-    "description": "List pins.",
+    "description": "List pins. Pins include url and homeUrl. Parked pins have parked=true and no live tab ID. Sidebar lists them under parkedPins.",
     "inputSchema": {"type": "object", "properties": {"profile": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": [], "additionalProperties": false},
     "annotations": {"title": "List pins", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
   },
@@ -899,7 +899,7 @@
     "access": "act",
     "result": "receipt",
     "title": "Fill a form",
-    "description": "Pass one JSON object per field with selector and value. Replace values in order without submitting. Earlier edits may persist on failure.",
+    "description": "Pass one JSON object per field with selector and value. Replace values in order without submitting. Every selector must match one distinct writable text field before filling starts. Page changes during filling can leave earlier edits in place.",
     "inputSchema": {"type": "object", "properties": {"target_id": {"type": "string", "minLength": 1, "maxLength": 256}, "fields": {"type": "array", "items": {"type": "object", "properties": {"selector": {"type": "string", "minLength": 1, "maxLength": 1024}, "value": {"type": "string", "minLength": 0, "maxLength": 16384}}, "required": ["selector", "value"], "additionalProperties": false}, "maxItems": 32, "minItems": 1}}, "required": ["target_id", "fields"], "additionalProperties": false},
     "outputSchema": {"type": "object", "properties": {"success": {"type": "boolean"}}, "required": ["success"], "additionalProperties": false},
     "annotations": {"title": "Fill a form", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}

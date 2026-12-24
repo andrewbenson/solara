@@ -66,7 +66,13 @@ solara tab wait MY_ID --present '#ready'
 solara tab wait MY_ID --visible 'button'
 ```
 
+## Pins
+
+Pins include url and homeUrl. Parked pins have parked=true and no live tab ID. Sidebar lists them under parkedPins.
+
 ## Typing and evaluation
+
+Use `solara tab fill-form MY_ID '{"selector":"#q","value":"cats"}'` at Act. Every selector must match one distinct writable text field before filling starts. Page changes during filling can leave earlier edits in place.
 
 Act typing uses the field's current selection or caret. Use Developer append
 for a fixed end position in the isolated world. Encoded append arguments must fit

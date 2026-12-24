@@ -6,6 +6,57 @@ import Testing
 @Suite struct SidebarRailGeometryTests {
   private let size = CGSize(width: 1200, height: 800)
 
+  @Test func pageFrameTracksOnlyTheWindowAndDockUnlessTheRendererCoversThem() {
+    for dock: CGFloat in [-0.02, 0, 0.5, 1, 1.02] {
+      var input = DockedLayoutInput(size: size, dock: dock)
+      #expect(input.pageFrameFraction == 1)
+      input.windowFullscreen = true
+      #expect(input.pageFrameFraction == min(1, max(0, dock)))
+      input.fullscreen = true
+      #expect(input.pageFrameFraction == 0)
+    }
+  }
+
+  @Test func sidebarAndStripShareTheFullScreenFrameRule() {
+    let cases: [(Bool, CGFloat, Bool, CGRect)] = [
+      (false, 1, false, CGRect(x: 190, y: 6, width: 1003, height: 787)),
+      (false, 0, false, CGRect(x: 7, y: 6, width: 1186, height: 787)),
+      (true, 1, false, CGRect(x: 6, y: 42, width: 1188, height: 752)),
+      (true, 0, false, CGRect(x: 6, y: 6, width: 1188, height: 788)),
+      (false, 1, true, CGRect(x: 190, y: 6, width: 1004, height: 788)),
+      (false, 0.5, true, CGRect(x: 95, y: 3, width: 1102, height: 794)),
+      (true, 1, true, CGRect(x: 6, y: 42, width: 1188, height: 752)),
+      (true, 0.5, true, CGRect(x: 3, y: 21, width: 1194, height: 776)),
+      (false, 0, true, CGRect(origin: .zero, size: size)),
+      (true, 0, true, CGRect(origin: .zero, size: size)),
+    ]
+    for (top, dock, spaces, card) in cases {
+      let input = DockedLayoutInput(size: size, dock: dock, topTabs: top, windowFullscreen: spaces)
+      let frames = DockedLayoutFrames.of(input)
+      #expect(frames.card == card)
+      #expect(frames.page == CGRect(x: card.minX, y: card.minY + 41, width: card.width, height: card.height - 41))
+    }
+  }
+
+  @Test func fullScreenRailPeeksAndPanelKeepTheirOwnSpace() {
+    for side in [SidebarSide.left, .right] {
+      var input = DockedLayoutInput(size: size, dock: 1, sidebarWidth: 42, sidebarSide: side, windowFullscreen: true)
+      #expect(DockedLayoutFrames.of(input).card == CGRect(x: side == .left ? 56 : 6, y: 6, width: 1138, height: 788))
+      input.dock = 0
+      input.peeking = true
+      input.peekSlide = 0.7
+      let peek = DockedLayoutFrames.of(input)
+      #expect(peek.sidebarCoverage(in: peek.card) != nil)
+      #expect(peek.card == CGRect(origin: .zero, size: size))
+      input.sidePanel = 300
+      let panel = DockedLayoutFrames.of(input)
+      #expect(panel.card == CGRect(x: 0, y: 0, width: 900, height: 800))
+      #expect(panel.sidePanel == CGRect(x: 900, y: 0, width: 300, height: 800))
+      input.addressBarInSidebar = true
+      #expect(DockedLayoutFrames.of(input).page == panel.page)
+    }
+  }
+
   @Test func theRailAndPageShareTheCardBelowTheToolbar() {
     let frames = DockedLayoutFrames.of(DockedLayoutInput(size: size, dock: 1, sidebarWidth: 42))
     #expect(frames.card == CGRect(x: 42, y: 0, width: 1151, height: 793))
@@ -96,7 +147,11 @@ import Testing
     let input = DockedLayoutInput(size: size, dock: 0, addressBarInSidebar: true, windowFullscreen: fullscreen)
     let frames = DockedLayoutFrames.of(input)
     #expect(input.chromeNavigationRow)
-    #expect(frames.card.minY == ShellMetrics.cardTop + ShellMetrics.toolbarHeight)
+    if fullscreen {
+      #expect(frames.card == CGRect(x: 0, y: 41, width: 1200, height: 759))
+    } else {
+      #expect(frames.card.minY == ShellMetrics.cardTop + ShellMetrics.toolbarHeight)
+    }
     #expect(frames.page == frames.card)
     #expect((frames.lights ?? ShellMetrics.lightsCenter) == ShellMetrics.lightsCenter)
     #expect(input.trafficLightsLeadingInset(at: 0, reveal: 1) > ShellMetrics.railLightsTrailing)

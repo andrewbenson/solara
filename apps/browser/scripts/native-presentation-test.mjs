@@ -1,13 +1,14 @@
+import { sidebarPosition, sidebarSession } from "./sidebar-position-test.mjs";
 import { escapeHtml } from "../../../scripts/lib/fixture-html.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { assertNativeLaunch, launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 
-const [appArg, outArg] = process.argv.slice(2);
-assert.ok(appArg && outArg, "usage: node native-presentation-test.mjs <Debug app> <output directory>");
+const [appArg, outArg, shots] = process.argv.slice(2);
+assert.ok(appArg && outArg, "usage: node native-presentation-test.mjs <Debug app> <output directory> [--shots]");
 const appPath = resolve(appArg);
 const output = resolve(outArg);
 assert.equal(execFileSync("/usr/libexec/PlistBuddy", ["-c", "Print CFBundleIdentifier", join(appPath, "Contents/Info.plist")], { encoding: "utf8" }).trim(), "network.benson.solara.dev");
@@ -46,7 +47,7 @@ async function until(label, readValue, accepts, timeout = 20000) {
   throw new Error(`${label}: deadline; last ${JSON.stringify(last)}`);
 }
 async function sample(label, accepts = () => true) {
-  const shell = await until(label, read, (shell) => shell?.nativeLayout === nativeLayout && shell.layout?.current && accepts(shell.layout));
+  const shell = await until(label, read, (shell) => shell?.nativeLayout === nativeLayout && shell.layout?.current && accepts(shell.layout, shell));
   if (nativeLayout) {
     assert.ok(shell.layout.maxError <= 0.5, `${label}: native endpoints ${JSON.stringify(shell.layout.errors)}`);
     assert.deepEqual((shell.layout.missing ?? []).filter(name=>name.startsWith("page:")||name.startsWith("pane:")), [], `${label}: every native page/pane endpoint exists`);
@@ -124,9 +125,9 @@ async function exitFullscreen(connection) {
 try {
   app = await launch(appPath, {
     data: join(output, "data"), onboarded: true, probe: true, keepData: true,
-    session: session({ windows: [{ id: "w1", frame: [80, 80, 1280, 800], activeTabIds: { default: "a" } }],
+    session: session(sidebarSession({ windows: [{ id: "w1", frame: [80, 80, 1280, 800], activeTabIds: { default: "a" } }],
       tabs: [{ id: "a", url: `${base}/a`, title: "A" }, { id: "b", url: `${base}/b`, title: "B" }],
-      settings: { hideToolbarWhileScrolling: true, bookmarksBar: "always", warnBeforeClosingWindow: false, warnBeforeClosingLastTab: false, sleepInactiveTabs: false, developerMode: { default: { on: ["127.0.0.1"], off: [], reload: "reload" } } } }),
+      settings: { hideToolbarWhileScrolling: true, bookmarksBar: "always", warnBeforeClosingWindow: false, warnBeforeClosingLastTab: false, sleepInactiveTabs: false, developerMode: { default: { on: ["127.0.0.1"], off: [], reload: "reload" } } } })),
     env: { SOLARA_NATIVE_WINDOW_LAYOUT: nativeLayout ? "1" : "0", SOLARA_FAKE_FULLSCREEN_MS: "400" },
   });
   await app.waitForSnapshot({ windowId: "w1" }, ({ windows }) => windows[0]?.shell?.contract);
@@ -262,6 +263,53 @@ try {
       assert.equal(layout.fullscreenTabId, null);
       assert.equal(layout.toolbarModes.a, "shown");
     }
+  });
+  await check("only a hidden dock in Spaces removes the page frame", async () => {
+    const before = await registrations();
+    evidence.frameCaptures = {};
+    async function frame(spaces, open, topTabs) {
+      const label = [spaces ? "Spaces" : "window", topTabs ? "strip" : "sidebar", open ? "shown" : "hidden"].join(" ");
+      const layout = await sample(label, (layout, shell) =>
+        !layout.windowTransitioning && layout.windowFullscreen === spaces && layout.topTabs === topTabs &&
+        shell.sidebarDock?.moving === false && shell.sidebarDock.dock === Number(open));
+      if (!topTabs) assert.equal(layout.sidebarPosition, sidebarPosition, label);
+      const [, , width, height] = layout.bounds;
+      const [x, y, w, h] = layout.actual.card;
+      const leaf = evidence.samples.at(-1).shell.split.leaves.a;
+      assert.equal(leaf.radius, spaces && !open ? 0 : 10, label);
+      if (spaces && !open) {
+        assert.deepEqual(layout.actual.card, layout.bounds, label);
+        assert.deepEqual(layout.toolbars.a, [0, 0, width, 41], label);
+        const page = layout.actual["page:a"];
+        assert.deepEqual(page, [0, layout.shownTops.a, width, height - layout.shownTops.a], label);
+        assert.deepEqual(leaf.window, page, label);
+      } else {
+        assert.ok(x > 0 && y > 0 && x + w < width && y + h < height, label);
+      }
+      if (shots === "--shots" && !evidence.frameCaptures[label]) {
+        const { artifact } = await app.probe("view.capture", { windowId: "w1" }, { timeout: 20000 });
+        const name = label.replaceAll(" ", "-") + ".png";
+        copyFileSync(join(app.data, artifact), join(output, name));
+        evidence.frameCaptures[label] = name;
+      }
+    }
+    for (const topTabs of [false, true]) {
+      await layoutFixture("settings", { settings: { tabLayout: topTabs ? "top" : "sidebar", addressBar: "toolbar", sidebarIconsOnly: false } });
+      await frame(false, true, topTabs);
+      await layoutFixture("toggleSidebar");
+      await frame(false, false, topTabs);
+      await layoutFixture("simulateSpaces", { entered: true });
+      await frame(true, false, topTabs);
+      await layoutFixture("toggleSidebar");
+      await frame(true, true, topTabs);
+      await layoutFixture("toggleSidebar");
+      await frame(true, false, topTabs);
+      await layoutFixture("simulateSpaces", { entered: false });
+      await frame(false, false, topTabs);
+      await layoutFixture("toggleSidebar");
+      await frame(false, true, topTabs);
+    }
+    assert.deepEqual(await registrations(), before);
   });
   await check("auto-hide keeps React Native off", async () => {
     assertNativeLaunch(await app.probe("storeUnavailable.state"));

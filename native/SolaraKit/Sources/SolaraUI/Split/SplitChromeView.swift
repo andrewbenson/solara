@@ -131,7 +131,8 @@ public final class SplitChromeView: NSView {
       area = CGRect(x: f.page.minX - f.card.minX, y: (f.page.minY - f.card.minY) * rail,
         width: f.page.width, height: max(0, f.card.height + (f.page.height - f.card.height) * rail))
     } else { area = SplitLayout.bounds(in: self, fullscreenTab: fullscreenTab) }
-    let laid = SplitLayout.panes(split: split, activeId: activeId, fullscreenTab: fullscreenTab, bounds: area)
+    let laid = SplitLayout.panes(split: split, activeId: activeId, fullscreenTab: fullscreenTab, bounds: area,
+      fillLast: installed?.input.presentation.fillLastPane ?? false)
     let panes = laid.panes
     let shown = covered ? [] : laid.dividers
     SplitSlots.shared.publish(windowId, panes, owner: self)

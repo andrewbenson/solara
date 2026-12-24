@@ -341,7 +341,7 @@ struct FullScreenLayoutMatrixTests {
       #expect(shell.fullScreenTopInsetFrame == restingTopInset.offsetBy(dx: 0, dy: entry.presentation.offset))
       #expect(shell.cardClip.frame.minY == restingSurface.minY + entry.presentation.offset)
       if entry.layout == .rightS { #expect(shell.frames.card.minY == ShellMetrics.cardTop + ShellMetrics.toolbarHeight) }
-      #expect(shell.fullScreenTopInsetFrame.height == ShellMetrics.cardTop)
+      #expect(shell.fullScreenTopInsetFrame.height == (entry.layout.hidden && entry.presentation.fullscreen ? 0 : ShellMetrics.cardTop))
       if !entry.layout.sidebarAddress && !entry.layout.topTabs {
         let rowFrame = toolbar.fullScreenRect(toolbar.bounds, to: root)
         let cardTop = shell.cardClip.convert(shell.cardClip.bounds, to: root).minY

@@ -3,13 +3,13 @@ import SolaraModel
 import SolaraStore
 
 public enum SplitLayout {
-  public static func panes(split: SplitView?, activeId: String?, fullscreenTab: String?, bounds: CGRect) -> (panes: [String: CGRect], dividers: [SplitDivider]) {
+  public static func panes(split: SplitView?, activeId: String?, fullscreenTab: String?, bounds: CGRect, fillLast: Bool = false) -> (panes: [String: CGRect], dividers: [SplitDivider]) {
     guard bounds.width > 0, bounds.height > 0 else { return ([:], []) }
     guard let split else {
       guard let id = fullscreenTab ?? activeId else { return ([:], []) }
       return ([id: bounds], [])
     }
-    let geometry = ShellGeometry.split(split, width: bounds.width, height: bounds.height)
+    let geometry = ShellGeometry.split(split, width: bounds.width, height: bounds.height, fillLast: fillLast)
     let positioned = geometry.panes.mapValues { $0.offsetBy(dx: bounds.minX, dy: bounds.minY) }
     let dividers = geometry.dividers.map { divider in
       var next = divider
@@ -285,6 +285,7 @@ public final class SplitPanesView: FrameLayoutView {
     for (tabId, rect) in rects {
       let pane = panes[tabId] ?? { made = true; return make(tabId) }()
       let fullscreen = tabId == fullscreenTab
+      pane.frameFraction = installed?.input.presentation.pageFrameFraction ?? windowShell?.input.pageFrameFraction ?? 1
       let barHeight = installed?.toolbars[tabId]?.height ?? (fullscreen ? 0 : toolbarHeight * (1 - rail))
       let top = liveTops[tabId].map { $0 * (1 - rail) }
       let viewportTop = viewportTops[tabId].map { $0 * (1 - rail) }
@@ -433,7 +434,13 @@ final class SplitLeafView: FrameLayoutView {
   var railFraction: CGFloat = 0 {
     didSet { if railFraction != oldValue { layer?.cornerRadius = radius } }
   }
-  var radius: CGFloat { fullscreen ? 0 : ShellMetrics.cardRadius }
+  var frameFraction: CGFloat = 1 {
+    didSet {
+      guard frameFraction != oldValue else { return }
+      PrimitiveMotion.setInstantly { layer?.cornerRadius = radius }
+    }
+  }
+  var radius: CGFloat { fullscreen ? 0 : ShellMetrics.cardRadius * frameFraction }
   var hasToolbar: Bool { toolbarState != nil }
   var toolbarHeight: CGFloat = ShellMetrics.toolbarHeight { didSet { if toolbarHeight != oldValue { needsLayout = true } } }
   var band: CGFloat = 0 {

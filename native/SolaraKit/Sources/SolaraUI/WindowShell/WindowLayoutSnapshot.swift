@@ -28,7 +28,8 @@ public struct WindowLayoutSnapshot: Equatable, Sendable {
     let rail = input.presentation.railFraction
     let fullscreenTab = input.fullscreenTabId
     func paneFrames(in bounds: CGRect) -> [String: CGRect] {
-      var panes = SplitLayout.panes(split: input.split, activeId: input.selectedTabId, fullscreenTab: nil, bounds: bounds).panes
+      var panes = SplitLayout.panes(split: input.split, activeId: input.selectedTabId, fullscreenTab: nil, bounds: bounds,
+        fillLast: input.presentation.fillLastPane).panes
       if let fullscreenTab { panes[fullscreenTab] = bounds }
       return panes
     }

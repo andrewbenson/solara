@@ -489,6 +489,81 @@ struct WindowLayoutContractTests {
     #expect(WindowLayoutSnapshot.of(input, generation: 1).stripAvailableWidth == 96)
   }
 
+  @Test func hiddenFullScreenPanesReachTheLastPointWithoutChangingTheGaps() throws {
+    var state = try projectionState()
+    state.windows["w"]?.sidebarOpen = false
+    let bounds = CGRect(x: 0, y: 0, width: 999, height: 699)
+    for orientation in ["horizontal", "vertical"] {
+      state.splits["s"] = SplitView(id: "s", windowId: "w", tabIds: ["a", "b", "c"], orientation: orientation, sizes: [])
+      let input = try #require(WindowLayoutInput(state: state, windowId: "w", bounds: bounds, windowFullscreen: true))
+      let snapshot = WindowLayoutSnapshot.of(input, generation: 1)
+      let a = try #require(snapshot.panes["a"])
+      let b = try #require(snapshot.panes["b"])
+      let c = try #require(snapshot.panes["c"])
+      #expect(a.union(c) == bounds)
+      #expect((orientation == "horizontal" ? b.minX - a.maxX : b.minY - a.maxY) == 7)
+      #expect((orientation == "horizontal" ? c.minX - b.maxX : c.minY - b.maxY) == 7)
+      #expect(snapshot.pages["c"]?.maxX == bounds.maxX)
+      #expect(snapshot.pages["c"]?.maxY == bounds.maxY)
+    }
+  }
+
+  @Test func hiddenFullScreenTwoSlotsFillOddAndEvenBoundsAfterDividerMoves() throws {
+    var state = try projectionState()
+    state.windows["w"]?.sidebarOpen = false
+    for bounds in [CGRect(x: 0, y: 0, width: 999, height: 699), CGRect(x: 0, y: 0, width: 1024, height: 696)] {
+      for horizontal in [true, false] {
+        for stacked in [true, false] {
+          for ratio in [0.5, 0.37] {
+            let sizes = [ratio, 1 - ratio]
+            state.splits["s"] = SplitView(id: "s", windowId: "w", tabIds: stacked ? ["a", "b", "c"] : ["a", "b"],
+              orientation: horizontal ? "horizontal" : "vertical", sizes: sizes,
+              stack: stacked ? SplitStack(index: 1, sizes: sizes) : nil)
+            let input = try #require(WindowLayoutInput(state: state, windowId: "w", bounds: bounds, windowFullscreen: true))
+            let snapshot = WindowLayoutSnapshot.of(input, generation: 1)
+            let a = try #require(snapshot.panes["a"])
+            let b = try #require(snapshot.panes["b"])
+            let last = try #require(snapshot.panes[stacked ? "c" : "b"])
+            #expect(a.union(last) == bounds)
+            #expect((horizontal ? b.minX - a.maxX : b.minY - a.maxY) == 7)
+            if stacked { #expect((horizontal ? last.minY - b.maxY : last.minX - b.maxX) == 7) }
+            #expect(last.maxX == bounds.maxX && last.maxY == bounds.maxY)
+          }
+        }
+      }
+    }
+  }
+
+  @Test func frameAndPageHitAreaFollowTheDockThroughRevealAndExit() {
+    let shell = WindowShellView(windowId: "frame")
+    shell.frame = CGRect(x: 0, y: 0, width: 1000, height: 700)
+    let page = NSView()
+    shell.cardPage.addSubview(page)
+    for dock: CGFloat in [1, 0.5, 0, 0.5, 1, 0] {
+      shell.update { $0.windowFullscreen = true; $0.dock = dock }
+      #expect(shell.cardClip.layer?.cornerRadius == 10 * dock)
+      #expect(shell.fullScreenHeaderRect.midY == 21 + 6 * dock)
+      #expect(shell.cardRim.strength == dock)
+      #expect(shell.cardShadow.strength == dock)
+      #expect(shell.cardRim.isHidden == (dock == 0))
+      #expect(shell.cardShadow.isHidden == (dock == 0))
+    }
+    shell.update { $0.topTabs = true }
+    #expect(shell.fullScreenHeaderRect.midY == 21)
+    shell.update { $0.topTabs = false }
+    page.frame = shell.cardPage.bounds
+    for x: CGFloat in [0.5, 999.5] {
+      #expect(shell.hitTest(CGPoint(x: x, y: 350)) === page)
+    }
+    shell.applyFullScreenReveal(fullscreen: true, page: false, reveal: 1, menuBottom: 26)
+    #expect(shell.cardClip.frame.minY == 26)
+    #expect(shell.cardClip.layer?.cornerRadius == 0)
+    shell.applyFullScreenReveal(fullscreen: false, page: false, reveal: 0, menuBottom: 0)
+    #expect(shell.cardClip.layer?.cornerRadius == 10)
+    #expect(shell.cardRim.strength == 1)
+    #expect(shell.cardShadow.strength == 1)
+  }
+
   @Test func projectionPreservesSplitStackAndNativePresentation() throws {
     var state = try projectionState()
     let bounds = CGRect(x: 0, y: 0, width: 1000, height: 700)

@@ -77,14 +77,18 @@ public final class WindowShellView: FrameLayoutView {
   }
 
   public var fullScreenTopInsetFrame: CGRect {
-    CGRect(x: frames.card.minX, y: frames.card.minY - ShellMetrics.cardTop + fullScreenStripOffset,
-      width: frames.card.width, height: ShellMetrics.cardTop)
+    let height = ShellMetrics.cardTop * input.pageFrameFraction
+    return CGRect(x: frames.card.minX, y: frames.card.minY - height + fullScreenStripOffset,
+      width: frames.card.width, height: height)
   }
 
   public var fullScreenHeaderRect: CGRect {
-    if input.topTabs { return frames.topStrip ?? CGRect(x: 0, y: 0, width: bounds.width, height: ShellMetrics.topStripHeight) }
+    if input.topTabs {
+      if !input.windowFullscreen, let strip = frames.topStrip { return strip }
+      return CGRect(x: 0, y: 0, width: bounds.width, height: ShellMetrics.topStripHeight)
+    }
     let side = frames.sidebar.map { $0.offsetBy(dx: frames.sidebarShift, dy: 0) }
-    let center = ShellMetrics.lightsCenter.y
+    let center = ShellMetrics.lightsCenter.y - ShellMetrics.cardTop * (1 - input.pageFrameFraction)
     return CGRect(x: 0, y: center - (ShellMetrics.toolbarHeight + 1) / 2, width: side?.width ?? input.sidebarWidth, height: ShellMetrics.toolbarHeight + 1)
   }
 
@@ -818,8 +822,10 @@ public final class WindowShellView: FrameLayoutView {
     }
   }
 
+  private var cardCornerRadius: CGFloat { cardStyle.radius * input.pageFrameFraction }
+
   private func applyCardStyle() {
-    let radius = cardStyle.radius
+    let radius = cardCornerRadius
     let fill = cardStyle.fill?.cgColor
     CATransaction.begin()
     CATransaction.setDisableActions(true)
@@ -846,8 +852,8 @@ public final class WindowShellView: FrameLayoutView {
 
   private func placeCardEdge() {
     let rect = cardSurfaceRect
-    let strength: CGFloat = cardStyle.edge && !input.fullscreen && cardStyle.radius > 0 ? 1 : 0
-    let radius = cardStyle.radius
+    let radius = cardCornerRadius
+    let strength: CGFloat = cardStyle.edge && radius > 0 ? input.pageFrameFraction : 0
     cardShadow.place(rect, radius: radius, strength: strength)
     cardRim.place(rect, radius: radius, strength: strength, topEdge: !input.topTabs)
   }
@@ -886,7 +892,9 @@ public final class WindowShellView: FrameLayoutView {
     case .sidebar: frame = (frames.sidebar ?? .zero).offsetBy(dx: frames.sidebarShift, dy: 0)
     case .topStrip: frame = frames.topStrip ?? .zero
     case .navigation:
-      frame = CGRect(x: 0, y: ShellMetrics.cardTop, width: bounds.width, height: ShellMetrics.toolbarHeight)
+      let top = input.windowFullscreen ? frames.card.minY - ShellMetrics.toolbarHeight : ShellMetrics.cardTop
+      frame = CGRect(x: 0, y: top, width: bounds.width, height: ShellMetrics.toolbarHeight)
+      view.alphaValue = input.windowFullscreen ? 1 - input.pageFrameFraction : 1
     }
     let local: CGRect
     if slot == .sidebar {

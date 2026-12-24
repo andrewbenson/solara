@@ -38,30 +38,30 @@ public struct ToolbarGeometry: Equatable, Sendable {
 }
 
 public enum ShellGeometry {
-  static func cut(_ total: CGFloat, _ sizes: [Double], _ gap: CGFloat) -> [(start: CGFloat, size: CGFloat)] {
+  static func cut(_ total: CGFloat, _ sizes: [Double], _ gap: CGFloat, fillLast: Bool) -> [(start: CGFloat, size: CGFloat)] {
     let free = max(0, total - gap * CGFloat(sizes.count - 1))
     var at: CGFloat = 0
-    return sizes.map { f in
-      let size = DockMotion.jsRound(free * CGFloat(f))
+    return sizes.enumerated().map { index, f in
+      let size = fillLast && index == sizes.count - 1 ? max(0, total - at) : DockMotion.jsRound(free * CGFloat(f))
       defer { at += size + gap }
       return (at, size)
     }
   }
 
-  public static func split(_ split: SplitView, width: CGFloat, height: CGFloat, gap: CGFloat = ShellMetrics.paneGap) -> SplitGeometry {
+  public static func split(_ split: SplitView, width: CGFloat, height: CGFloat, gap: CGFloat = ShellMetrics.paneGap, fillLast: Bool = false) -> SplitGeometry {
     let horizontal = split.orientation == "horizontal"
     let slots = Splits.slotsOf(split)
     let sizes = split.sizes.count == slots.count ? split.sizes : slots.map { _ in 1 / Double(slots.count) }
     var panes: [String: CGRect] = [:]
     var dividers: [SplitDivider] = []
-    let main = cut(horizontal ? width : height, sizes, gap)
+    let main = cut(horizontal ? width : height, sizes, gap, fillLast: fillLast)
     for (i, slot) in slots.enumerated() {
       let (start, size) = main[i]
       let slotRect = horizontal ? CGRect(x: start, y: 0, width: size, height: height) : CGRect(x: 0, y: start, width: width, height: size)
       if slot.count == 1 {
         panes[slot[0]] = slotRect
       } else {
-        let inner = cut(horizontal ? slotRect.height : slotRect.width, split.stack?.sizes ?? [0.5, 0.5], gap)
+        let inner = cut(horizontal ? slotRect.height : slotRect.width, split.stack?.sizes ?? [0.5, 0.5], gap, fillLast: fillLast)
         for (j, id) in slot.enumerated() where j < inner.count {
           let (s, z) = inner[j]
           panes[id] = horizontal
@@ -154,7 +154,16 @@ public struct DockedLayoutInput: Equatable, Sendable {
 
   public static let reserveFullScreenCaptionSpace = false
 
-  public var chromeNavigationRow: Bool { addressBarInSidebar && !topTabs && !fullscreen && dock == 0 }
+  public var pageFrameFraction: CGFloat {
+    if fullscreen { return 0 }
+    return windowFullscreen ? min(1, max(0, dock)) : 1
+  }
+
+  var fillLastPane: Bool { !fullscreen && pageFrameFraction < 1 }
+
+  public var chromeNavigationRow: Bool {
+    addressBarInSidebar && !topTabs && !fullscreen && (windowFullscreen ? pageFrameFraction < 1 : dock == 0)
+  }
   public var chromeCaptionRow: Bool { addressBarInSidebar && !topTabs && !fullscreen && sidebarSide == .right && dock > 0 }
   public var chromeToolbarRow: Bool { !topTabs && !fullscreen && !windowFullscreen && sidebarSide == .left && dock > 0 && railFraction > 0 }
   public var reservesCaption: Bool { !topTabs && !fullscreen && (sidebarSide == .right || dock < 1 || chromeToolbarRow || SidebarRail.contains(width: Double(sidebarWidth))) }
@@ -222,10 +231,14 @@ public struct DockedLayoutFrames: Equatable, Sendable {
     base.railProgress = 0
     if icon { base.sidebarWidth = 56 }
     var result = of(base)
-    let edge: CGFloat = 6
-    let top = input.topTabs ? ShellMetrics.cardTop + (ShellMetrics.topStripHeight - ShellMetrics.cardTop) * input.dock : input.inset.top
-    let left = input.topTabs ? edge : input.sidebarSide == .left ? edge + (base.sidebarWidth - edge) * input.dock : edge
-    let right = input.topTabs || input.sidebarSide == .left ? edge : edge + (base.sidebarWidth - edge) * input.dock
+    let fraction = input.pageFrameFraction
+    let edge = ShellMetrics.cardTop * fraction
+    let column = base.sidebarWidth * fraction
+    let left = !input.topTabs && input.sidebarSide == .left ? column : edge
+    let right = !input.topTabs && input.sidebarSide == .right ? column : edge
+    let navigation = input.addressBarInSidebar ? ShellMetrics.toolbarHeight : 0
+    let top = input.topTabs ? ShellMetrics.topStripHeight * fraction
+      : edge + navigation * (icon || input.sidebarSide == .right ? 1 : 1 - fraction)
     let room = max(0, input.sidePanel)
     result.card = input.alignFrame(CGRect(x: left, y: top, width: max(0, input.size.width - left - right - room), height: max(0, input.size.height - top - edge)))
     let pageTop = input.addressBarInSidebar ? 0 : min(ShellMetrics.toolbarHeight, result.card.height)

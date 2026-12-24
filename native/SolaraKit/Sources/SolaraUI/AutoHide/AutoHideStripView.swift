@@ -107,7 +107,6 @@ public final class AutoHideStripView: NSView {
     layer?.masksToBounds = false
     for l in [cardCorners, backdrop, band, divider] { l.actions = SurfaceLayer.noActions }
     cardCorners.masksToBounds = true
-    cardCorners.cornerRadius = ShellMetrics.cardRadius
     backdrop.masksToBounds = true
     backdrop.anchorPoint = .zero
     backdrop.addSublayer(band)
@@ -292,6 +291,7 @@ public final class AutoHideStripView: NSView {
     let h = Double(ToolbarAutoHideMetrics.toolbarHeight)
     let hairlineHeight = Double(1 / (window?.backingScaleFactor ?? 2))
     PrimitiveMotion.setInstantly {
+      cardCorners.cornerRadius = ShellMetrics.cardRadius * (windowShell?.input.pageFrameFraction ?? 1)
       cardCorners.frame = CGRect(x: 0, y: 0, width: bounds.width, height: h + ShellMetrics.cardRadius)
       backdrop.bounds = CGRect(x: 0, y: 0, width: bounds.width, height: h)
       backdrop.position = .zero

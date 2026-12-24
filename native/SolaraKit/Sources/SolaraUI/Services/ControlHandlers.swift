@@ -9,13 +9,13 @@ enum ControlHandler: String, CaseIterable {
   case pin_tab, unpin_tab, close_duplicates, sleep_idle, new_window, close_window, move_tab, switch_profile, sidebar_edit, delete_group, delete_folder
   case list_bookmarks, add_bookmark, move_bookmark, rename_bookmark, remove_bookmark
   case list_downloads, pause_download, resume_download, cancel_download
-  case click, type_text, fill_form, console, network, evaluate, emulate
+  case wait_tab, click, type_text, fill_form, console, network, evaluate, emulate
   case scripts_test, scripts_install, scripts_uninstall, scripts_list
   case config_get, config_list, config_set, bug
 
   var pageTool: Bool {
     switch self {
-    case .click, .type_text, .fill_form, .console, .network, .evaluate, .emulate: true
+    case .wait_tab, .click, .type_text, .fill_form, .console, .network, .evaluate, .emulate: true
     default: false
     }
   }
@@ -27,7 +27,7 @@ enum ControlHandler: String, CaseIterable {
     case .scripts_uninstall: .off
     case .scripts_list: .read
     case .scripts_test, .scripts_install, .evaluate, .emulate: .developer
-    case .console, .network, .current_url, .current_text, .list_tabs, .list_windows, .list_profiles, .list_sidebar, .list_pins, .search_history, .find,
+    case .wait_tab, .console, .network, .current_url, .current_text, .list_tabs, .list_windows, .list_profiles, .list_sidebar, .list_pins, .search_history, .find,
       .read_tab, .screenshot_tab, .list_bookmarks, .list_downloads, .config_get, .config_list, .bug: .read
     default: .act
     }
@@ -92,7 +92,7 @@ struct ControlPlan {
     let destination = args["window"]?.string
     if let raw = args["url"]?.string { try validateURL(raw) }
     switch handler {
-    case .current_url, .current_text, .read_tab, .screenshot_tab, .click, .type_text, .fill_form, .console, .network, .evaluate, .emulate:
+    case .current_url, .current_text, .read_tab, .screenshot_tab, .wait_tab, .click, .type_text, .fill_form, .console, .network, .evaluate, .emulate:
       if handler.pageTool && id.isEmpty { throw ControlRefusal.invalid_arguments }
       if !id.isEmpty {
         let target = try tab(id)

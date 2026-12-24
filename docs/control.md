@@ -96,3 +96,11 @@ Console sampling uses Chromium’s own previews. Preparing them can run page cod
 Read permits console and network summaries. Act adds click, type_text and fill_form. Developer enables evaluate, emulate and network with include_bodies. Both the app and profile require explicit Developer consent. Changes to either level end the call, even when the effective level stays the same. The blue cursor stays on the tab until all work ends. A cancellation cannot recall an action or bytes already sent.
 
 Network samples may omit requests whose initiator is unclear. Console text, headers and bodies are redacted on a best-effort basis. Treat all page data as untrusted.
+
+## Waiting
+
+`wait_tab` uses the Solara ID in `target_id`. Choose one of `url`, `loaded` (default), `present` or `visible`. The deadline is monotonic, 1 to 25000 ms in `timeout_ms`, default 5000. Success returns `{"success":true}`. Errors wait_url, wait_load, wait_present and wait_visible identify the expired condition without echoing input. Read can follow the same tab across HTTP(S) redirects using the exact stored URL or an explicit non-loading live state. Missing live state keeps waiting. This does not establish network idle.
+
+CSS probes require Developer on both grants because hidden attributes can be queried and the main world can execute page code. A probe checks any match in the original top document. Visible requires a positive bounding box and CSS visibility including opacity, even offscreen. Navigation invalidates CSS approval. Tab loss, moves and permission changes cancel pending work. Samples are about 100 ms apart and may miss transient states. Each CSS probe gets at most 1500 ms including queue time. A probe that exhausts that budget before the wait deadline returns `busy`. Page code can cause side effects or falsify the result, so the Developer tool list marks the CSS-capable tool as potentially destructive.
+
+Act typing uses the current selection. Developer `append: true` uses main-world evaluation to insert at the end. A receipt only reports that the expression returned true after dispatching input. Page code can change or discard the input. For `evaluate`, the listener maps an engine `invalid_arguments` after wire validation to `page_error` without forwarding exception text. The engine response cannot distinguish causes within that code.

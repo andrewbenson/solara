@@ -3,6 +3,8 @@ import SolaraModel
 import SolaraStore
 
 enum ControlRefusal: String, Error, CaseIterable {
+  case wait_url, wait_load, wait_present, wait_visible
+  case page_error
   case busy, timeout, denied, unauthorized, unsupported, invalid_arguments, no_page, too_large, not_found, asleep
 }
 
@@ -149,13 +151,14 @@ struct ControlWire {
     }
   }
 
-  func toolResult(_ raw: String, for request: Request) throws -> JSONValue {
+  func toolResult(_ raw: String, for request: Request, evaluating: Bool = false) throws -> JSONValue {
     guard raw.utf8.count <= responseLimit else { throw ControlRefusal.too_large }
     guard let result = try? JSONValue.parseUnique(Data(raw.utf8)), let object = result.object else { throw ControlRefusal.denied }
     if let error = result["error"]?.string, object.count == 1 {
+      if request.command == "evaluate" && error == "invalid_arguments" { throw ControlRefusal.page_error }
       throw ControlRefusal(rawValue: error) ?? .denied
     }
-    guard let schema = handlers[request.command]?["outputSchema"], valid(result, schema),
+    guard let schema = handlers[evaluating ? "evaluate" : request.command]?["outputSchema"], valid(result, schema),
       result["success"] != false else { throw ControlRefusal.denied }
     for row in result["requests"]?.array ?? [] {
       guard let url = row["url"]?.string,
@@ -184,12 +187,17 @@ struct ControlWire {
       refusal = arguments.object?.isEmpty == true ? nil : .invalid_arguments
     } else if row?["socket"] != true {
       refusal = .unsupported
+    } else if command == "wait_tab", ["url", "loaded", "present", "visible"].filter({ arguments[$0] != nil && arguments[$0] != false }).count > 1 {
+      refusal = .invalid_arguments
     } else if !valid(arguments, row?["inputSchema"] ?? .null) {
       refusal = .invalid_arguments
     } else {
       refusal = nil
     }
+    let developer = (command == "network" && arguments["include_bodies"] == true)
+      || (command == "type_text" && arguments["append"] == true)
+      || (command == "wait_tab" && (arguments["present"] != nil || arguments["visible"] != nil))
     return Request(id: id, key: key, command: command, arguments: arguments.object ?? [:],
-      access: command == "network" && arguments["include_bodies"] == true ? .developer : AgentAccess(rawValue: row?["access"]?.string ?? "") ?? .off, refusal: refusal)
+      access: developer ? .developer : AgentAccess(rawValue: row?["access"]?.string ?? "") ?? .off, refusal: refusal)
   }
 }

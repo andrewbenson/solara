@@ -19,7 +19,7 @@ the app is Terminal. Off blocks access. Private windows are excluded.
 - Read lets you list items and read page content.
 - Act adds changes such as opening tabs, moving bookmarks and pausing downloads.
 - Developer also allows page debugging such as JavaScript where supported.
-  No example below requires Developer. Higher levels never grant owner privileges.
+  Higher levels never grant owner privileges.
 
 ## Starting and quitting
 When asked to open Solara, use `solara start --background` to keep focus where it is.
@@ -51,6 +51,32 @@ solara tab close MY_ID
 
 Replace Work with the intended profile and MY_ID with the new tab's returned id.
 If the id is unclear, list tabs again and verify ownership before changing anything.
+
+## Waiting for a page
+
+Read allows an exact URL or load completion (the default). Choose one condition.
+Developer is required for CSS presence or visibility in the current document.
+CSS runs in the main world. Page scripts can cause side effects or fake a match.
+The default deadline is 5000 ms, with a maximum of 25000 ms.
+
+```sh
+solara tab wait MY_ID --url https://example.com/docs
+solara tab wait MY_ID --loaded --timeout-ms 8000
+solara tab wait MY_ID --present '#ready'
+solara tab wait MY_ID --visible 'button'
+```
+
+## Typing and evaluation
+
+Act typing uses the field's current selection or caret. Use Developer append
+for a fixed end position. It runs in the page world, so the page can observe
+or interfere with the operation. Throws and promise rejections during evaluation
+report a page error. Check side effects before retrying.
+
+```sh
+solara tab type MY_ID '#q' hello --append
+solara tab evaluate MY_ID 'Promise.resolve(document.title)' --json
+```
 
 ## Bookmarks and downloads
 Use ids from the matching list. Move bookmarks only within the same catalog.

@@ -453,6 +453,9 @@ class Listener(unittest.TestCase):
         def tool(name, *args):
             return self.invoke("tab", name, tab, *args)
         try:
+            self.assertTrue(tool("wait", "--loaded")["success"])
+            self.assertTrue(tool("wait", "--url", self.url + "tools")["success"])
+            self.invoke("tab", "wait", tab, "--url", self.url + "missing", "--timeout-ms", "50", error="wait_url")
             self.assertIn("messages", tool("console", "--duration-ms", "100"))
             self.assertIn("requests", tool("network", "--duration-ms", "100"))
             update("act")
@@ -461,6 +464,14 @@ class Listener(unittest.TestCase):
             self.assertTrue(tool("type", field, "first")["success"])
             update("developer")
             self.assertEqual(tool("evaluate", "[document.activeElement === document.body,document.querySelector('input').value]")["value"], [True, "first"])
+            tool("evaluate", "(()=>{const e=document.createElement('div');e.id='delayed';e.hidden=true;e.textContent='ready';document.body.append(e);return true})()")
+            self.assertTrue(tool("wait", "--present", "#delayed")["success"])
+            self.invoke("tab", "wait", tab, "--visible", "#delayed", "--timeout-ms", "250", error="wait_visible")
+            tool("evaluate", "setTimeout(()=>document.getElementById('delayed').hidden=false,500)")
+            self.assertTrue(tool("wait", "--visible", "#delayed")["success"])
+            tool("evaluate", "(document.querySelector('input').setSelectionRange(1,3),true)")
+            self.assertTrue(tool("type", field, "hé", "--append")["success"])
+            self.assertEqual(tool("evaluate", "document.querySelector('input').value")["value"], "firsthé")
             self.assertTrue(tool("fill-form", json.dumps(dict(selector=field, value="😀" * 8193), ensure_ascii=False))["success"])
             self.assertEqual(tool("evaluate", "document.querySelector('input').value.length")["value"], 16386)
             if tool("evaluate", "(document.querySelector('input').focus(), document.hasFocus())")["value"]:
@@ -473,6 +484,10 @@ class Listener(unittest.TestCase):
             self.assertTrue(tool("click", "button")["success"])
             self.assertTrue(tool("click", "[type=checkbox]")["success"])
             self.assertEqual(tool("evaluate", "[document.title,document.querySelector('input').value,document.querySelector('[type=checkbox]').checked]")["value"], ["clicked", "second!", True])
+            for expression in ("(()=>{throw Error('private marker')})()", "Promise.reject('private marker')"):
+                result = subprocess.run([sys.executable, "-m", "solara_cli", "tab", "evaluate", tab, expression,
+                                         "--json", "--data-dir", root], cwd=cli, capture_output=True, text=True, timeout=35)
+                self.assertEqual((result.returncode, result.stdout, result.stderr.strip()), (1, "", protocol["errors"]["page_error"]))
             self.assertTrue(tool("emulate", "320", "640", "--duration-ms", "100")["success"])
             self.assertIn("requests", tool("network", "--include-bodies", "--duration-ms", "100"))
             self.assertIn("requests", tool("network", "--duration-ms", "9000"))
@@ -491,7 +506,7 @@ class Listener(unittest.TestCase):
         tab = next(row["id"] for row in self.invoke("tabs")["tabs"] if row["url"] == self.url + "tools")
         fields = '{"selector":"button","value":"x"}'
         acts = [("click", tab, "button"), ("type", tab, "input", "x"), ("fill-form", tab, fields)]
-        developer = [("evaluate", tab, "1"), ("emulate", tab, "320", "640"), ("network", tab, "--include-bodies")]
+        developer = [("type", tab, "input", "x", "--append"), ("wait", tab, "--visible", "input"), ("wait", tab, "--present", "input"), ("evaluate", tab, "1"), ("emulate", tab, "320", "640"), ("network", tab, "--include-bodies")]
         try:
             for words in acts + developer:
                 self.refused(*words)
@@ -499,7 +514,7 @@ class Listener(unittest.TestCase):
             for words in developer:
                 self.refused(*words)
             update("off")
-            for words in acts + [("console", tab), ("network", tab)]:
+            for words in acts + [("wait", tab), ("console", tab), ("network", tab)]:
                 self.refused(*words, reason="unavailable")
             for words in developer:
                 self.refused(*words)
@@ -704,7 +719,7 @@ class Listener(unittest.TestCase):
             for level in ("read", "developer"):
                 update(level)
                 self.assertNotIn(hidden, json.dumps(self.invoke("tabs")))
-                for words in [("console",), ("network",)] + ([("click", "button"), ("type", "input", "x"), ("evaluate", "1"), ("emulate", "320", "640")] if level == "developer" else []):
+                for words in [("wait",), ("console",), ("network",)] + ([("type", "input", "x", "--append"), ("wait", "--visible", "input"), ("click", "button"), ("type", "input", "x"), ("evaluate", "1"), ("emulate", "320", "640")] if level == "developer" else []):
                     self.invoke("tab", words[0], hidden, *words[1:], error="not_found")
         finally:
             update()

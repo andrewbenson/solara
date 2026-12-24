@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import JavaScriptCore
 import SolaraModel
 import SolaraStore
 import Testing
@@ -157,6 +158,12 @@ struct ControlSocketTests {
       let body: JSONValue = ["version": 1, "id": "a", "command": .string(name), "arguments": args, "key": "fixture"]
       return try #require(wire.request(Data(body.text().utf8)))
     }
+    #expect(try request("wait_tab", ["target_id": "t", "loaded": true]).access == .read)
+    #expect(try request("wait_tab", ["target_id": "t", "url": "https://a.test/"]).access == .read)
+    for key in ["visible", "present"] {
+      #expect(try request("wait_tab", ["target_id": "t", key: "input"]).access == .developer)
+      #expect(try request("wait_tab", ["target_id": "t", key: "input", "loaded": true]).refusal == .invalid_arguments)
+    }
     let basic = try request("network", ["target_id": "t"])
     let detail = try request("network", ["target_id": "t", "include_bodies": true])
     #expect(basic.access == .read)
@@ -165,6 +172,16 @@ struct ControlSocketTests {
     #expect(throws: ControlRefusal.denied) { try wire.toolResult(raw, for: basic) }
     #expect(try wire.toolResult(raw, for: detail)["requests"]?.array?.count == 1)
     #expect(throws: ControlRefusal.denied) { try wire.toolResult(raw.replacingOccurrences(of: "[redacted]", with: "secret"), for: detail) }
+    let type = try request("type_text", ["target_id": "t", "selector": "#q", "text": "hé"])
+    #expect(type.access == .act)
+    let append = try request("type_text", ["target_id": "t", "selector": "#q", "text": "hé", "append": true])
+    #expect(append.access == .developer)
+    #expect(throws: ControlRefusal.invalid_arguments) { try wire.toolResult(#"{"error":"invalid_arguments"}"#, for: type) }
+    for expression in ["(()=>{throw Error()})()", "Promise.reject(42)"] {
+      let evaluation = try request("evaluate", ["target_id": "t", "expression": .string(expression)])
+      #expect(throws: ControlRefusal.page_error) { try wire.toolResult(#"{"error":"invalid_arguments"}"#, for: evaluation) }
+      #expect(throws: ControlRefusal.busy) { try wire.toolResult(#"{"error":"busy"}"#, for: evaluation) }
+    }
     let click = try request("click", ["target_id": "t", "selector": "button"])
     #expect(click.access == .act)
     #expect(throws: ControlRefusal.busy) { try wire.toolResult(#"{"error":"busy"}"#, for: click) }
@@ -174,6 +191,42 @@ struct ControlSocketTests {
     #expect(try request("evaluate", ["target_id": "t", "expression": .string(String(repeating: "é", count: 8193))]).refusal == .invalid_arguments)
     #expect(try request("network", ["target_id": "t", "duration_ms": 99]).refusal == .invalid_arguments)
     #expect(try request("fill_form", ["target_id": "t", "fields": [["selector": "a", "value": "b", "read": true]]]).refusal == .invalid_arguments)
+  }
+
+  @Test func appendIgnoresSelectionAndRespectsFieldRestrictions() throws {
+    let context = try #require(JSContext())
+    context.evaluateScript("""
+      class HTMLInputElement {
+        matches() { return this.disabled }
+        setRangeText(text,start,end,mode) {
+          if (mode !== 'end') throw Error()
+          this.value = this.value.slice(0,start) + text + this.value.slice(end)
+          this.selectionStart = start + text.length
+        }
+        dispatchEvent(event) { this.event = event.type }
+      }
+      class HTMLTextAreaElement {}
+      class InputEvent { constructor(type) { this.type = type } }
+      const field = Object.assign(new HTMLInputElement(), {value:'old',selectionStart:1,type:'text',maxLength:10})
+      const document = {querySelector:()=>null, hasFocus:()=>false, querySelectorAll:()=>[field]}
+      """)
+    let script = try ControlSocket.appendExpression(["selector": "#q", "text": "hé"])
+    #expect(context.evaluateScript(script)?.toBool() == true)
+    #expect(context.evaluateScript("field.value")?.toString() == "oldhé")
+    #expect(context.evaluateScript("field.selectionStart")?.toInt32() == 5)
+    #expect(context.evaluateScript("field.event")?.toString() == "input")
+    for field in ["disabled", "readOnly"] {
+      context.evaluateScript("field.\(field) = true")
+      #expect(context.evaluateScript(script)?.toBool() == false)
+      context.evaluateScript("field.\(field) = false")
+    }
+    context.evaluateScript("field.maxLength = 5")
+    #expect(context.evaluateScript(script)?.toBool() == false)
+    #expect(context.evaluateScript("field.value")?.toString() == "oldhé")
+    #expect(context.exception == nil)
+    #expect(throws: ControlRefusal.too_large) {
+      try ControlSocket.appendExpression(["selector": "#q", "text": .string(String(repeating: "é", count: 8192))])
+    }
   }
 
   @Test func pageToolsRequireAnExplicitPermittedTab() throws {
@@ -189,12 +242,189 @@ struct ControlSocketTests {
       var missing = ControlPlan(handler: handler, args: [:], state: state, available: ["default"], owner: false)
       #expect(throws: ControlRefusal.invalid_arguments) { try missing.resolve() }
     }
+    for url in ["chrome://settings", "chrome-extension://abc/example"] {
+      var internalState = state
+      internalState.tabs[id]?.url = url
+      for handler in ControlHandler.allCases where handler.pageTool {
+        var plan = ControlPlan(handler: handler, args: ["target_id": .string(id)], state: internalState, available: ["default"], owner: true)
+        #expect(throws: ControlRefusal.no_page) { try plan.resolve() }
+      }
+    }
     state.tabs[id]?.unloaded = true
     var asleep = ControlPlan(handler: .console, args: ["target_id": .string(id)], state: state, available: ["default"], owner: false)
     #expect(throws: ControlRefusal.asleep) { try asleep.resolve() }
     state.windows[window]?.incognito = true
     var hidden = ControlPlan(handler: .evaluate, args: ["target_id": .string(id)], state: state, available: ["default"], owner: false)
     #expect(throws: ControlRefusal.not_found) { try hidden.resolve() }
+  }
+
+  @Test func waitFollowsPageAndTimesOut() async throws {
+    let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)))
+    let window = try #require(try store.dispatch(Command("createWindow", [["url": "https://one.test/"]])).result?.string)
+    let id = try #require(store.state.activeTabId(window))
+    var state = store.state
+    state.live[id] = PageLiveFacts(isLoading: true)
+    let root = FileManager.default.temporaryDirectory.appending(path: "wait-\(getpid())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let grants = AgentGrants(root: root)
+    try grants.reconcile(Array(state.profiles.values), blocked: [])
+    try grants.update {
+      $0.enabled = true
+      $0.clients["terminal"] = AgentClient(cap: .read)
+    }
+    let server = try ControlSocket(root: root, resources: resources, state: { state }, text: { _, _ in Issue.record("Unexpected read") })
+    defer { server.stop() }
+    try server.refresh()
+    let path = root.appending(path: "Control/v1.sock").path
+    let key = try server.rotate("terminal")
+    func wait(_ fields: JSONObject) async throws -> JSONValue {
+      var args = fields
+      args["target_id"] = .string(id)
+      return try await exchange(path, key, "wait_tab", .object(args))
+    }
+    #expect(try await wait(["timeout_ms": 20])["error"]?["code"] == "wait_load")
+    #expect(try await wait(["visible": "input"])["error"]?["code"] == "denied")
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(60)) {
+      state.tabs[id]?.url = "https://two.test/"
+      state.live[id]?.isLoading = false
+    }
+    #expect(try await wait(["url": "https://two.test/"])["result"]?["success"] == true)
+    #expect(try await wait(["loaded": true])["result"]?["success"] == true)
+    let profile = try #require(state.profiles["default"])
+    try grants.update {
+      $0.clients["terminal"] = AgentClient(cap: .developer)
+      $0.setLevel(.developer, for: profile)
+    }
+    var calls = 0
+    server.toolTarget = { _, _, _ in
+      ControlSocket.ToolTarget(current: { true }) { command, arguments, level, _, remaining, allowed, done in
+        #expect(remaining <= 1500)
+        #expect(command == "evaluate")
+        #expect(level == .developer)
+        #expect(allowed())
+        #expect(arguments["expression"]?.string?.contains("querySelector") == true)
+        calls += 1
+        done(calls == 2 ? #"{"value":true}"# : #"{"value":false}"#)
+      }
+    }
+    #expect(try await wait(["visible": "input"])["result"]?["success"] == true)
+    #expect(calls == 2)
+    #expect(try await wait(["present": "#absent", "timeout_ms": 30])["error"]?["code"] == "wait_present")
+    server.toolTarget = { _, _, _ in
+      ControlSocket.ToolTarget(current: { true }) { _, _, _, _, remaining, _, done in
+        #expect(remaining == 1500)
+        done(#"{"error":"timeout"}"#)
+      }
+    }
+    #expect(try await wait(["visible": "input", "timeout_ms": 25000])["error"]?["code"] == "busy")
+    var late: (@MainActor (String) -> Void)?
+    var cancellations = 0
+    server.cancelTool = { _ in cancellations += 1 }
+    server.toolTarget = { _, _, _ in
+      ControlSocket.ToolTarget(current: { true }) { _, arguments, _, _, _, _, done in
+        if let context = JSContext(), let expression = arguments["expression"]?.string {
+          context.evaluateScript("const document={querySelectorAll:()=>[]}; Array.from=()=>({some:()=>new Promise(()=>{})})")
+          #expect(context.evaluateScript(expression)?.isBoolean == true)
+          #expect(context.exception == nil)
+        } else { Issue.record("Missing probe") }
+        late = done
+      }
+    }
+    #expect(try await wait(["visible": "input", "timeout_ms": 250])["error"]?["code"] == "wait_visible")
+    #expect(cancellations == 1)
+    let callback = try #require(late)
+    callback(#"{"value":true}"#)
+    late = nil
+    #expect(cancellations == 1)
+    server.toolTarget = { _, _, _ in
+      ControlSocket.ToolTarget(current: { true }) { command, arguments, _, _, _, _, done in
+        #expect(command == "type_text")
+        #expect(arguments["append"] == nil)
+        done(#"{"success":true}"#)
+      }
+    }
+    let plain = try await exchange(path, key, "type_text", ["target_id": .string(id), "selector": "#q", "text": "x", "append": false])
+    #expect(plain["result"]?["success"] == true)
+    for url in ["chrome://settings", "chrome-extension://abc/example"] {
+      state.tabs[id]?.url = url
+      #expect(try await wait([:])["error"]?["code"] == "no_page")
+    }
+  }
+
+  @Test func readWaitNeverSamplesAnUnapprovedSnapshot() async throws {
+    let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)))
+    let window = try #require(try store.dispatch(Command("createWindow", [["url": "https://one.test/"]])).result?.string)
+    let id = try #require(store.state.activeTabId(window))
+    var visible = store.state
+    visible.live[id] = PageLiveFacts(isLoading: true)
+    var hidden = visible
+    hidden.windows[window]?.incognito = true
+    hidden.tabs[id]?.url = "https://hidden.test/"
+    hidden.live[id]?.isLoading = false
+    let root = FileManager.default.temporaryDirectory.appending(path: "sample-\(getpid())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let grants = AgentGrants(root: root)
+    try grants.reconcile(Array(visible.profiles.values), blocked: [])
+    try grants.update {
+      $0.enabled = true
+      $0.clients["terminal"] = AgentClient(cap: .read)
+    }
+    var reads = 0
+    let server = try ControlSocket(root: root, resources: resources, state: {
+      reads += 1
+      return reads == 4 ? hidden : visible
+    }, text: { _, _ in Issue.record("Unexpected read") })
+    defer { server.stop() }
+    try server.refresh()
+    let key = try server.rotate("terminal")
+    for condition in [["url": "https://hidden.test/"], ["loaded": true]] as [JSONObject] {
+      reads = 0
+      var args = condition
+      args["target_id"] = .string(id)
+      args["timeout_ms"] = 1000
+      do {
+        _ = try await exchange(root.appending(path: "Control/v1.sock").path, key, "wait_tab", .object(args))
+        Issue.record("Unexpected reply after private transition")
+      } catch ControlRefusal.denied {}
+      #expect(reads == 4)
+    }
+  }
+
+  @Test func pendingWaitStopsOnCloseOrDowngrade() async throws {
+    let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)))
+    let window = try #require(try store.dispatch(Command("createWindow", [["url": "https://one.test/"]])).result?.string)
+    let id = try #require(store.state.activeTabId(window))
+    let profile = try #require(store.state.profiles["default"])
+    let root = FileManager.default.temporaryDirectory.appending(path: "cancel-\(getpid())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let grants = AgentGrants(root: root)
+    try grants.reconcile([profile], blocked: [])
+    var state = store.state
+    let server = try ControlSocket(root: root, resources: resources, state: { state }, text: { _, _ in })
+    defer { server.stop() }
+    for close in [false, true] {
+      try grants.update {
+        $0.enabled = true
+        $0.clients["terminal"] = AgentClient(cap: .developer)
+        $0.setLevel(.developer, for: profile)
+      }
+      try server.refresh()
+      var cancelled = false
+      server.cancelTool = { _ in cancelled = true }
+      server.toolTarget = { _, _, _ in
+        ControlSocket.ToolTarget(current: { true }) { _, _, _, _, _, _, done in
+          if close { state.tabs[id] = nil }
+          else { try? grants.update { $0.setLevel(.read, for: profile) } }
+          done(#"{"value":true}"#)
+        }
+      }
+      let key = try server.rotate("terminal")
+      do {
+        _ = try await exchange(root.appending(path: "Control/v1.sock").path, key, "wait_tab", ["target_id": .string(id), "present": "a"])
+        Issue.record("Stale result delivered")
+      } catch ControlRefusal.denied {}
+      #expect(cancelled)
+    }
   }
 
   @Test func movesCheckBothProfilesAndPreviewByClient() throws {

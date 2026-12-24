@@ -61,12 +61,14 @@ def remaining(deadline):
     return seconds
 
 
-def receive(conn, size, deadline):
+def receive(conn, size, deadline, *, wait_header=False):
     data = bytearray()
     while len(data) < size:
         conn.settimeout(remaining(deadline))
         chunk = conn.recv(size - len(data))
         if not chunk:
+            if wait_header and not data:
+                raise ControlError("protocol", "Wait interrupted. Check the tab, the page and access in Settings > Agents.")
             raise ControlError("protocol")
         data.extend(chunk)
     return data
@@ -105,6 +107,8 @@ def call(name, arguments, root, *, raycast=False, timeout=PROTOCOL["timeoutSecon
         raise ControlError("invalid_arguments")
     try:
         validate(arguments, TABLE[name]["inputSchema"])
+        if name == "wait_tab" and sum(bool(arguments.get(k)) for k in ("url", "loaded", "present", "visible")) > 1:
+            raise ValueError()
         if name == "open_tab" and "search" in arguments and ("url" in arguments or not arguments["search"].strip()):
             raise ValueError()
     except ValueError:
@@ -125,7 +129,7 @@ def call(name, arguments, root, *, raycast=False, timeout=PROTOCOL["timeoutSecon
             conn.connect(path)
             conn.settimeout(remaining(deadline))
             conn.sendall(struct.pack(">I", len(body)) + body)
-            size, = struct.unpack(">I", receive(conn, 4, deadline))
+            size, = struct.unpack(">I", receive(conn, 4, deadline, wait_header=name == "wait_tab"))
             if not 0 < size <= PROTOCOL["maxResponseBytes"]:
                 raise ControlError("protocol")
             try:

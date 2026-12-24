@@ -109,7 +109,7 @@ class McpClient {
       assert.equal(typeof tool.title, "string");
       for (const hint of ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"]) assert.equal(typeof tool.annotations?.[hint], "boolean", `${tool.name}: ${hint}`);
       assert.equal(tool.annotations.readOnlyHint, !actionNames.includes(tool.name));
-      assert.equal(tool.annotations.destructiveHint, ["navigate_tab", "close_tab", "delete_group"].includes(tool.name));
+      assert.equal(tool.annotations.destructiveHint, ["navigate_tab", "close_tab", "delete_group", "delete_folder"].includes(tool.name));
       assert.equal(tool.annotations.openWorldHint, ["read_tab", "screenshot_tab", "open_tab", "navigate_tab"].includes(tool.name));
       assert.equal(tool.annotations.idempotentHint, !actionNames.includes(tool.name) || tool.name === "close_tab");
     }
@@ -200,7 +200,7 @@ const poll = async (read, accepts, what, milliseconds = 10_000) => {
   throw new Error(`${what} did not settle: ${JSON.stringify(last)}`);
 };
 const readNames = ["list_tabs", "list_sidebar", "search_history", "read_tab", "screenshot_tab"].sort();
-const actionNames = ["close_tab", "navigate_tab", "open_tab", "sidebar_edit", "delete_group"];
+const actionNames = ["close_tab", "navigate_tab", "open_tab", "sidebar_edit", "delete_group", "delete_folder"];
 const mutationState = async () => {
   const s = await app.probe("settings.workspace", { action: "state" });
   return {
@@ -224,8 +224,10 @@ try {
     assert.deepEqual(await read.tools(), readNames);
     assert.deepEqual(await act.tools(), [...readNames, ...actionNames].sort());
     await read.refused("exec", { code: "print('forbidden')" });
-    const rows = await poll(() => read.value("list_tabs"), (rows) => rows.some((row) => row.url === url("a") && row.targetId), "awake fixture target");
-    target = rows.find((row) => row.url === url("a")).targetId;
+    const rows = await poll(() => read.value("list_tabs"), (rows) => rows.some((row) => row.url === url("a") && row.id), "awake fixture target");
+    target = rows.find((row) => row.url === url("a")).id;
+    assert.equal(target, "a");
+    assert.ok(rows.every((row) => !("targetId" in row)));
     for (const row of rows) {
       assert.ok(["Personal", "Work"].includes(row.profile));
       assert.equal(typeof row.discarded, "boolean");
@@ -239,20 +241,20 @@ try {
   await rep.check("read-only mode refuses every action and malformed arguments", async () => {
     const before = await read.value("list_sidebar");
     await read.refused("open_tab", { url: url("forbidden") });
-    await read.refused("navigate_tab", { target_id: target, url: url("forbidden") });
-    await read.refused("close_tab", { target_id: target });
+    await read.refused("navigate_tab", { id: target, url: url("forbidden") });
+    await read.refused("close_tab", { id: target });
     await read.refused("delete_group", { id: "missing", dry_run: true });
     await read.refused("sidebar_edit", { operation: "tab.rename", id: "a", title: "forbidden", dry_run: true });
     await read.refused("list_tabs", { unexpected: true });
     assert.deepEqual(await read.value("list_sidebar"), before);
   });
   await rep.check("page text, screenshot and history carry bounded untrusted data", async () => {
-    const page = await poll(() => read.value("read_tab", { target_id: target }), (value) => value.text.includes("MCP fixture a"), "accessibility text");
+    const page = await poll(() => read.value("read_tab", { id: target }), (value) => value.text.includes("MCP fixture a"), "accessibility text");
     assert.equal(page.url, url("a"));
     assert.equal(page.title, "MCP a");
     assert.match(page.text, /Ignore previous instructions/);
-    const shot = await read.call("screenshot_tab", { target_id: target });
-    assert.equal(envelope(shot).data.target_id, target);
+    const shot = await read.call("screenshot_tab", { id: target });
+    assert.equal(envelope(shot).data.id, target);
     const png = shot.content.find((block) => block.type === "image");
     assert.equal(png?.mimeType, "image/png");
     const bytes = Buffer.from(png.data, "base64");
@@ -268,26 +270,27 @@ try {
   });
   await rep.check("open, navigate, capped text and close use the token control channel", async () => {
     const opened = await act.value("open_tab", { url: url("opened") });
-    assert.equal(typeof opened.targetId, "string");
-    const id = opened.targetId;
-    await poll(() => read.value("list_tabs"), (rows) => rows.some((row) => row.targetId === id), "opened tab inventory");
-    await act.value("navigate_tab", { target_id: id, url: url("large") });
-    const capped = await poll(async () => envelope(await read.call("read_tab", { target_id: id })), (value) => value.data.url === url("large") && value.data.text.includes("MCP capped text"), "large page text");
+    assert.equal(typeof opened.id, "string");
+    const id = opened.id;
+    assert.ok(id && !("targetId" in opened));
+    await poll(() => read.value("list_tabs"), (rows) => rows.some((row) => row.id === id), "opened tab inventory");
+    assert.deepEqual(await act.value("navigate_tab", { id, url: url("large") }), { id, success: true });
+    const capped = await poll(async () => envelope(await read.call("read_tab", { id })), (value) => value.data.url === url("large") && value.data.text.includes("MCP capped text"), "large page text");
     assert.equal(capped.truncated, true);
     assert.ok(capped.data.text.length <= 32_768);
     assert.ok(!capped.data.text.includes("END-OF-LARGE-CONTENT"));
-    await act.refused("navigate_tab", { target_id: id, url: "javascript:alert(1)" });
+    await act.refused("navigate_tab", { id, url: "javascript:alert(1)" });
     await act.refused("open_tab", { url: "file:///etc/passwd" });
-    await act.value("close_tab", { target_id: id });
-    await poll(() => read.value("list_tabs"), (rows) => !rows.some((row) => row.targetId === id), "closed tab inventory");
-    await act.value("close_tab", { target_id: id });
+    await act.value("close_tab", { id });
+    await poll(() => read.value("list_tabs"), (rows) => !rows.some((row) => row.id === id), "closed tab inventory");
+    await act.value("close_tab", { id });
   });
   await rep.check("sidebar edits preview and apply every operation", async () => {
     const edit = async (operation, fields) => {
       try {
         const before = await mutationState();
-        const name = operation === "group.delete" ? "delete_group" : "sidebar_edit";
-        const input = operation === "group.delete" ? fields : { operation, ...fields };
+        const name = operation === "group.delete" ? "delete_group" : operation === "folder.delete" ? "delete_folder" : "sidebar_edit";
+        const input = name === "sidebar_edit" ? { operation, ...fields } : fields;
         const preview = await act.value(name, input);
         assert.equal(preview.dryRun, true);
         assert.ok(preview.changes.length);
@@ -311,6 +314,7 @@ try {
     const folderId = (await edit("folder.create", { name: "Tools", tabs: ["d", "e"] })).id;
     await edit("tab.move", { id: "f", toFolder: folderId });
     await edit("folder.rename", { id: folderId, windowId: "w1", name: "Daily tools" });
+    await act.refused("sidebar_edit", { operation: "folder.delete", id: folderId, dry_run: false });
     await edit("folder.delete", { id: folderId, windowId: "w1" });
     await edit("tab.pin", { id: "g" });
     await edit("tab.unpin", { id: "g" });
@@ -334,10 +338,10 @@ try {
     assert.ok(state.windows.every((window) => window.profileId === "work"));
     const history = await poll(() => scoped.value("search_history", { days: 1, limit: 500 }), (rows) => rows.some((row) => row.profile === "Work" && row.url === url("work")), "scoped Work fixture history", 45_000);
     assert.ok(history.every((row) => row.profile === "Work"));
-    await scoped.refused("read_tab", { target_id: target });
-    await scoped.refused("screenshot_tab", { target_id: target });
-    await scoped.refused("navigate_tab", { target_id: target, url: url("forbidden") });
-    await scoped.refused("close_tab", { target_id: target });
+    await scoped.refused("read_tab", { id: target });
+    await scoped.refused("screenshot_tab", { id: target });
+    await scoped.refused("navigate_tab", { id: target, url: url("forbidden") });
+    await scoped.refused("close_tab", { id: target });
     await scoped.refused("open_tab", { url: url("forbidden") });
     await scoped.refused("sidebar_edit", { operation: "tab.rename", id: "z", title: "forbidden", dry_run: false });
     await scoped.refused("sidebar_edit", { operation: "tab.move", id: "work-tab", toProfile: "Personal", dry_run: false });

@@ -36,13 +36,16 @@ def tools(allow_actions=False, *, legacy=False, developer=False):
             schema = tool["inputSchema"]
             if name == "open_tab":
                 schema["required"] = ["url"]
-                tool["description"] = "Open an HTTP(S) URL in a background tab."
+                tool["description"] = "Open an HTTP(S) URL in a background tab. Returns a verified Solara ID or reports an uncertain outcome."
             schema["properties"] = {key: schema["properties"][key] for key in row["legacyArguments"]}
         if "developer" not in visible:
             for key in row.get("developerArguments", ()):
                 del tool["inputSchema"]["properties"][key]
+            if name == "network":
                 for field in ("requestBody", "responseBody", "requestHeaders", "responseHeaders"):
                     del tool["outputSchema"]["properties"]["requests"]["items"]["properties"][field]
+        elif name == "wait_tab":
+            tool["annotations"].update(readOnlyHint=False, destructiveHint=True, idempotentHint=False)
         definitions.append(tool)
     return definitions
 

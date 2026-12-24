@@ -11,6 +11,11 @@
   "successFields": ["version", "id", "result"],
   "failureFields": ["version", "id", "error"],
   "errors": {
+    "wait_url": "Timed out waiting for the exact URL.",
+    "wait_load": "Timed out waiting for the page to finish loading.",
+    "wait_present": "Timed out waiting for a CSS match to be present.",
+    "wait_visible": "Timed out waiting for a visible CSS match.",
+    "page_error": "Page JavaScript threw an exception or rejected a promise.",
     "busy": "The tab is busy. Check for an active editor, a click in progress, DevTools or another page tool.",
     "denied": "Control access denied. Check Settings > Agents.",
     "disabled": "Control is disabled in Settings > Agents.",

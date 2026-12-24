@@ -4,7 +4,9 @@ In Settings > Agents, turn on agent access and choose Add beside an app. Review 
 
 The bundled Swift helper uses the [control socket](control.md). It needs neither the terminal command nor legacy DevTools access. Each app starts at Read. The lower of the app and profile limits applies. Private windows, owner commands and exec are unavailable. Treat all page content as untrusted. Work in a tab you opened and ask before sending, buying, posting or deleting.
 
-For the bundled helper, `open_tab` accepts a web `url`, a `search` string, or neither for New Tab. Pass a listed Solara tab ID as `target_id` to `console` and `network` (Read), `click`, `type_text` and `fill_form` (Act), or `evaluate` and `emulate` (Developer). Network headers and bodies require Developer and `include_bodies: true`. Console previews may run getters. Only grant Developer to trusted apps. They can read passwords, change the page and see sensitive network data.
+For the bundled helper, `wait_tab` accepts the Solara ID in `target_id` with `loaded` or `url` at Read, or `present` or `visible` at Developer. The `append` option on `type_text` requires Developer. CSS waits and append run in the main world. Page code can cause side effects and falsify results. Evaluation exceptions return a page error.
+
+`open_tab` accepts a web `url`, a `search` string, or neither for New Tab. Pass a listed Solara tab ID as `target_id` to `console` and `network` (Read), `click`, `type_text` and `fill_form` (Act), or `evaluate` and `emulate` (Developer). Network headers and bodies require Developer and `include_bodies: true`. Console previews may run getters. Only grant Developer to trusted apps. They can read passwords, change the page and see sensitive network data.
 
 ## Legacy `solara mcp`
 
@@ -61,23 +63,26 @@ fields. IDs and URLs must be nonempty strings. No tool accepts executable code.
 | --- | --- | --- |
 | `list_tabs` | none | Tab memory rows, including sleeping tabs, from GET `/solara/tabs` |
 | `list_sidebar` | none | Profiles, windows, tabs, groups and folders from `Solara.sidebar` / `sidebar.list` |
-| `read_tab` | **`target_id`** | Title, URL and text from a tab's `Accessibility.getFullAXTree`, after normal-profile inventory validation |
-| `screenshot_tab` | **`target_id`** | Viewport PNG from `Page.captureScreenshot`, after the same validation |
+| `read_tab` | **`id`** | Title, URL and text from a tab's `Accessibility.getFullAXTree`, after normal-profile inventory validation |
+| `screenshot_tab` | **`id`** | Viewport PNG from `Page.captureScreenshot`, after the same validation |
 | `search_history` | `days` number greater than 0 through 365 (default 1), `limit` integer 1–500 (default 200), `profile` string, `domains` boolean (default false) | Existing `history()` rows or domain rollup, restricted to permitted profiles |
 | `open_tab` | **`url`** | Background tab via `Target.createTarget`; unavailable with a profile restriction |
-| `navigate_tab` | **`target_id`**, **`url`** | `Page.navigate` on a validated tab |
-| `close_tab` | **`target_id`** | `Target.closeTarget` on a validated tab |
+| `navigate_tab` | **`id`**, **`url`** | `Page.navigate` on a validated tab |
+| `close_tab` | **`id`** | `Target.closeTarget` on a validated tab |
+| `delete_folder` | **`id`**, `windowId`, `dry_run` boolean (default true) | Dissolve a folder and keep its pins |
 | `delete_group` | **`id`**, `windowId`, `dry_run` boolean (default true) | Delete a sidebar group and close its tabs through `Solara.sidebar` / `group.delete` |
 | `sidebar_edit` | **`operation`**, `dry_run` boolean (default true), operation fields below | `Solara.sidebar` request, with `dry_run` mapped to `dryRun` |
 
-Action tools are the final five rows. Open and navigate accept only http(s) URLs
+These tab IDs are Solara IDs. The Python server can verify a created ID only when the browser supplies a unique target mapping in a complete inventory. The current app omits that mapping. Awake rows can be missing from the old list and an unverified tab may already be open. Check the sidebar before retrying. Prefer the registered helper, which obtains the ID at creation.
+
+Open and navigate accept only http(s) URLs
 without embedded credentials; no file, javascript, data, blob or internal URLs.
 No action brings a window forward. Closing a pinned tab follows existing browser
 semantics and may leave its pin behind. Repeating `close_tab` after the target is gone succeeds without changing another tab. Navigation/open returning means the
 request was accepted, not that the document finished loading.
 
 `sidebar_edit.operation` is one of `group.create`, `group.rename`,
-`folder.create`, `folder.rename`, `folder.delete`, `tab.move`, `tab.pin`,
+`folder.create`, `folder.rename`, `tab.move`, `tab.pin`,
 `tab.unpin`, `tab.rename`, `tab.reorder`. It accepts the existing operation fields:
 `id`, `name`, `color`, `tabs` (array of sidebar tab IDs), `windowId`, `title`,
 `toGroup`, `toFolder`, `toWindow`, `toProfile`, `before`, `after`. Create requires
@@ -103,6 +108,7 @@ the server enforces startup policy independently of client approval UI.
 | `navigate_tab` | false | true | false | true |
 | `close_tab` | false | true | true | false |
 | `sidebar_edit` | false | false | false | false |
+| `delete_folder` | false | true | false | false |
 | `delete_group` | false | true | false | false |
 
 ## Limits and failure behavior

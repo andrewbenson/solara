@@ -98,8 +98,22 @@ struct MCPTests {
     }
     let read = try await request(a, "tools/list")
     let act = try await request(b, "tools/list")
-    #expect(read["tools"]?.array?.count == 15)
-    #expect(act["tools"]?.array?.count == 44)
+    #expect(read["tools"]?.array?.count == 16)
+    #expect(act["tools"]?.array?.count == 45)
+    func properties(_ list: JSONValue, _ name: String) throws -> JSONObject {
+      let tool = try #require(list["tools"]?.array?.first { $0["name"] == .string(name) })
+      return try #require(tool["inputSchema"]?["properties"]?.object)
+    }
+    for list in [read, act] {
+      #expect(list["tools"]?.array?.first { $0["name"] == "wait_tab" }?["annotations"]?["readOnlyHint"] == true)
+      let fields = try properties(list, "wait_tab")
+      #expect(fields["loaded"] != nil && fields["url"] != nil)
+      #expect(fields["visible"] == nil && fields["present"] == nil)
+    }
+    let waited = try await request(a, "tools/call", "wait_tab", arguments: ["target_id": .string(tab), "url": "https://example.org/"])
+    #expect(waited["isError"] == nil)
+    let refusedWait = try await request(b, "tools/call", "wait_tab", arguments: ["target_id": .string(tab), "visible": "a"])
+    #expect(refusedWait.text().contains("Developer"))
     #expect(read.text().contains("current_url"))
     #expect(!read.text().contains("open_tab"))
     #expect(act.text().contains("open_tab"))
@@ -117,6 +131,10 @@ struct MCPTests {
     #expect(refusedClick["isError"] == true)
     let refusedBody = try await request(b, "tools/call", "network", arguments: ["target_id": .string(tab), "include_bodies": true])
     #expect(refusedBody.text().contains("Developer"))
+    #expect(try properties(act, "type_text")["append"] == nil)
+    let refusedAppend = try await request(b, "tools/call", "type_text",
+      arguments: ["target_id": .string(tab), "selector": "#q", "text": "hello", "append": true])
+    #expect(refusedAppend.text().contains("Developer"))
     #expect(started.isEmpty)
     let clicked = try await request(b, "tools/call", "click", arguments: click)
     #expect(clicked["isError"] == nil)
@@ -128,7 +146,12 @@ struct MCPTests {
     }
     try server.refresh()
     let developer = try await request(b, "tools/list")
-    #expect(developer["tools"]?.array?.count == 46)
+    #expect(developer["tools"]?.array?.count == 47)
+    let hints = try #require(developer["tools"]?.array?.first { $0["name"] == "wait_tab" }?["annotations"])
+    #expect(hints["readOnlyHint"] == false && hints["destructiveHint"] == true && hints["idempotentHint"] == false)
+    #expect(try properties(developer, "wait_tab")["visible"] != nil)
+    #expect(try properties(developer, "wait_tab")["present"] != nil)
+    #expect(try properties(developer, "type_text")["append"] != nil)
     #expect(developer.text().contains("include_bodies"))
     #expect(developer.text().contains("evaluate"))
     for replace in [true, false] {

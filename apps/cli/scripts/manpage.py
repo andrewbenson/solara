@@ -77,6 +77,8 @@ def entries(parser, path="", summary="Show help or print the version"):
     if path == "stop":
         summary = "Alias for solara quit"
     yield escape((summary[:1].upper() + summary[1:]).rstrip(".") + ".")
+    if path in ("tab wait", "tab type", "tab evaluate"):
+        yield escape(parser.description)
     if path == "start":
         yield escape("Wait up to 30 seconds. An open copy keeps its focus. Use --background to launch without taking focus.")
     if path in ("quit", "restart"):

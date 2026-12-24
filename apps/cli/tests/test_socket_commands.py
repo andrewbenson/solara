@@ -12,6 +12,7 @@ from test_control import Peer
 URL = "https://example.invalid/"
 SCRIPT_COMMANDS = {"scripts_install", "scripts_test", "scripts_list", "scripts_uninstall"}
 CASES = {
+    "wait_tab": ("tab wait T --visible '#ready'", dict(target_id="T", visible="#ready", timeout_ms=5000, loaded=False)),
     "click": ("tab click T button", dict(target_id="T", selector="button")),
     "type_text": ("tab type T input cats", dict(target_id="T", selector="input", text="cats")),
     "fill_form": ("""tab fill-form T '{"selector":"[name=a]","value":"b=c"}' '{"selector":"d","value":""}'""",
@@ -98,6 +99,61 @@ class SocketCommands(Peer):
             except SystemExit as error:
                 status = error.code
         return status, out.getvalue(), err.getvalue()
+
+    def test_wait_disconnect_before_any_reply(self):
+        self.serve(lambda _: None)
+        status, out, err = self.invoke("tab wait T --visible input")
+        self.assertEqual((status, out), (2, ""))
+        self.assertIn("Wait interrupted", err)
+        for data in (b"\x00", b"\x00\x00\x00\x04", b"\x00\x00\x00\x04{}"):
+            self.serve(lambda _: data)
+            self.assertEqual(self.invoke("tab wait T"), (2, "", control.PROTOCOL["errors"]["protocol"] + "\n"))
+
+    def test_wait_conditions_and_refusals(self):
+        for option, condition, level in [("--url https://example.test/", "url", "Read"), ("--loaded", "load", "Read"),
+                                         ("--visible input", "visible", "Developer"), ("--present input", "present", "Developer")]:
+            command = f"tab wait T {option} --timeout-ms 42"
+            self.serve(lambda _: {"result": {"success": True}})
+            self.assertEqual(self.invoke(command)[0], 0)
+            self.assertEqual(self.request["arguments"]["timeout_ms"], 42)
+            self.serve(lambda _: {"error": {"code": "wait_" + condition}})
+            status, out, err = self.invoke(command)
+            self.assertEqual((status, out), (2, ""))
+            self.assertIn(condition, err.lower())
+            self.assertIn("timed out", err.lower())
+            self.serve(lambda _: {"error": {"code": "denied"}})
+            self.assertIn(level, self.invoke(command)[2])
+        for options in ("--timeout-ms 0", "--timeout-ms 25001", "--loaded --present input",
+                        "--visible input --url https://a.test", "--present a --visible b", "--url file:///x"):
+            self.assertEqual(self.invoke("tab wait T " + options)[0], 2)
+        for developer in (False, True):
+            tool = next(t for t in commands.tools(developer=developer) if t["name"] == "wait_tab")
+            self.assertEqual(tool["annotations"]["readOnlyHint"], not developer)
+            self.assertEqual(tool["annotations"]["idempotentHint"], not developer)
+            self.assertEqual(tool["annotations"]["destructiveHint"], developer)
+            for key in ("visible", "present"):
+                self.assertEqual(key in tool["inputSchema"]["properties"], developer)
+
+    def test_append(self):
+        self.serve(lambda _: {"result": {"success": True}})
+        command = "tab type T '#q' hé --append"
+        self.assertEqual(self.invoke(command)[0], 0)
+        self.assertEqual(self.request["arguments"], dict(target_id="T", selector="#q", text="hé", append=True))
+        self.serve(lambda _: {"error": {"code": "denied"}})
+        self.assertIn("Developer", self.invoke(command)[2])
+        for developer in (False, True):
+            tool = next(t for t in commands.tools(True, developer=developer) if t["name"] == "type_text")
+            self.assertEqual("append" in tool["inputSchema"]["properties"], developer)
+
+    def test_page_errors(self):
+        for expression in ("(()=>{throw Error()})()", "Promise.reject(42)"):
+            self.serve(lambda _: {"error": {"code": "page_error"}})
+            status, out, err = self.invoke(f"tab evaluate T '{expression}' --json")
+            self.assertEqual((status, out), (1, ""))
+            self.assertIn("page", err.lower())
+            self.assertNotIn(expression, err)
+        self.serve(lambda _: {"error": {"code": "invalid_arguments"}})
+        self.assertEqual(self.invoke("tab evaluate T x")[0], 2)
 
     def test_gates(self):
         self.assertEqual({n for n, row in commands.TABLE.items() if row["socket"]}, (set(CASES) | SCRIPT_COMMANDS | {"update", "update_check", "update_restart", "update_status", "quit", "restart"}))

@@ -106,6 +106,8 @@ the exact text.
 
 ### Working inside a tab
 
+Use `solara tab wait ID --loaded` (default) or `--url https://example.com/path` at Read. Load means the live tab stopped loading. URL is exact and can follow redirects. At Developer, use `--present SELECTOR` or `--visible SELECTOR` for any match in the current document. CSS runs in the page main world. Page scripts can cause side effects or falsify matches. A probe that stalls for 1500 ms can return busy. Visible requires a positive box and CSS visibility including opacity, even offscreen. Choose one condition. Set `--timeout-ms` from 1 to 25000 (default 5000). A timeout names the condition. Closing the tab or lowering access cancels the wait.
+
 Use the Solara ID from `solara tabs` in a loaded Chromium HTTP(S) tab. The blue cursor marks ongoing work. A reload, move or permission change can end a call. Check the outcome before retrying.
 
 | Minimum | Command |
@@ -113,6 +115,8 @@ Use the Solara ID from `solara tabs` in a loaded Chromium HTTP(S) tab. The blue 
 | Read | `solara tab console ID` or `solara tab network ID`. Both accept `--duration-ms 1000` (100–10000). Console previews may run getters. |
 | Act | `solara tab click ID SELECTOR`, `solara tab type ID SELECTOR TEXT`, or `solara tab fill-form ID '{"selector":"input","value":"cats"}'`. Each CSS selector must match one element. Pass one JSON argument per field. Earlier changes can persist after an error. |
 | Developer | `solara tab evaluate ID 'document.title'`, `solara tab emulate ID WIDTH HEIGHT [--mobile] [--duration-ms N]`, or `solara tab network ID --include-bodies`. |
+
+Typing at Act replaces the current selection or inserts at the caret (appends for fields without selection support). Use `solara tab type ID SELECTOR TEXT --append` at Developer to ignore the selection and insert at the end. This runs in the main world and the generated expression must fit 16 KiB. The page can observe or interfere with it. Use fill-form to replace the entire value at Act. Evaluation throws and rejected promises report a page error on stderr and exit 1. Invalid arguments still exit 2.
 
 Developer requires separate approval for the app and profile. Page JavaScript can read passwords and change content. Network headers and bodies can contain secrets even after redaction.
 

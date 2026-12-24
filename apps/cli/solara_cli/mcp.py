@@ -105,7 +105,20 @@ async def dispatch(message, backend, state):
         if set(params) - {"name", "arguments", "_meta"} or not isinstance(params.get("name"), str) or not isinstance(params.get("arguments", {}), dict):
             return rpc_error(request_id, -32602, "Invalid tool parameters")
         try:
-            value = tool_result(await backend.call(params["name"], params.get("arguments", {})))
+            name = params["name"]
+            arguments = params.get("arguments", {})
+            if name == "open_tab":
+                data = await backend.call(name, arguments, verify_created=True)
+            else:
+                data = await backend.call(name, arguments)
+            if name == "navigate_tab":
+                if data.get("errorText") or data.get("isDownload"):
+                    raise ToolError("The page did not navigate. Check the tab before retrying.")
+                data = {"id": params["arguments"]["id"], "success": True}
+            elif name in ("list_tabs", "list_sidebar"):
+                for tab in data if name == "list_tabs" else data["tabs"]:
+                    tab.pop("targetId", None)
+            value = tool_result(data)
         except ToolError as error:
             value = tool_result({"error": redact.redact(str(error))}, error=True)
         except Exception:

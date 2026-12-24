@@ -88,6 +88,58 @@ class Tools(unittest.IsolatedAsyncioTestCase):
     async def call(self, name, args=None, actions=False, profiles=None):
         return await self.backend(actions, profiles).call(name, args or {})
 
+    async def public(self, name, args=None, actions=False, profiles=None):
+        message = {"id": 1, "jsonrpc": "2.0", "method": "tools/call", "params": {"name": name, "arguments": args or {}}}
+        reply = await mcp.dispatch(message, self.backend(actions, profiles), {"initialized": True, "ready": True})
+        result = reply["result"]
+        self.assertNotIn("targetId", json.dumps(result))
+        return result["isError"], json.loads(result["content"][0]["text"])["data"]
+
+    async def test_public_ids_and_open_mapping(self):
+        for tool in ("list_tabs", "list_sidebar"):
+            failed, data = await self.public(tool, profiles=["Personal"])
+            self.assertFalse(failed)
+            self.assertNotIn("page1", str(data))
+            self.assertNotIn("page2", str(data))
+            self.assertEqual((data if tool == "list_tabs" else data["tabs"])[0]["id"], "a")
+        Connection.responses["Target.createTarget"] = {"targetId": "page1"}
+        args = {"url": "https://example.com/"}
+        self.assertEqual(await self.public("open_tab", args, True), (False, {"id": "a"}))
+        self.assertTrue((await self.public("open_tab", args))[0])
+        self.assertTrue((await self.public("read_tab", {"id": "page1"}))[0])
+        Connection.responses["Page.navigate"] = {"frameId": "page1", "loaderId": "loader"}
+        self.assertEqual(await self.public("navigate_tab", dict(args, id="a"), True), (False, {"id": "a", "success": True}))
+        Connection.responses["Page.navigate"] = {"errorText": "untrusted"}
+        self.assertTrue((await self.public("navigate_tab", dict(args, id="a"), True))[0])
+        for change in ("missing", "duplicate", "truncated", "private"):
+            state = inventory()
+            if change == "missing":
+                state["tabs"][0].pop("targetId")
+            elif change == "duplicate":
+                state["tabs"][1]["targetId"] = "page1"
+            elif change == "truncated":
+                state["more"]["tabs"] = 1
+            else:
+                state["tabs"][0]["profileId"] = "private:1"
+            Connection.responses["Solara.sidebar"] = state
+            failed, data = await self.public("open_tab", args, True)
+            self.assertTrue(failed)
+            self.assertNotIn("page1", str(data))
+        Connection.responses["Solara.sidebar"] = inventory()
+        for url in ("chrome://settings", "chrome-extension://abc/index.html"):
+            self.rows[0]["url"] = url
+            self.assertTrue((await self.public("open_tab", args, True))[0])
+        self.assertEqual(sum(method == "Target.createTarget" for c in Connection.instances for method, _, _ in c.sent), 7)
+
+    async def test_public_open_does_not_join_across_instances(self):
+        Connection.responses["Target.createTarget"] = {"targetId": "page1"}
+        other = Endpoint("ws://127.0.0.1:1234/devtools/browser/other", "control", False)
+        with mock.patch.object(mcp_tools, "require_control", side_effect=[self.endpoint, other, other]):
+            failed, data = await self.public("open_tab", {"url": "https://example.com/"}, True)
+        self.assertTrue(failed)
+        self.assertNotIn("id", data)
+        self.assertEqual(sum(method == "Target.createTarget" for c in Connection.instances for method, _, _ in c.sent), 1)
+
     async def test_tabs_memory_and_no_exec(self):
         value = await self.call("list_tabs")
         self.assertEqual(value, [dict(self.rows[0], id="a"), dict(self.rows[1], id="c")])

@@ -168,7 +168,7 @@ class Backend:
         self.allow_actions = allow_actions
         self.profiles = profiles
 
-    async def call(self, name, arguments):
+    async def call(self, name, arguments, *, verify_created=False):
         definitions = {tool["name"]: tool["inputSchema"] for tool in tools(self.allow_actions)}
         if name not in definitions:
             raise ToolError("Unknown or disabled tool; actions require --allow-actions at server startup")
@@ -177,7 +177,7 @@ class Backend:
         except ValueError as error:
             raise ToolError(str(error)) from None
         try:
-            return await asyncio.wait_for(self._call(name, arguments), TOOL_TIMEOUT)
+            return await asyncio.wait_for(self._call(name, arguments, verify_created), TOOL_TIMEOUT)
         except asyncio.TimeoutError:
             raise ToolError("Tool timed out; an action's outcome may be unknown") from None
 
@@ -190,6 +190,25 @@ class Backend:
             return sidebar.validate_result(value, request)
         finally:
             await connection.close()
+
+    async def created_tab(self, endpoint, response):
+        target = response.get("targetId")
+        if isinstance(target, str) and target and self.profiles is None:
+            if require_control(self.root) != endpoint:
+                raise ToolError("Solara changed after opening the tab. Check the sidebar before retrying.")
+            mapped, tabs = await self._mapped_tabs(endpoint)
+            matches = [row for row in mapped if row.get("targetId") == target]
+            if len(matches) == 1:
+                tab = matches[0]["id"]
+                sources = [row for row in tabs if row["id"] == tab]
+                if (tab and len(tab) <= 256 and tab != target and len(sources) == 1
+                        and not sources[0].get("truncated") and require_control(self.root) == endpoint):
+                    try:
+                        web_url(matches[0]["url"])
+                    except ToolError:
+                        raise ToolError("The created tab is unavailable. Check the sidebar before retrying.") from None
+                    return {"id": tab}
+        raise ToolError("The tab may have opened but its Solara ID could not be verified. Check the sidebar before retrying.")
 
     async def _target_rows(self, endpoint, state=None):
         rows = await tab_memory.read(endpoint)
@@ -242,7 +261,7 @@ class Backend:
             raise ToolError("This tab is asleep")
         return matches[0]
 
-    async def _call(self, name, args):
+    async def _call(self, name, args, verify_created):
         endpoint = require_control(self.root)
         if name == "list_tabs":
             return (await self._mapped_tabs(endpoint))[0]
@@ -271,7 +290,10 @@ class Backend:
         if name == "open_tab":
             if self.profiles is not None:
                 raise ToolError("open_tab is unavailable with --profiles because creation cannot select a profile atomically")
-            return await self._command(endpoint, "Target.createTarget", {"url": web_url(args["url"]), "background": True})
+            response = await self._command(endpoint, "Target.createTarget", {"url": web_url(args["url"]), "background": True})
+            if verify_created:
+                return await asyncio.wait_for(self.created_tab(endpoint, response), 3)
+            return response
         row = await self._target(endpoint, args["id"], closing=name == "close_tab")
         if row is None:
             return {"success": True, "alreadyClosed": True}

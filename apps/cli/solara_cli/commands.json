@@ -6,7 +6,7 @@
     "access": "read",
     "result": "tabs",
     "title": "List tabs",
-    "description": "List normal-profile tabs with measured memory; sleeping tabs are not woken.",
+    "description": "List normal-profile tabs by Solara ID with measured memory. Sleeping tabs stay asleep.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -31,7 +31,7 @@
     "access": "read",
     "result": "sidebar",
     "title": "List sidebar",
-    "description": "List normal-profile sidebar IDs and membership.",
+    "description": "List normal-profile sidebar IDs and membership. Tab IDs are Solara IDs.",
     "inputSchema": {"type": "object", "properties": {}, "required": [], "additionalProperties": false},
     "annotations": {"title": "List sidebar", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
     "legacy": true
@@ -91,7 +91,7 @@
     "access": "act",
     "result": "receipt",
     "title": "Open tab",
-    "description": "Open a blank tab, an HTTP(S) URL or a search using the destination profile’s engine. Supply at most one of url and search.",
+    "description": "Open a blank tab, an HTTP(S) URL or a search using the destination profile’s engine. Supply at most one of url and search. Returns the Solara tab ID.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -843,6 +843,31 @@
     }
   },
   {
+    "name": "wait_tab",
+    "cli": "tab wait",
+    "socket": true,
+    "access": "read",
+    "result": "receipt",
+    "title": "Wait for a page or element",
+    "description": "Choose one condition on a Solara tab. Read allows exact URL or load finished (default). Developer allows a CSS match present or visible in the current document. CSS probes run in the main world and page code can change the page or falsify results. Timeout in milliseconds defaults to 5000 (1 to 25000).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "target_id": {"type": "string", "minLength": 1, "maxLength": 256},
+        "url": {"type": "string", "minLength": 1, "maxLength": 8192},
+        "loaded": {"type": "boolean", "default": false},
+        "present": {"type": "string", "minLength": 1, "maxLength": 1024},
+        "visible": {"type": "string", "minLength": 1, "maxLength": 1024},
+        "timeout_ms": {"type": "integer", "minimum": 1, "maximum": 25000, "default": 5000}
+      },
+      "required": ["target_id"],
+      "additionalProperties": false
+    },
+    "developerArguments": ["present", "visible"],
+    "outputSchema": {"type": "object", "properties": {"success": {"type": "boolean"}}, "required": ["success"], "additionalProperties": false},
+    "annotations": {"title": "Wait for a page or element", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true}
+  },
+  {
     "name": "click",
     "cli": "tab click",
     "socket": true,
@@ -861,8 +886,9 @@
     "access": "act",
     "result": "receipt",
     "title": "Type text",
-    "description": "Insert text into one editable CSS match without returning its value.",
-    "inputSchema": {"type": "object", "properties": {"target_id": {"type": "string", "minLength": 1, "maxLength": 256}, "selector": {"type": "string", "minLength": 1, "maxLength": 1024}, "text": {"type": "string", "minLength": 1, "maxLength": 16384}}, "required": ["target_id", "selector", "text"], "additionalProperties": false},
+    "description": "Insert at the existing caret or replace the selection in one editable match (Act). Use append to insert at the end regardless of selection (Developer, page main world, 16 KiB generated expression limit). Page code can interfere. Success reports input dispatch only.",
+    "developerArguments": ["append"],
+    "inputSchema": {"type": "object", "properties": {"target_id": {"type": "string", "minLength": 1, "maxLength": 256}, "selector": {"type": "string", "minLength": 1, "maxLength": 1024}, "text": {"type": "string", "minLength": 1, "maxLength": 16384}, "append": {"type": "boolean"}}, "required": ["target_id", "selector", "text"], "additionalProperties": false},
     "outputSchema": {"type": "object", "properties": {"success": {"type": "boolean"}}, "required": ["success"], "additionalProperties": false},
     "annotations": {"title": "Type text", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}
   },
@@ -910,7 +936,7 @@
     "access": "developer",
     "result": "evaluation",
     "title": "Evaluate JavaScript",
-    "description": "Run a JavaScript expression in the page main world and await its JSON result (256 KiB). Can read and change anything on this page, including passwords.",
+    "description": "Run a JavaScript expression in the page main world and await its JSON result (256 KiB). Throws and rejected promises report a page error. Can read and change anything on this page, including passwords.",
     "inputSchema": {"type": "object", "properties": {"target_id": {"type": "string", "minLength": 1, "maxLength": 256}, "expression": {"type": "string", "minLength": 1, "maxLength": 16384, "x-maxUtf8Bytes": 16384}}, "required": ["target_id", "expression"], "additionalProperties": false},
     "outputSchema": {"type": "object", "properties": {"value": {"x-maxJsonBytes": 262144}}, "required": ["value"], "additionalProperties": false},
     "annotations": {"title": "Evaluate JavaScript", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}

@@ -47,6 +47,8 @@ def generated_parser(actions, groups, existing, row):
             names.append("--window")
         if field["type"] == "boolean":
             options["action"] = "store_true"
+            if key == "append":
+                options["default"] = None
         elif field["type"] == "array":
             options["nargs"] = "+"
             if key == "fields":
@@ -229,4 +231,4 @@ def run(args):
         return 0
     except control.ControlError as error:
         print(str(error), file=sys.stderr)
-        return 2
+        return 1 if error.code == "page_error" else 2

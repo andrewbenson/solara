@@ -391,12 +391,12 @@ public final class ControlSocket {
       }
       let profiles = plan.authorizedProfiles
       let shared = plan.usesEngineProfiles
-      let permitted: @MainActor (Bool) -> Bool = { [weak self, weak c] samePage in
+      let authorizedState: @MainActor (Bool) -> BrowserState? = { [weak self, weak c] samePage in
         guard let self, let c, self.connections[c.fd] === c, self.keys[client] == request.key,
-          DispatchTime.now() < c.deadline, let state = self.state() else { return false }
+          DispatchTime.now() < c.deadline, let state = self.state() else { return nil }
         let live = self.grants.read()
-        guard live.enabled, let grant = live.clients[client], grant.registration == self.registrations[client], grant.cap >= request.access else { return false }
-        if handler == .scripts_install && state.profileOrder != snapshot.profileOrder { return false }
+        guard live.enabled, let grant = live.clients[client], grant.registration == self.registrations[client], grant.cap >= request.access else { return nil }
+        if handler == .scripts_install && state.profileOrder != snapshot.profileOrder { return nil }
         if case .page(let page) = work {
           guard let current = try? ControlPage(state, tabID: request.tabID), samePage ? page.matches(current) : page.sharesTab(current),
             state.windows[page.window]?.profileId == snapshot.windows[page.window]?.profileId,
@@ -404,26 +404,32 @@ public final class ControlSocket {
             live.allowsContinuation(from: policy, client: client, profile: current.profile),
             live.level(for: current.profile) == policy.level(for: page.profile), grant.cap == policy.clients[client]?.cap,
             request.tabID == nil || (state.windows[page.window]?.tabIds.contains(page.id) == true && state.windows[page.window]?.isSmall == false)
-          else { return false }
+          else { return nil }
         }
         if shared {
           let engines = Set(profiles.map(snapshot.engineProfile))
           guard state.profiles.keys.allSatisfy({ id in
             !engines.contains(state.engineProfile(id)) || profiles.contains(id)
-          }), profiles.allSatisfy({ state.engineProfile($0) == snapshot.engineProfile($0) }) else { return false }
+          }), profiles.allSatisfy({ state.engineProfile($0) == snapshot.engineProfile($0) }) else { return nil }
         }
-        return profiles.allSatisfy { id in
+        guard profiles.allSatisfy({ id in
           guard let profile = state.profiles[id], profile.createdAt == snapshot.profiles[id]?.createdAt else { return false }
           return live.level(client: client, profile: profile, incognito: false) >= request.access
-        }
+        }) else { return nil }
+        return state
       }
+      let permitted: @MainActor (Bool) -> Bool = { authorizedState($0) != nil }
       c.allowed = { permitted(true) }
       guard c.allowed() else { closeConnection(c); return }
       switch work {
       case .page(let page):
         if handler.pageTool {
           let level = policy.level(client: client, profile: page.profile, incognito: false)
-          try serveTool(page, request, c, level: level, permitted: permitted)
+          if handler == .wait_tab {
+            try startWait(page, request, c, level: level, authorizedState: authorizedState)
+          } else {
+            try serveTool(page, request, c, level: level, permitted: permitted)
+          }
         } else {
           serve(page, request, c)
         }
@@ -562,6 +568,110 @@ public final class ControlSocket {
     }
   }
 
+  private func startWait(_ page: ControlPage, _ request: ControlWire.Request, _ c: Connection, level: AgentAccess,
+    authorizedState: @escaping @MainActor (Bool) -> BrowserState?) throws {
+    let args = request.arguments
+    let deadline = min(c.deadline, DispatchTime.now() + .milliseconds(args["timeout_ms"]?.int ?? 5000))
+    let selector = args["present"] ?? args["visible"]
+    let timeout: ControlRefusal
+    let target: ToolTarget?
+    let expression: String
+    if let selector {
+      guard request.access == .developer, level == .developer else { throw ControlRefusal.denied }
+      guard let binding = toolTarget(page.id, page.window, page.profile) else { throw ControlRefusal.not_found }
+      target = binding
+      c.allowed = { authorizedState(true) != nil && binding.current() }
+      if args["visible"] != nil {
+        timeout = .wait_visible
+        expression = """
+          Array.from(document.querySelectorAll(\(selector.text()))).some(e => {
+            const r = e.getBoundingClientRect()
+            return r.width > 0 && r.height > 0 && e.checkVisibility({opacityProperty:true,visibilityProperty:true})
+          }) === true
+          """
+      } else {
+        timeout = .wait_present
+        expression = "document.querySelector(\(selector.text())) !== null"
+      }
+    } else {
+      target = nil
+      expression = ""
+      timeout = args["url"] == nil ? .wait_load : .wait_url
+      c.allowed = { authorizedState(false) != nil }
+    }
+    let lease = c.beginWork(tabId: page.id, cancel: target == nil ? nil : cancelTool)
+    @MainActor func finish(_ error: ControlRefusal? = nil) {
+      guard c.endWork(lease) else { return }
+      guard c.allowed() else { closeConnection(c); return }
+      if DispatchTime.now() >= deadline || error == .timeout {
+        reply(request.id, c, error: timeout)
+      } else if let error {
+        reply(request.id, c, error: error)
+      } else {
+        reply(request.id, c, result: ["success": true])
+      }
+    }
+    @MainActor func poll() {
+      guard c.working else { return }
+      guard let state = authorizedState(target != nil), target?.current() != false else { closeConnection(c); return }
+      let now = DispatchTime.now()
+      guard now < deadline else { finish(timeout); return }
+      @MainActor func checked(_ matched: Bool) {
+        if matched { finish() }
+        else { DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) { poll() } }
+      }
+      guard let target else {
+        if let url = args["url"]?.string {
+          checked(state.tabs[page.id]?.url.utf8.elementsEqual(url.utf8) == true)
+        } else {
+          checked(state.live[page.id]?.isLoading == false)
+        }
+        return
+      }
+      let remaining = max(1, Int((deadline.uptimeNanoseconds - now.uptimeNanoseconds) / 1_000_000))
+      target.run("evaluate", ["expression": .string(expression)], level, lease, min(remaining, 1500), c.allowed) { raw in
+        guard c.working else { return }
+        guard c.allowed() else { self.closeConnection(c); return }
+        do {
+          let result = try self.wire.toolResult(raw, for: request, evaluating: true)
+          guard let matched = result["value"]?.bool else { finish(.denied); return }
+          checked(matched)
+        } catch ControlRefusal.timeout where remaining > 1500 { finish(.busy) }
+        catch { finish(error as? ControlRefusal ?? .denied) }
+      }
+    }
+    DispatchQueue.main.asyncAfter(deadline: deadline) { [weak self, weak c] in
+      guard let self, let c, c.endWork(lease) else { return }
+      self.reply(request.id, c, error: timeout)
+    }
+    poll()
+  }
+
+  static func appendExpression(_ args: JSONObject) throws -> String {
+    guard let selector = args["selector"], let text = args["text"] else { throw ControlRefusal.invalid_arguments }
+    let expression = """
+      ((selector,text) => {
+        const active = document.activeElement
+        if (document.querySelector(':active') || (document.hasFocus() && (active?.isContentEditable ||
+          active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ||
+          active instanceof HTMLSelectElement || active?.shadowRoot?.activeElement))) return 'busy'
+        const nodes = document.querySelectorAll(selector)
+        const node = nodes[0]
+        if (nodes.length !== 1 || node.matches(':disabled') || node.readOnly ||
+          !(node instanceof HTMLTextAreaElement || (node instanceof HTMLInputElement &&
+            ['text','search','tel','url','password','email'].includes(node.type)))) return false
+        const end = node.value.length
+        if (node.maxLength >= 0 && end + text.length > node.maxLength) return false
+        if (node.selectionStart === null) node.value += text
+        else node.setRangeText(text,end,end,'end')
+        node.dispatchEvent(new InputEvent('input',{bubbles:true,composed:true,inputType:'insertText',data:text}))
+        return true
+      })(\(selector.text()),\(text.text()))
+      """
+    guard expression.utf8.count <= 16384 else { throw ControlRefusal.too_large }
+    return expression
+  }
+
   private func serveTool(_ page: ControlPage, _ request: ControlWire.Request, _ c: Connection, level: AgentAccess,
     permitted: @escaping @MainActor (Bool) -> Bool) throws {
     guard let target = toolTarget(page.id, page.window, page.profile) else { throw ControlRefusal.not_found }
@@ -570,16 +680,29 @@ public final class ControlSocket {
     c.allowed = { request.access == .act ? permitted(false) : approved() }
     var arguments = request.arguments
     arguments["target_id"] = nil
+    let append = request.command == "type_text" && arguments["append"] == true
+    if request.command == "type_text" { arguments["append"] = nil }
+    if append {
+      guard request.access == .developer, level == .developer else { throw ControlRefusal.denied }
+      arguments = ["expression": .string(try Self.appendExpression(arguments))]
+    }
     let lease = c.beginWork(tabId: page.id, cancel: cancelTool)
     let now = DispatchTime.now().uptimeNanoseconds
     guard c.deadline.uptimeNanoseconds > now else { closeConnection(c); return }
     let remaining = Int((c.deadline.uptimeNanoseconds - now) / 1_000_000)
     guard remaining > 0 else { closeConnection(c); return }
-    target.run(request.command, arguments, level, lease, remaining, approved) { [weak self, weak c] raw in
+    target.run(append ? "evaluate" : request.command, arguments, level, lease, remaining, approved) { [weak self, weak c] raw in
       guard let self, let c, self.connections[c.fd] === c, c.endWork(lease) else { return }
       guard c.allowed() else { self.closeConnection(c); return }
       do {
-        self.reply(request.id, c, result: try self.wire.toolResult(raw, for: request))
+        let result = try self.wire.toolResult(raw, for: request, evaluating: append)
+        if append {
+          if result["value"] == "busy" { throw ControlRefusal.busy }
+          guard result["value"] == true else { throw ControlRefusal.invalid_arguments }
+          self.reply(request.id, c, result: ["success": true])
+        } else {
+          self.reply(request.id, c, result: result)
+        }
       } catch {
         self.reply(request.id, c, error: error as? ControlRefusal ?? .denied)
       }

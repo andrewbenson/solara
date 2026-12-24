@@ -1,5 +1,6 @@
 import AppKit
 import SolaraEngine
+import SolaraModel
 
 public struct SidebarFaviconRequest: Hashable, Sendable {
   public var url: String
@@ -28,20 +29,61 @@ public final class SidebarFavicons {
     let token = UUID()
     var callbacks: [UUID: (NSImage?) -> Void] = [:]
     var task: Task<Void, Never>?
+    var previousImage: NSImage?
   }
+  fileprivate let boundViews = NSHashTable<TabIconView>.weakObjects()
   private var pending: [SidebarFaviconRequest: Pending] = [:]
   nonisolated(unsafe) private var invalidationObserver: NSObjectProtocol?
 
   public init() {
-    invalidationObserver = NotificationCenter.default.addObserver(forName: FaviconLibrary.didInvalidate, object: nil, queue: nil) { [weak self] _ in
+    invalidationObserver = NotificationCenter.default.addObserver(forName: FaviconLibrary.didInvalidate, object: nil, queue: nil) { [weak self] notification in
+      let report = notification.object as? FaviconLibrary.Report
+      let missesOnly = notification.userInfo?["missesOnly"] as? Bool == true
       MainActor.assumeIsolated {
-        self?.cache.removeAll()
+        if let report { self?.receive(report); return }
+        if !missesOnly, let self {
+          self.cache.removeAll()
+          for flight in self.pending.values { flight.previousImage = nil }
+          for view in self.boundViews.allObjects where view.favicons === self { view.invalidatePicture() }
+        }
         self?.missing.removeAll()
       }
     }
   }
 
   deinit { if let invalidationObserver { NotificationCenter.default.removeObserver(invalidationObserver) } }
+
+  private func receive(_ report: FaviconLibrary.Report) {
+    func matches(_ request: SidebarFaviconRequest) -> Bool {
+      !request.direct && request.dark == report.dark && request.profileId.utf8.elementsEqual(report.profileId.utf8)
+        && ((request.favicon ?? "").isEmpty || request.favicon == report.source)
+        && request.url.prefix(while: { $0 != "#" }) == report.page
+    }
+    missing = missing.filter { !matches($0) }
+    var refreshing: Set<SidebarFaviconRequest> = []
+    for view in boundViews.allObjects where view.favicons === self {
+      guard let request = view.requested, matches(request) else { continue }
+      if refreshing.insert(request).inserted {
+        let flight = Pending()
+        flight.previousImage = cache.removeValue(forKey: request) ?? pending[request]?.previousImage
+        if let previous = pending[request] {
+          previous.task?.cancel()
+          flight.callbacks = previous.callbacks
+        }
+        start(request, flight: flight) { _ in
+          let image = await ImageDecoding.decoded(report.data)
+          guard report.isCurrent else { throw CancellationError() }
+          return image
+        }
+      }
+      view.awaitPicture(request)
+    }
+    for key in cache.keys where matches(key) { cache[key] = nil }
+  }
+
+  fileprivate func refreshingImage(_ request: SidebarFaviconRequest) -> NSImage? {
+    pending[request]?.previousImage
+  }
 
   public func cached(_ request: SidebarFaviconRequest) -> NSImage?? {
     if let image = cache[request] { return .some(image) }
@@ -52,27 +94,33 @@ public final class SidebarFavicons {
   @discardableResult
   public func load(_ request: SidebarFaviconRequest, _ done: @escaping (NSImage?) -> Void) -> UUID? {
     if let known = cached(request) { done(known); return nil }
-    guard let loader else { done(nil); return nil }
     let interest = UUID()
     if let flight = pending[request] {
       flight.callbacks[interest] = done
       return interest
     }
+    guard let loader else { done(nil); return nil }
     let flight = Pending()
     flight.callbacks[interest] = done
+    start(request, flight: flight, loader: loader)
+    return interest
+  }
+
+  private func start(_ request: SidebarFaviconRequest, flight: Pending, loader: @escaping Loader) {
     pending[request] = flight
     let token = flight.token
     flight.task = Task { @MainActor [weak self] in
-      let loaded = try? await loader(request)
+      guard !Task.isCancelled else { return }
+      let loaded: NSImage??
+      do { loaded = .some(try await loader(request)) } catch { loaded = nil }
       guard let self, !Task.isCancelled, self.pending[request]?.token == token else { return }
-      let image = loaded ?? nil
+      let image = (loaded ?? nil) ?? self.pending[request]?.previousImage
       if let image { self.cache[request] = image } else if loaded != nil { self.missing.insert(request) }
-      if self.cache.count > 2000 { self.cache.removeAll() }
+      if self.cache.count > 2000, let image { self.cache = [request: image] }
       if self.missing.count > 2000 { self.missing.removeAll() }
       let waiting = self.pending.removeValue(forKey: request)?.callbacks.values ?? Dictionary<UUID, (NSImage?) -> Void>().values
       for callback in waiting { callback(image) }
     }
-    return interest
   }
 
   public func cancel(_ interest: UUID?) {
@@ -125,8 +173,10 @@ final class TabIconView: NSView {
   private var spec: TabIconSpec?
   private var dark = true
   private var palette: SidebarPalette?
-  private var requested: SidebarFaviconRequest?
+  fileprivate private(set) var requested: SidebarFaviconRequest?
   private var interest: UUID?
+  private var boundPicture: NSImage?
+  private var refreshPicture = false
   private var generation = 0
   private var renderedMark: NSImage?
   private var resolved: (state: FaviconState, image: NSImage?)?
@@ -181,8 +231,11 @@ final class TabIconView: NSView {
   func clearBinding() {
     generation += 1
     favicons?.cancel(interest)
+    favicons?.boundViews.remove(self)
     interest = nil
     requested = nil
+    boundPicture = nil
+    refreshPicture = false
     spec = nil
     palette = nil
     resolved = nil
@@ -205,8 +258,11 @@ final class TabIconView: NSView {
     if !same {
       generation += 1
       favicons?.cancel(interest)
+      favicons?.boundViews.remove(self)
       interest = nil
       requested = nil
+      boundPicture = nil
+      refreshPicture = false
     }
     self.spec = spec
     self.palette = palette
@@ -277,7 +333,14 @@ final class TabIconView: NSView {
   private func showFavicon(_ spec: TabIconSpec, box: NSRect) {
     let request = SidebarFaviconRequest(url: spec.url, favicon: spec.favicon, profileId: spec.profileId, dark: dark, direct: spec.direct)
     let radius: CGFloat = spec.size > 18 ? 4 : 3
+    let changed = requested != request
+    if changed {
+      requested = request
+      favicons?.boundViews.add(self)
+    }
     if let known = favicons?.cached(request) {
+      refreshPicture = false
+      boundPicture = known
       if let picture = known {
         image.show(picture, in: box, tint: nil, alpha: 1, radius: radius, scale: window?.backingScaleFactor ?? 2)
       } else {
@@ -285,14 +348,32 @@ final class TabIconView: NSView {
       }
       return
     }
-    showFallback(spec)
-    guard requested != request else { return }
-    requested = request
+    if let picture = favicons?.refreshingImage(request) ?? (Ids.isIncognitoProfile(request.profileId) ? nil : boundPicture) {
+      image.show(picture, in: box, tint: nil, alpha: 1, radius: radius, scale: window?.backingScaleFactor ?? 2)
+    } else {
+      showFallback(spec)
+    }
+    if changed || refreshPicture {
+      refreshPicture = false
+      awaitPicture(request)
+    }
+  }
+
+  fileprivate func invalidatePicture() {
+    guard let requested else { return }
+    if Ids.isIncognitoProfile(requested.profileId) { boundPicture = nil }
+    refreshPicture = boundPicture != nil
+  }
+
+  fileprivate func awaitPicture(_ request: SidebarFaviconRequest) {
+    guard interest == nil else { return }
     let token = generation
     interest = favicons?.load(request) { [weak self] picture in
       guard let self, self.generation == token, self.spec != nil, self.requested == request else { return }
       self.interest = nil
-      if picture != nil { self.render() }
+      let redraw = picture != nil || self.boundPicture != nil
+      self.boundPicture = picture
+      if redraw { self.render() }
     }
   }
 

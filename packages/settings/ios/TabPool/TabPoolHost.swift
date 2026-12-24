@@ -650,8 +650,9 @@ final class TabPoolHost {
         issuer.afterIngress { [weak page] in
           Task { @MainActor [weak page] in
             guard page != nil, issuer.isCurrent(binding),
-              let current = issuer.store.displayState.tabs[tabId], current.url == tab.url, current.favicon == source else { return }
-            await NativeHistoryCatalog.catalog.favicons?.notePageIcon(page: tab.url, source: source, engineProfile: profile, dark: dark) { [weak page] in
+              let current = issuer.store.displayState.tabs[tabId], current.profileId == tab.profileId,
+              current.url == tab.url, current.favicon == source else { return }
+            await NativeHistoryCatalog.catalog.favicons?.notePageIcon(page: tab.url, source: source, engineProfile: profile, dark: dark, profileId: tab.profileId) { [weak page] in
               await withCheckedContinuation { continuation in
                 guard let page else { return continuation.resume(returning: nil) }
                 PageCalls.run(page.view, "downloadFavicon", [source], resolve: { result in

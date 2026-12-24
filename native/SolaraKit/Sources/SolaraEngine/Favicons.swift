@@ -21,6 +21,20 @@ public extension EngineClient {
 public final class FaviconLibrary {
   nonisolated public static let didInvalidate = Notification.Name("SolaraFaviconInvalidated")
   nonisolated public static let didEndPrivateSession = Notification.Name("SolaraPrivateSessionEnded")
+  public struct Report: Sendable {
+    public let page: String
+    public let source: String
+    public let profileId: String
+    public let dark: Bool
+    public let data: Data
+    fileprivate let engineProfile: String
+    fileprivate let library: FaviconLibrary
+
+    @MainActor public var isCurrent: Bool {
+      library.cachedFavicon(page: page, source: nil, engineProfile: engineProfile, appearance: dark)?.data == data
+    }
+  }
+
   struct Key: Hashable {
     var page: String
     var source: String
@@ -92,7 +106,7 @@ public final class FaviconLibrary {
     await lookup(page: page, source: source, engineProfile: engineProfile, dark: dark)
   }
 
-  public func notePageIcon(page: String, source: String, engineProfile: String, dark: Bool, load: @escaping @MainActor () async -> Data?) async {
+  public func notePageIcon(page: String, source: String, engineProfile: String, dark: Bool, profileId: String? = nil, load: @escaping @MainActor () async -> Data?) async {
     guard !source.isEmpty, !page.isEmpty, !retiredProfiles.contains(Data(engineProfile.utf8)) else { return }
     let key = Key(page: String(page.prefix { $0 != "#" }), source: source, engineProfile: Data(engineProfile.utf8), dark: dark)
     var canonical = key
@@ -109,7 +123,9 @@ public final class FaviconLibrary {
     if previous?.result == result, cache[canonical]?.result == result { return }
     if let existing = pending.removeValue(forKey: canonical) { existing.request.invalidated = true }
     insert(.reported(result), for: canonical)
-    NotificationCenter.default.post(name: Self.didInvalidate, object: nil)
+    let reportIcon = Report(page: key.page, source: source, profileId: profileId ?? engineProfile, dark: dark,
+      data: result.data, engineProfile: engineProfile, library: self)
+    NotificationCenter.default.post(name: Self.didInvalidate, object: reportIcon)
   }
 
   public func adopt(page: String, source: String, data: Data, engineProfile: String) {
@@ -196,7 +212,7 @@ public final class FaviconLibrary {
     let gone = Set(keys)
     for key in keys { cache[key] = nil }
     order.removeAll { gone.contains($0) }
-    NotificationCenter.default.post(name: Self.didInvalidate, object: nil)
+    NotificationCenter.default.post(name: Self.didInvalidate, object: nil, userInfo: ["missesOnly": true])
   }
 
   public func invalidate(engineProfile: String, pages: [String]? = nil) {

@@ -567,3 +567,36 @@ import WebKit
     #expect(preparing)
   }
 }
+
+@MainActor
+private final class ScriptReceipt: NSObject, WKScriptMessageHandler {
+  var received = false
+
+  func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+    received = message.body as? String == "ran"
+  }
+}
+
+@MainActor
+@Suite struct WebKitBlockerNavigationTests {
+  @Test(.timeLimit(.minutes(1))) func pageScriptsRunWhileColdRulesAreStillPending() async throws {
+    let blocker = WebKitContentBlocker(safeMode: { false }, readState: { _ in }, observeChanges: false)
+    let receipt = ScriptReceipt()
+    let config = WKWebViewConfiguration()
+    config.websiteDataStore = .nonPersistent()
+    config.userContentController.add(receipt, name: "receipt")
+    let view = WKWebView(frame: .zero, configuration: config)
+    blocker.bind(view)
+    blocker.coldCompileStarted()
+    let deadline = ContinuousClock.now + .seconds(4)
+    blocker.prepare(view.configuration.userContentController) { error in
+      #expect(error == nil)
+      view.loadHTMLString("<script>window.webkit.messageHandlers.receipt.postMessage('ran')</script>", baseURL: nil)
+    }
+    while !receipt.received && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(receipt.received)
+    #expect(blocker.status(host: "")["preparing"] as? Bool == true)
+    #expect(WebKitContentBlocker.firstLaunchWait <= 2)
+    withExtendedLifetime(view) {}
+  }
+}

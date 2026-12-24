@@ -592,6 +592,7 @@ struct SidebarSplitBindingTests {
       let initial = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
       let cg = try #require(initial.cgEvent)
       cg.setIntegerValueField(.mouseEventButtonNumber, value: 2)
+      cg.location = CGPoint(x: point.x, y: window.frame.height - point.y)
       let event = try #require(NSEvent(cgEvent: cg))
       #expect(event.buttonNumber == 2)
       #expect(abs(event.locationInWindow.x - point.x) < 0.5 && abs(event.locationInWindow.y - point.y) < 0.5)

@@ -43,7 +43,10 @@ import Testing
 
   @Test func aColouredGroupShowsItsBoxAtRestAndNeutralOnesOnlyOnHover() throws {
     let colors: [String: String?] = ["g1": nil, "g2": "blue", "g3": "none", "g4": "grey"]
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 260, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
+    final class RestingWindow: NSWindow {
+      override var mouseLocationOutsideOfEventStream: NSPoint { NSPoint(x: -1, y: -1) }
+    }
+    let window = RestingWindow(contentRect: NSRect(x: 0, y: 0, width: 260, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
     let sidebar = SidebarView(windowId: "w")
     sidebar.frame = NSRect(x: 0, y: 0, width: 260, height: 700)
     window.contentView = sidebar

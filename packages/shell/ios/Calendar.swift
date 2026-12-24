@@ -4,7 +4,7 @@ import EventKit
 public enum LiveCalendar {
   @MainActor private static var liveStore = EKEventStore()
 
-  @MainActor public static func liveAuthorization() -> String { status() }
+  @concurrent public static func liveAuthorization() async -> String { status() }
 
   @MainActor public static func liveRequestAccess() async -> Bool {
     if ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] == "1" { return false }

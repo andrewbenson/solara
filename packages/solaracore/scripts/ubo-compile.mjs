@@ -64,7 +64,7 @@ for (const [assetKey, asset] of Object.entries(assets)) {
 net.freeze();
 extended.freeze();
 const payload = serialize([await net.toSelfie(), await extended.toSelfie()]);
-const chromiumDigest = '55d4483d8f58f382ed6b0791da19feeea55b3b274d108b26f6c64d2693b9e9e2';
+const chromiumDigest = 'e71e4e900b01414bbc4a627e9e3775dc054ca6be6e7b6106085bbb093d898c35';
 if (createHash('sha256').update(payload).digest('hex') !== chromiumDigest) {
   throw Error('Bundled filters differ from the pinned Chromium compilation in asset order');
 }

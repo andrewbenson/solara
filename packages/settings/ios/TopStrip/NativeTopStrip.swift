@@ -91,7 +91,8 @@ enum NativeTopStrip {
     for host in TopStripPeekHost.hosts.values { host.strip.setNeedsRender() }
   }
 
-  static func presentation(state: BrowserState, window: BrowserWindow, look: NativeLayoutAppearance, floating: Bool = false) -> StripHostState {
+  static func presentation(state: BrowserState, window: BrowserWindow, look: NativeLayoutAppearance, floating: Bool = false,
+    sidebarEngines: [String: String]? = nil) -> StripHostState {
     var host = StripHostState(profileId: window.profileId, dark: look.dark)
     host.theme = look.tokens
     host.border = look.border
@@ -103,7 +104,7 @@ enum NativeTopStrip {
     }
     host.closeHint = ShortcutsAdapter.hint("closeTab")
     let store = NativeStoreHandle.store
-    host.applyWorkspace(state: state, windowId: window.id) { store?.pageEngineMark($0, in: state) }
+    host.applyWorkspace(state: state, windowId: window.id, sidebarEngines: sidebarEngines) { store?.pageEngineMark($0, in: state) }
     return host
   }
 

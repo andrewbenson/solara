@@ -302,6 +302,17 @@ final class StripTabChip: StripHoverView, StripDraggable {
   private var tab: Tab?
   private var active = false
   private var showsAudio = false
+  private struct Appearance: Equatable {
+    let id, title, url: String
+    let muted, active, audio, floating, tucked, dark: Bool
+    let band: String?
+    let theme: [String: String]
+    let border: [String]
+    let closeIcon, closeTip: String
+    let width: CGFloat
+  }
+
+  private var appearanceInputs: Appearance?
   private var band: StripEasedColor?
   private lazy var bandTicker = StripTicker(view: self) { [weak self] now in self?.stepBand(now) ?? false }
   var tuck: (() -> Void)?
@@ -362,23 +373,32 @@ final class StripTabChip: StripHoverView, StripDraggable {
     self.tab = tab
     active = context.activeId == tabId
     showsAudio = context.playing.contains(tabId) || tab.muted
+    icon.favicons = context.sidebar.favicons
+    icon.set(context.sidebar.iconSpec(tab), palette: context.base)
+    TabBadgesView.attach(&badges, to: self, flags: context.sidebar.flags, tabId: tabId, host: context.sidebar.host, palette: context.base)
+    let control = context.closeControl(tabId)
+    let next = Appearance(id: tabId, title: context.title(tab), url: tab.url, muted: tab.muted,
+      active: active, audio: showsAudio, floating: context.host.floating, tucked: tuck != nil,
+      dark: context.host.dark, band: context.host.bands[tabId], theme: context.host.theme, border: context.host.border,
+      closeIcon: control.icon, closeTip: control.tooltip, width: bounds.width)
+    guard appearanceInputs != next else {
+      if hovered { repaint() }
+      return
+    }
+    appearanceInputs = next
     let website = context.band(tabId)
     if band == nil { band = StripEasedColor(website?.background) }
     band?.retarget(website?.background, duration: StripMotionTiming.band)
     if band?.running == true { bandTicker.start() }
     let band = active ? website : nil
     let base = context.base
-    icon.favicons = context.sidebar.favicons
-    icon.set(context.sidebar.iconSpec(tab), palette: base)
-    TabBadgesView.attach(&badges, to: self, flags: context.sidebar.flags, tabId: tabId, host: context.sidebar.host, palette: base)
-    label.text = context.title(tab)
+    label.text = next.title
     label.color = band?.text ?? (active ? base.selectedText : base.textTab)
     toolTip = context.tooltip(tab)
     audio.set(
       tab.muted ? "speaker.slash" : "speaker.wave.2", size: 11, weight: .regular, color: band?.icon ?? base.textTab, hover: .clear, pressed: .clear,
       tooltip: tab.muted ? "Unmute" : "Mute")
     audio.isHidden = !showsAudio
-    let control = context.closeControl(tabId)
     close.set(
       tuck != nil ? "minus" : control.icon, size: 9, weight: .semibold, color: band?.icon ?? base.icon, hover: base.toolbarHover, pressed: base.toolbarPressed,
       tooltip: tuck != nil ? "Hide in Group" : control.tooltip)

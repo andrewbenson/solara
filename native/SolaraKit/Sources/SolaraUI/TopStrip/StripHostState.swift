@@ -35,7 +35,7 @@ public struct StripHostState: Equatable, Sendable {
     bands = [:]
   }
 
-  public mutating func applyWorkspace(state: BrowserState, windowId: String, engineMark: (Tab) -> String?) {
+  public mutating func applyWorkspace(state: BrowserState, windowId: String, sidebarEngines: [String: String]? = nil, engineMark: (Tab) -> String?) {
     guard let window = state.windows[windowId] else { return }
     profileId = window.profileId
     selection = state.selection[windowId]?.ids ?? []
@@ -45,7 +45,8 @@ public struct StripHostState: Equatable, Sendable {
     let extendColor = state.settings.bool("extendWebsiteColor")
     for id in window.tabIds {
       guard let tab = state.tabs[id], tab.windowId == windowId else { continue }
-      engines[id] = engineMark(tab)
+      if let sidebarEngines { engines[id] = sidebarEngines[id] }
+      else { engines[id] = engineMark(tab) }
       if extendColor, !tab.url.isEmpty, let color = state.live[id]?.themeColor,
         !OmniboxCommandSources.isDeveloperURL(tab.url, settings: state.settings, profileId: tab.profileId) {
         bands[id] = color

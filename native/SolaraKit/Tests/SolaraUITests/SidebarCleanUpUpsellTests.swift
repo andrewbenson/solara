@@ -7,6 +7,27 @@ import Testing
 
 @MainActor
 @Suite struct SidebarCleanUpUpsellTests {
+  @Test func cleanupRefreshOnlyAffectsAChangedSidebarSuggestion() {
+    var host = SidebarHostState(profileId: "p")
+    host.cleaned = 3
+    host.engines = ["a": "safari"]
+    let initial = host
+    let hidden = host.updateSuggestion(12, topTabs: true)
+    #expect(!hidden)
+    #expect(host == initial)
+    let added = host.updateSuggestion(12, topTabs: false)
+    #expect(added)
+    #expect(host.upsell == 12)
+    let unchanged = host.updateSuggestion(12, topTabs: false)
+    #expect(!unchanged)
+    let changed = host.updateSuggestion(11, topTabs: false)
+    #expect(changed)
+    #expect(host.upsell == 11)
+    let removed = host.updateSuggestion(nil, topTabs: false)
+    #expect(removed)
+    #expect(host == initial)
+  }
+
   private func state() throws -> BrowserState {
     let ids = (1...12).map { "t\($0)" }
     var tabs: [String: Any] = [:]

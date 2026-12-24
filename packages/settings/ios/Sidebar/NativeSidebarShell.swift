@@ -780,7 +780,7 @@ final class NativeLayoutChrome {
     var strip: StripHostState?
     self.strip.renderingEnabled = input.layout.topTabs
     if input.layout.topTabs {
-      let presentation = NativeTopStrip.presentation(state: state, window: window, look: stripLook)
+      let presentation = NativeTopStrip.presentation(state: state, window: window, look: stripLook, sidebarEngines: sidebar.engines)
       self.strip.apply(state: state, host: presentation)
       strip = presentation
     }
@@ -890,6 +890,12 @@ final class NativeLayoutChrome {
   private func layoutInput(_ state: BrowserState) -> WindowLayoutInput? {
     if let host = NativeWindowShell.host(shell.windowId) { return host.makeLayoutInput() }
     return WindowLayoutInput(state: state, windowId: shell.windowId, bounds: shell.bounds, presentation: shell.input)
+  }
+
+  static func refreshSuggestions() {
+    for owner in owners.values where !owner.stopped {
+      owner.column.host.refreshSuggestion(topTabs: owner.shell.input.topTabs)
+    }
   }
 
   static func presentationChanged() {

@@ -249,6 +249,12 @@ final class SidebarHost {
 
   func presentationChanged() { if !fedByShell { setNeedsRender() } }
 
+  func refreshSuggestion(topTabs: Bool) {
+    guard !stopped, fedByShell, let state else { return }
+    let count = NativeSidebarMaintenance.suggestion(windowId: windowId, state: state)
+    if hostState?.updateSuggestion(count, topTabs: topTabs) == true { render() }
+  }
+
   private func render() {
     guard !stopped, let state = state ?? NativeStoreHandle.store?.state,
       let window = state.windows[windowId] else { return }
@@ -736,7 +742,8 @@ enum NativeSidebarMaintenance {
       presentationTimer?.invalidate()
       presentationTimer = nil
     }
-    if suggestionsChanged || (tick && cleanedChanged) { presentationChanged() }
+    if tick && cleanedChanged { presentationChanged() }
+    else if suggestionsChanged { refreshSuggestions() }
   }
 
   private static func calculateSuggestions() {
@@ -760,7 +767,7 @@ enum NativeSidebarMaintenance {
     suggestionTask = nil
     if pendingSuggestions == nil, !suggestionWindows.isEmpty, counts != suggestions {
       suggestions = counts
-      presentationChanged()
+      refreshSuggestions()
     }
     calculateSuggestions()
   }
@@ -798,6 +805,11 @@ enum NativeSidebarMaintenance {
     timer.tolerance = separate ? 0 : 0.05
     RunLoop.main.add(timer, forMode: .common)
     return timer
+  }
+
+  private static func refreshSuggestions() {
+    for host in NativeSidebar.hosts.values { host.presentationChanged() }
+    NativeLayoutChrome.refreshSuggestions()
   }
 
   private static func presentationChanged() {

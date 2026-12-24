@@ -89,6 +89,12 @@ public struct SidebarHostState: Decodable, Equatable, Sendable {
     developer = []
   }
 
+  public mutating func updateSuggestion(_ count: Int?, topTabs: Bool) -> Bool {
+    guard !topTabs, count != upsell else { return false }
+    upsell = count
+    return true
+  }
+
   public mutating func applyRowPreferences(state: BrowserState, windowId: String) {
     selection = state.selection[windowId]?.ids ?? []
     clear = state.settings["showClearButton"]?.bool ?? true

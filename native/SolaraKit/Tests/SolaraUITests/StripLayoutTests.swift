@@ -25,6 +25,60 @@ private func aim(_ from: Int, _ pointer: CGFloat, _ target: (Int) -> Bool = { _ 
 }
 
 @Suite struct StripLayoutTests {
+  @Test func reuseWindowEngineMarksIncludingTheAbsenceOfAMark() throws {
+    let state = try stripState(tabs: [("a", ""), ("b", "")], active: "b")
+    var host = StripHostState(profileId: "p")
+    host.engines = ["b": "globe"]
+    host.applyWorkspace(state: state, windowId: "w1", sidebarEngines: ["a": "safari", "other": "globe"]) { _ in
+      Issue.record("The sidebar already resolved this window's engines")
+      return "globe"
+    }
+    #expect(host.engines == ["a": "safari"])
+    host.applyWorkspace(state: state, windowId: "w1") { $0.id == "b" ? "globe" : nil }
+    #expect(host.engines == ["b": "globe"])
+  }
+
+  @MainActor @Test func unchangedChipsKeepLayoutButRouteClicksThroughTheCurrentContext() throws {
+    let pages = [("a", ""), ("b", ""), ("c", "")]
+    var host = StripHostState(profileId: "p")
+    let icons = SidebarFavicons()
+    func context(_ active: String, after previous: StripContext?) throws -> StripContext {
+      StripContext(state: try stripState(tabs: pages, active: active), host: host, windowId: "w1",
+        favicons: icons, previous: previous, ownsWorkspace: false)
+    }
+    let chip = StripTabChip(frame: CGRect(x: 0, y: 0, width: 128, height: 36))
+    let first = try context("a", after: nil)
+    chip.update("c", first)
+    chip.layoutSubtreeIfNeeded()
+    #expect(!chip.needsLayout)
+    let second = try context("b", after: first)
+    var clicked: String?
+    second.send = { if case .click(let id, _) = $0 { clicked = id } }
+    chip.update("c", second)
+    #expect(!chip.needsLayout)
+    chip.press(SidebarClickMods([]))
+    #expect(clicked == "c")
+    let third = try context("c", after: second)
+    chip.update("c", third)
+    #expect(chip.accessibleSelected == true)
+    chip.layoutSubtreeIfNeeded()
+    host.playing = ["c"]
+    host.closeHint = "⌘W"
+    let changed = try context("c", after: third)
+    chip.update("c", changed)
+    let buttons = chip.subviews.compactMap { $0 as? StripIconButton }
+    #expect(buttons.contains { $0.toolTip == "Mute" && !$0.isHidden })
+    #expect(buttons.contains { $0.toolTip == "Close Tab (⌘W)" })
+    chip.tuck = {}
+    chip.update("c", changed)
+    #expect(buttons.contains { $0.toolTip == "Hide in Group" })
+    chip.tuck = nil
+    chip.update("b", changed)
+    #expect(chip.accessibleName == "b")
+    #expect(chip.accessibleSelected == false)
+    #expect(buttons.contains { $0.toolTip == "Mute" && $0.isHidden })
+  }
+
   @Test func workspaceProjectionReplacesFeedSelectionAndStatusInTheCurrentWindow() throws {
     var state = try BrowserState(stateJSON: JSONValue.parse(#"""
       {"windows":{"a":{"id":"a","profileId":"work","tabIds":["t","placeholder"]},"b":{"id":"b","profileId":"p","tabIds":["other"]}},

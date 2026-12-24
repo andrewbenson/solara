@@ -1,4 +1,5 @@
 import { deserialize } from './s14e-serializer.js';
+import { unpackSnapshot } from './ubo-snapshot.js';
 
 self.onmessage = async ({ data }) => {
   try {
@@ -7,7 +8,7 @@ self.onmessage = async ({ data }) => {
     const hash = await crypto.subtle.digest('SHA-256', bytes);
     if (btoa(String.fromCharCode(...new Uint8Array(hash))) !== data) return postMessage(null);
     const stream = new Response(bytes).body.pipeThrough(new DecompressionStream('gzip'));
-    const snapshot = deserialize(await new Response(stream).text());
+    const snapshot = unpackSnapshot(new Uint8Array(await new Response(stream).arrayBuffer()), deserialize);
     const [net, extended] = snapshot;
     if (!extended?.cosmetic?.specificFilters || !extended.scriptlets ||
         !extended.httpHeaders || !extended.html) return postMessage(null);

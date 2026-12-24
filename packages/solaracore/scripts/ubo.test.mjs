@@ -199,19 +199,28 @@ test('the decoder rejects damaged data before deserialization and relinquishes i
   const { gzipSync } = await import('node:zlib');
   const source = await readFile(new URL('./ubo-worker.mjs', import.meta.url), 'utf8');
   const worker = {};
-  const bytes = gzipSync('fixture');
-  const digest = createHash('sha256').update(bytes).digest('base64');
+  const { packSnapshot, unpackSnapshot } = await import('./ubo-snapshot.mjs');
   let decoded = 0;
   let result;
-  const net = { filterData: new Int32Array([3]), urlTokenizer: new Uint8Array(2) };
+  let net = { filterData: new Int32Array([3]), urlTokenizer: new Uint8Array(2) };
   for (const name of ['bidiTrie', 'destHNTrieContainer', 'origHNTrieContainer']) net[name] = { buf32: new Uint32Array(4) };
   const extended = { cosmetic: { specificFilters: {} }, scriptlets: {}, httpHeaders: {}, html: {} };
-  const install = new Function('self', 'fetch', 'deserialize', 'postMessage', source.slice(source.indexOf('self.onmessage')));
+  let metadata;
+  const bytes = gzipSync(packSnapshot([net, extended], ([fields]) => {
+    metadata = fields;
+    return 'fixture';
+  }));
+  const digest = createHash('sha256').update(bytes).digest('base64');
+  const install = new Function('self', 'fetch', 'deserialize', 'postMessage', 'unpackSnapshot', source.slice(source.indexOf('self.onmessage')));
   install(worker, () => new Response(bytes), text => {
     decoded++;
     assert.equal(text, 'fixture');
-    return [net, extended];
-  }, (value, transfer) => { result = structuredClone(value, { transfer }); });
+    return [metadata, extended];
+  }, (value, transfer) => { result = structuredClone(value, { transfer }); }, (bytes, decode) => {
+    const snapshot = unpackSnapshot(bytes, decode);
+    net = snapshot[0];
+    return snapshot;
+  });
   await worker.onmessage({ data: 'wrong' });
   assert.equal(result, null);
   assert.equal(decoded, 0);
@@ -327,3 +336,24 @@ test('the IndexedDB filter cache writes one record and rejects saves invalidated
   await store('cacheAPI')({ [key]: value });
   assert.equal(serialized.length, 2);
 }));
+
+test('the bundled filter archive preserves views, capacity, and the rest of the graph', async () => {
+  const { packSnapshot, unpackSnapshot } = await import('./ubo-snapshot.mjs');
+  const net = { filterData: new Int32Array([-5, 9]), urlTokenizer: new Uint8Array([42]) };
+  for (const name of ['bidiTrie', 'destHNTrieContainer', 'origHNTrieContainer']) {
+    net[name] = { buf32: new Uint32Array(new ArrayBuffer(24), 4, 2), count: 7 };
+    net[name].buf32[0] = 0xffffffff;
+    new Uint8Array(net[name].buf32.buffer)[23] = 87;
+  }
+  const snapshot = [net, { text: '日本語' }];
+  const expected = structuredClone(snapshot);
+  const bytes = packSnapshot(snapshot, JSON.stringify);
+  const restored = unpackSnapshot(bytes, JSON.parse);
+  assert.deepEqual(restored, expected);
+  assert.deepEqual(snapshot, expected);
+  assert.equal(restored[0].bidiTrie.buf32.byteOffset, 4);
+  assert.deepEqual(restored[0].bidiTrie.buf32.buffer, expected[0].bidiTrie.buf32.buffer);
+  for (const damaged of [bytes.slice(0, 3), bytes.slice(0, -1), new Uint8Array([...bytes, 1])]) {
+    assert.throws(() => unpackSnapshot(damaged, JSON.parse));
+  }
+});

@@ -48,3 +48,44 @@ export async function loadBundledFilters(seed, u, io, extended) {
   u.availableFilterLists = lists;
   return true;
 }
+
+function mapBuffers(net, transform) {
+  const copy = { ...net };
+  copy.filterData = transform(net.filterData, Int32Array);
+  copy.urlTokenizer = transform(net.urlTokenizer, Uint8Array);
+  for (const name of ['bidiTrie', 'destHNTrieContainer', 'origHNTrieContainer']) {
+    copy[name] = { ...net[name], buf32: transform(net[name].buf32, Uint32Array) };
+  }
+  return copy;
+}
+
+export function packSnapshot([net, extended], serialize) {
+  const buffers = [];
+  const metadata = mapBuffers(net, (view, Type) => {
+    if (!(view instanceof Type)) throw Error('Unexpected filter buffer type');
+    buffers.push(new Uint8Array(view.buffer));
+    return [view.buffer.byteLength, view.byteOffset, view.length];
+  });
+  const text = new TextEncoder().encode(serialize([metadata, extended]));
+  const bytes = new Uint8Array(buffers.reduce((size, b) => size + b.length, 4 + text.length));
+  new DataView(bytes.buffer).setUint32(0, text.length);
+  bytes.set(text, 4);
+  let offset = 4 + text.length;
+  for (const buffer of buffers) {
+    bytes.set(buffer, offset);
+    offset += buffer.length;
+  }
+  return bytes;
+}
+
+export function unpackSnapshot(bytes, deserialize) {
+  let offset = 4 + new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0);
+  const [metadata, extended] = deserialize(new TextDecoder().decode(bytes.subarray(4, offset)));
+  const net = mapBuffers(metadata, ([size, start, length], Type) => {
+    const buffer = bytes.slice(offset, offset + size).buffer;
+    offset += size;
+    return new Type(buffer, start, length);
+  });
+  if (offset !== bytes.length) throw Error('Unexpected filter archive length');
+  return [net, extended];
+}

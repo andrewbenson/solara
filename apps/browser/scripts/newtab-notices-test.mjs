@@ -254,7 +254,7 @@ try {
     await until("hosts gone", async () => [await banner(), await postcard()], value => value.every(item => !item.active));
     await driver().openNewTab("w1");
     await sleep(500);
-    assert.ok(!(await banner()).active || (await banner()).visible === false);
+    assert.equal((await banner()).active, false, "no check-in host on a fresh tab with no notices due");
     assert.equal((await postcard()).active, false);
     await fixture();
     await until("notices remounted", async () => [await banner(), await postcard()], value => value.every(item => item.active));

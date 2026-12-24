@@ -13,6 +13,7 @@ final class NativeNewTabPage: NSView {
   private let windowId: String
   private let tabId: String
   private var notices: [HostedMount] = []
+  private var noticeListener: UUID?
   private var noticeState = ""
   private var projection: ThemeScopeProjection?
   private var intro: NSView?
@@ -59,17 +60,7 @@ final class NativeNewTabPage: NSView {
     host.propsDidUpdate()
     if superview !== slot { slot.addSubview(self) }
     startSyncMoveReminder()
-    if let window, notices.isEmpty {
-      for kind in [HostedCheckInBanner.kind, HostedPersonalize.kind, HostedPostcard.postcardKind, HostedPostcard.pageKind] {
-        guard let content = HostedViews.make(kind, windowId: windowId) else { continue }
-        let mount = HostedMount(content: content, in: self, window: window)
-        if kind == HostedCheckInBanner.kind {
-          content.view.autoresizingMask = []
-          content.view.frame = CGRect(x: 0, y: 0, width: 282, height: 69)
-        }
-        notices.append(mount)
-      }
-    }
+    if notices.isEmpty { mountNotices() }
     let icon = Bundle.main.url(forResource: "app-icon-solara", withExtension: "png")?.absoluteString ?? ""
     let payload: JSONValue = ["tabId": .string(tabId), "onboarding": .bool(onboarding), "dark": .bool(theme.dark),
       "tokens": .object(JSONObject(tokens.map { ($0.key, JSONValue.string($0.value)) })), "icon": .string(icon), "iconUri": .string(icon)]
@@ -79,7 +70,38 @@ final class NativeNewTabPage: NSView {
     for notice in notices { notice.content.onState?(encoded) }
   }
 
+  private func mountNotices() {
+    guard let window else { return }
+    let source = NativeNewTabNotices.shared
+    let due = source.checkInDue || source.pending != nil || source.page?.windowId == windowId
+    if !due {
+      guard noticeListener == nil else { return }
+      noticeListener = source.subscribe { [weak self] in self?.mountNotices() }
+    } else if let noticeListener {
+      source.unsubscribe(noticeListener)
+      self.noticeListener = nil
+    }
+    let initial = notices.isEmpty
+    for kind in [HostedCheckInBanner.kind, HostedPersonalize.kind, HostedPostcard.postcardKind, HostedPostcard.pageKind] {
+      guard kind == HostedPersonalize.kind ? initial : due,
+        let content = HostedViews.make(kind, windowId: windowId) else { continue }
+      let mount = HostedMount(content: content, in: self, window: window)
+      if kind == HostedCheckInBanner.kind {
+        content.view.autoresizingMask = []
+        content.view.frame = CGRect(x: 0, y: 0, width: 282, height: 69)
+        if let personalize = notices.first { addSubview(content.view, positioned: .below, relativeTo: personalize.content.view) }
+        notices.insert(mount, at: 0)
+      } else {
+        if let syncMoveNotice { addSubview(content.view, positioned: .below, relativeTo: syncMoveNotice) }
+        notices.append(mount)
+      }
+      if !initial { content.onState?(noticeState) }
+    }
+  }
+
   func stop() {
+    if let noticeListener { NativeNewTabNotices.shared.unsubscribe(noticeListener) }
+    noticeListener = nil
     syncMoveReminderTask?.cancel()
     syncMoveReminderTask = nil
     dismissSyncMoveNotice()

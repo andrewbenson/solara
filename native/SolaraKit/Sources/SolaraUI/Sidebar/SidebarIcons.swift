@@ -153,6 +153,7 @@ struct TabIconSpec: Equatable {
   var dimmed = false
   var engineSymbol: String?
   var direct = false
+  var tabId: String?
 
   static func engineName(_ symbol: String?) -> String? {
     switch symbol {
@@ -261,7 +262,10 @@ final class TabIconView: NSView {
       favicons?.boundViews.remove(self)
       interest = nil
       requested = nil
-      boundPicture = nil
+      if spec.tabId == nil || spec.tabId != self.spec?.tabId || spec.profileId != self.spec?.profileId
+        || spec.url.isEmpty || spec.customIcon != nil || Ids.isIncognitoProfile(spec.profileId) {
+        boundPicture = nil
+      }
       refreshPicture = false
     }
     self.spec = spec

@@ -55,6 +55,7 @@ final class SidebarContext {
   var activeId: String?
   let showClear: Bool
   let favicons: SidebarFavicons
+  private var loadingIconPages: [String: String] = [:]
   let entries: SidebarEntries
   private let showsUnread: Bool
   let tabNumberActions: [String: [String]]
@@ -82,6 +83,13 @@ final class SidebarContext {
       && state.windows[windowId]?.profileId == host.profileId
     self.host = host
     flags = SidebarFlags(host, live: ownsWorkspace ? state.live : nil)
+    if let previous {
+      for id in flags.loading {
+        guard let tab = state.tabs[id], let old = previous.state.tabs[id], tab.profileId == old.profileId,
+          let source = tab.favicon, !source.isEmpty, source == old.favicon else { continue }
+        loadingIconPages[id] = previous.iconPage(old)
+      }
+    }
     if let previous, previous.host.dark == host.dark, previous.host.theme == host.theme, previous.host.border == host.border, previous.host.glow == host.glow {
       palette = previous.palette
       paletteGeneration = previous.paletteGeneration
@@ -122,11 +130,16 @@ final class SidebarContext {
     return label.isEmpty ? "New Tab" : label
   }
 
+  func iconPage(_ tab: Tab) -> String {
+    if tab.isPinnedRow, tab.favicon == nil, let home = tab.pinnedUrl, !home.isEmpty { return home }
+    return loadingIconPages[tab.id] ?? tab.url
+  }
+
   func iconSpec(_ tab: Tab, size: CGFloat = 16) -> TabIconSpec {
     let unloaded = state.settings.bool("fadeUnloadedTabs") && query.pageUnloaded(tab.id)
     return TabIconSpec(
-      url: tab.url, favicon: tab.favicon, customIcon: tab.customIcon, profileId: tab.profileId, size: size,
-      dimmed: flags.sleeping.contains(tab.id) || unloaded, engineSymbol: host.engines[tab.id])
+      url: iconPage(tab), favicon: tab.favicon, customIcon: tab.customIcon, profileId: tab.profileId, size: size,
+      dimmed: flags.sleeping.contains(tab.id) || unloaded, engineSymbol: host.engines[tab.id], tabId: tab.id)
   }
 }
 
@@ -1012,7 +1025,7 @@ final class GroupHeaderView: SidebarRowView {
     icon.isHidden = !hasIcon
     icon.favicons = context.favicons
     icon.set(
-      TabIconSpec(url: firstTab?.url ?? "", favicon: firstTab?.favicon, customIcon: group.icon ?? firstTab?.customIcon, profileId: firstTab?.profileId ?? context.host.profileId),
+      TabIconSpec(url: firstTab.map(context.iconPage) ?? "", favicon: firstTab?.favicon, customIcon: group.icon ?? firstTab?.customIcon, profileId: firstTab?.profileId ?? context.host.profileId),
       palette: palette)
     let title = context.host.renaming == "group:\(id)" ? "" : context.query.groupLabel(id)
     if title != label.text { needsLayout = true }
@@ -1633,7 +1646,7 @@ final class TileView: SidebarRowView {
     if let custom = tab.customIcon, !custom.isEmpty {
       return .known(custom.hasPrefix("symbol:") ? nil : IconRingSource(uri: nil, emoji: custom))
     }
-    let request = SidebarFaviconRequest(url: tab.url, favicon: tab.favicon, profileId: tab.profileId, dark: context.palette.dark)
+    let request = SidebarFaviconRequest(url: context.iconPage(tab), favicon: tab.favicon, profileId: tab.profileId, dark: context.palette.dark)
     guard let known = context.favicons.cached(request) else { return .loading(request) }
     guard let picture = known?.cgImage(forProposedRect: nil, context: nil, hints: nil),
       let source = IconRingSource(uri: "sidebar:\(request.profileId)|\(request.dark)|\(request.url)|\(request.favicon ?? "")", emoji: nil)

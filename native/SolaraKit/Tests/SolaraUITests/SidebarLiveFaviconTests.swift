@@ -1,5 +1,6 @@
 import AppKit
 import SolaraEngine
+import SolaraModel
 import Testing
 @testable import SolaraUI
 
@@ -29,6 +30,69 @@ struct SidebarLiveFaviconTests {
       if ContinuousClock.now >= end { throw Timeout() }
       try await Task.sleep(for: .milliseconds(1))
     }
+  }
+
+  @Test func iconlessDestinationKeepsAPinnedRowsHomeIcon() throws {
+    var state = try SidebarViewportTests.state(1)
+    state.tabs["t0"]?.pinned = true
+    state.tabs["t0"]?.pinnedAsRow = true
+    state.tabs["t0"]?.pinnedUrl = page
+    let context = SidebarContext(state: state, host: SidebarHostState(profileId: "p"), windowId: "w", favicons: SidebarFavicons())
+    let tab = try #require(state.tabs["t0"])
+    #expect(context.iconSpec(tab).url == page)
+  }
+
+  @Test func navigationDoesNotAssociateTheOldSourceWithTheDestination() async throws {
+    let icons = SidebarFavicons()
+    let mark = try #require(icons.newTabMark)
+    var requests: [SidebarFaviconRequest] = []
+    var replacement: CheckedContinuation<NSImage?, Never>?
+    icons.loader = { request in
+      requests.append(request)
+      if request.favicon == self.source { return mark }
+      if request.favicon != nil { return await withCheckedContinuation { replacement = $0 } }
+      return nil
+    }
+    var state = try SidebarViewportTests.state(1)
+    state.tabs["t0"]?.url = page
+    state.tabs["t0"]?.favicon = source
+    let view = TabIconView()
+    view.favicons = icons
+    var context: SidebarContext?
+    var boundURL = ""
+    func bind() throws {
+      let next = SidebarContext(state: state, host: SidebarHostState(profileId: "p", dark: false),
+        windowId: "w", favicons: icons, previous: context, ownsWorkspace: true)
+      context = next
+      let spec = next.iconSpec(try #require(state.tabs["t0"]))
+      boundURL = spec.url
+      view.set(spec, palette: next.palette)
+      view.layout()
+    }
+    try bind()
+    try await until { showsImage(view) }
+    state.live["t0"] = PageLiveFacts(isLoading: true)
+    state.tabs["t0"]?.url = "https://other.test/"
+    try bind()
+    try bind()
+    #expect(boundURL == page)
+    #expect(showsImage(view))
+    state.tabs["t0"]?.favicon = "https://cdn.test/new.png"
+    try bind()
+    try await until { replacement != nil }
+    #expect(showsImage(view))
+    replacement?.resume(returning: mark)
+    try await until { icons.cached(SidebarFaviconRequest(url: "https://other.test/", favicon: "https://cdn.test/new.png", profileId: "p", dark: false)) != nil }
+    #expect(showsImage(view))
+    state.tabs["t0"]?.url = "https://empty.test/"
+    try bind()
+    #expect(boundURL == "https://other.test/")
+    state.tabs["t0"]?.favicon = nil
+    state.live["t0"] = PageLiveFacts()
+    try bind()
+    try await until { !showsImage(view) }
+    #expect(view.subviews.contains { $0 is DrawnLetterView && !$0.isHidden })
+    #expect(requests.map(\.url) == [page, "https://other.test/", "https://empty.test/"])
   }
 
   @Test func liveReportReplacesLettersOnlyForCurrentRowsInTheReportingProfile() async throws {

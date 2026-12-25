@@ -241,6 +241,9 @@ NSArray<NSURL *> *gEarlyLittleLinks;
 bool gLinksHandled = false;
 bool gJSStarted = false;
 static bool gLaunchLinksReady = false;
+#if DEBUG
+static NSNumber *gDevParkedLaunchTab;
+#endif
 void (^gEventHandler)(NSString *, NSDictionary *);
 void (^gChromeUIHandler)(NSString *, NSDictionary *);
 void (^gDeviceChooserHandler)(NSDictionary *);
@@ -421,12 +424,14 @@ static bool TestBuild() {
 
 static const char *TestSwitch(const char *name) { return TestBuild() ? getenv(name) : nullptr; }
 
+static bool gPreviewLaunchTab;
+
 static void StartLaunchTab() {
   if (gLaunchLinksReady) return;
   gJSStarted = true;
   NSString *dir = AppDataDirectory();
-  NSDictionary *session = SavedSession(dir);
   NSArray<NSURL *> *links = gLaunchLinks;
+  NSDictionary *session = links.count || gPreviewLaunchTab ? SavedSession(dir) : nil;
   gLaunchLinks = nil;
   ParkLaunchLinks(links, dir, session);
   if (TestSwitch("SOLARA_TEST_EARLY_LINK_AFTER_JS")) TryEarlyLittleWindow();
@@ -438,6 +443,9 @@ static void StartLaunchTab() {
       if (SolaraCoreTab *tab = SolaraCoreTabParking.launchTab) [SolaraCoreEarlyWindow attachPage:tab key:key];
     }
   }
+#if DEBUG
+  gDevParkedLaunchTab = @(SolaraCoreTabParking.launchTab != nil);
+#endif
   gLaunchLinksReady = true;
   [NSNotificationCenter.defaultCenter postNotificationName:SolaraCoreHost.launchLinksDidBecomeReady object:nil];
 }
@@ -518,6 +526,7 @@ static void TryEarlyWindow() {
   NSString *focused = plan[@"focused"], *key = plan[@"key"], *url = plan[@"url"], *profile = plan[@"profile"];
   SolaraCoreProfile *loaded = solaracore_host::LoadedProfile(profile);
   if (!loaded) return;
+  gPreviewLaunchTab = true;
   const char *spare = getenv("SOLARA_LAUNCH_SPARE_RENDERER");
   if (!(spare && !strcmp(spare, "off")) && [loaded respondsToSelector:@selector(warmSpareRenderer)]) [loaded warmSpareRenderer];
   const char *windowFirst = getenv("SOLARA_EARLY_WINDOW_FIRST");
@@ -1545,6 +1554,7 @@ static void StartEarlyWindow() {
   if (!gDevEarlyWindowDecision) return @{@"atLaunch" : @NO};
   NSMutableDictionary *decision = [gDevEarlyWindowDecision mutableCopy];
   decision[@"atLaunch"] = @YES;
+  decision[@"parkedLaunchTab"] = gDevParkedLaunchTab;
   return decision;
 }
 @end

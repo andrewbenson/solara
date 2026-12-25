@@ -526,9 +526,15 @@ driver: try {
   await sleep(500);
   pass("native layout capability", { layout: (await drive("layoutActive")).active });
   if (earlyClaim) {
-    await until("the early renderer is ready in the selected tab", state => state.live.a?.isLoading === false);
-    assert.equal(loads("/a"), 1, "mounting the early page must reuse the launched document");
-    pass("early launch mounts the same renderer with one navigation", { loads: loads("/a") });
+    await until("restored page is ready in the selected tab", state =>
+      state.windows.w1.activeTabIds.default === "a" && state.tabs.a.url === `${base}/a` && state.live.a?.isLoading === false);
+    assert.ok(await mountedIn("a", "w1"));
+    assert.equal(loads("/a"), 1, "restoring the selected page must navigate once");
+    const decision = await app.probe("earlyWindow.decision");
+    assert.equal(decision.atLaunch, true);
+    assert.notEqual(decision.wouldShow, true);
+    assert.equal(decision.parkedLaunchTab, false, "a launch without a preview or links must restore directly");
+    pass("direct restore mounts the selected page with one navigation", { loads: loads("/a"), decision });
     console.log(`${evidence.length}/${evidence.length} passed`);
     break driver;
   }

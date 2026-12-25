@@ -64,6 +64,41 @@ class Update(unittest.TestCase):
                 launch.assert_called_once()
                 self.assertEqual(launch.call_args.args[0], ["/usr/bin/open", "-g", str(app)])
 
+    def test_restart_waits_for_the_command_to_update(self):
+        class Shown:
+            stages = []
+            def show(self, stage):
+                self.stages.append(stage)
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / "CLI"
+            package = home / "1.0" / "python" / "solara_cli" / "update.py"
+            package.parent.mkdir(parents=True)
+            current = home / "current"
+            current.symlink_to("1.0")
+            def swap(_):
+                current.unlink(missing_ok=True)
+                current.symlink_to("1.1")
+            with patch("solara_cli.update.time.sleep", side_effect=swap) as sleep:
+                self.assertTrue(update.refresh_command("1.1", Shown(), package))
+                sleep.assert_called_once()
+            self.assertEqual(Shown.stages, ["Updating the solara command"])
+            self.assertTrue(update.refresh_command("1.2", Shown(), package))
+            self.assertEqual(len(Shown.stages), 1)
+            current.unlink()
+            current.symlink_to("1.0")
+            self.assertFalse(update.refresh_command("1.1", Shown(), package, wait=0))
+            self.assertTrue(update.refresh_command("", Shown(), package))
+
+    def test_restart_says_when_the_command_is_still_updating(self):
+        staged = dict(version="1", channel="stable", status="staged", build="2", interruptions={})
+        final = dict(staged, status="restarting", newVersion="1.1")
+        with patch("solara_cli.update.reopen"), patch("solara_cli.update.refresh_command", return_value=False), \
+             patch("solara_cli.control.call", side_effect=[staged, final]):
+            code, out, err = self.invoke("--restart", "--yes")
+        self.assertEqual(code, 0, err)
+        self.assertIn("Solara 1.1 is open.", out)
+        self.assertIn("still updating", out)
+
     def test_old_tabs_names_both_switches(self):
         err = io.StringIO()
         with redirect_stderr(err), tempfile.TemporaryDirectory() as root:

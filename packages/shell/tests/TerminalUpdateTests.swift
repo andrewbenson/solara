@@ -3,9 +3,9 @@ import XCTest
 
 final class TerminalUpdateTests: XCTestCase {
   func testNotes() {
-    let notes = TerminalNotes("**Try [tabs](https://example.org).**\n\n## New\n- **Use `tabs`.** Details\n- **Hi\u{1b}\u{202e}!**")
+    let notes = TerminalNotes("**Try [tabs](https://example.org).**\n\n## New\n- **Use `tabs`.** Details\n- **Hi\u{1b}\u{202e}!**\n- **Quicker too,** for example")
     XCTAssertEqual(notes?.headline, "Try tabs.")
-    XCTAssertEqual(notes?.highlights, ["Use tabs.", "Hi!"])
+    XCTAssertEqual(notes?.highlights, ["Use tabs.", "Hi!", "Quicker too"])
     for input in [nil, "", "<html>", "**unfinished", "**<img>**"] {
       XCTAssertNil(TerminalNotes(input))
     }

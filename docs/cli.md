@@ -55,6 +55,8 @@ Use `--yes` for unattended restarts. A normal quit can still be cancelled in the
 Keep the command running while it waits for Sparkle to replace the app. It reopens the
 updated bundle in the background unless Solara was frontmost. The command shows
 quit, installation and reopening progress, then the version and release link when available.
+The app updates the installed `solara` command about 10 seconds after it opens. The restart waits up to 30 seconds
+for that, so the next `solara --version` matches the app, and says so if the command is still updating.
 All three forms accept `--json` for a single result object on stdout. A current build exits 0. Open Solara first if the command exits 2.
 Development and unsigned builds cannot update through the command.
 

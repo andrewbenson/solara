@@ -58,6 +58,30 @@ def reopen(result, progress=None, socket=None, running=None):
     raise control.ControlError("timeout")
 
 
+def refresh_command(version, progress, package=None, wait=30):
+    package = package or Path(__file__).resolve()
+    folder = next((path for path in package.parents if path.parent.name == "CLI" or (path / ".leases").is_dir()), None)
+    if not folder or not version:
+        return True
+    current = folder.parent / "current"
+
+    def linked():
+        try:
+            return current.readlink().name
+        except OSError:
+            return None
+
+    if linked() != folder.name:
+        return True
+    progress.show("Updating the solara command")
+    deadline = time.monotonic() + wait
+    while linked() != version:
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(.25)
+    return True
+
+
 def run(args):
     if args.raycast:
         print(control.ControlError("denied"), file=sys.stderr)
@@ -111,6 +135,7 @@ def update(args, root, progress):
         time.sleep(.25)
         result = control.call("update_status", options, root)
 
+    refreshed = True
     last = progress.stage
     staged = result["status"] == "staged"
     if staged and last == "Downloading" and result.get("stage") == "unpacking":
@@ -128,6 +153,7 @@ def update(args, root, progress):
                     reopen(result)
                 else:
                     reopen(result, progress, root / control.PROTOCOL["directory"] / control.PROTOCOL["socket"])
+                refreshed = refresh_command(clean(result.get("newVersion")), progress)
                 progress.finish()
     elif progress.quiet and last:
         print(last, file=sys.stderr)
@@ -150,6 +176,8 @@ def update(args, root, progress):
         version = clean(result.get("newVersion"))
         link = clean(result.get("notesLink"), 2048)
         message = f"Solara {version} is open." if version else "Solara is open."
+        if not refreshed:
+            message += "\nThe solara command is still updating. Check it with solara --version in a minute."
         if link.startswith(("https://", "http://")):
             message += "\n" + link
         terminal.emit(printable(sys.stdout, message))

@@ -21,6 +21,7 @@ struct TerminalNotes {
       options: .init(interpretedSyntax: .inlineOnly)) else { return nil }
     let plain = String(parsed.characters).components(separatedBy: .controlCharacters).joined()
       .trimmingCharacters(in: .whitespacesAndNewlines)
+      .replacingOccurrences(of: "[,;:]$", with: "", options: .regularExpression)
     return plain.isEmpty ? nil : String(plain.prefix(limit))
   }
 }

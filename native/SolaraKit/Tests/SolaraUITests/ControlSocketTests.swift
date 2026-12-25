@@ -678,6 +678,166 @@ struct ControlSocketTests {
     #expect(store.state == before)
   }
 
+  @Test func downloadOpeningRequiresTerminalOrRaycastAndAct() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: "dl\(getpid())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appending(path: "report")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    try Data().write(to: file)
+    var state = BrowserState(settings: Settings.hydrated(from: nil))
+    state.downloads = [Download(json: ["id": "saved", "profile": "", "path": .string(file.path),
+      "filename": "report", "state": "finished"])]
+    let store = Store(state: state)
+    let normal = try #require(store.state.profiles["default"])
+    let grants = AgentGrants(root: root)
+    try grants.reconcile([normal], blocked: [])
+    try grants.update {
+      $0.enabled = true
+      $0.setLevel(.developer, for: normal)
+      $0.clients["terminal"] = AgentClient(cap: .act)
+      $0.clients["raycast"] = AgentClient(cap: .act)
+      $0.clients["agent"] = AgentClient(cap: .act)
+      $0.clients["editor"] = AgentClient(cap: .act, registration: UUID())
+      $0.clients["app"] = AgentClient(cap: .developer, registration: UUID())
+    }
+    let server = try ControlSocket(root: root, resources: resources, state: { store.state }, text: { _, done in done(nil) })
+    defer { server.stop() }
+    server.workspace = { store }
+    var calls = [DownloadAction]()
+    server.downloadFile = { action, item in
+      calls.append(action)
+      return item.id == "saved"
+    }
+    try server.refresh()
+    let path = root.appending(path: "Control/v1.sock").path
+    let args: JSONValue = ["id": "saved"]
+    for client in ["terminal", "raycast", "agent", "editor", "app"] {
+      let key = try server.rotate(client)
+      let local = client == "terminal" || client == "raycast"
+      let list = try await exchange(path, key, "list_downloads", [:])
+      let actions: JSONValue = local ? ["open", "reveal"] : ["reveal"]
+      #expect(list["result"]?["downloads"]?.array?.first?["actions"] == actions)
+      calls.removeAll()
+      let opened = try await exchange(path, key, "open_download", args)
+      if local {
+        #expect(opened["result"]?["success"] == true)
+      } else {
+        #expect(opened["error"]?["code"] == "denied")
+      }
+      #expect(try await exchange(path, key, "reveal_download", args)["result"]?["success"] == true)
+      #expect(calls == (local ? [.open, .reveal] : [.reveal]))
+      if client == "app" || client == "editor" {
+        let tools = try await exchange(path, key, "_mcp_tools", [:])
+        let names = try #require(tools["result"]?["tools"]?.array)
+        #expect(!names.contains("open_download"))
+        #expect(names.contains("reveal_download"))
+      }
+      try grants.update { $0.clients[client]?.cap = .read }
+      calls.removeAll()
+      for command in ["open_download", "reveal_download"] {
+        #expect(try await exchange(path, key, command, args)["error"]?["code"] == "denied")
+      }
+      #expect(calls.isEmpty)
+    }
+  }
+
+  @Test func downloadFilesUseOnlyFinishedVisibleIDs() throws {
+    let wire = try ControlWire(resources)
+    let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try Data().write(to: file)
+    defer { try? FileManager.default.removeItem(at: file) }
+    var state = BrowserState(settings: Settings.hydrated(from: nil))
+    let finished = Download(json: ["id": "saved-1", "profile": "", "path": .string(file.path),
+      "filename": "report", "state": "finished", "url": "https://example.test/file"])
+    let pending = Download(json: ["id": "wk-download-1", "profile": "", "state": "downloading",
+      "dangerous": true, "received": 7, "total": 12, "url": "file:///secret"])
+    state.downloads = [pending, finished]
+    var listing = ControlPlan(handler: .list_downloads, args: [:], state: state, available: ["default"], owner: false)
+    _ = try listing.resolve()
+    let rows = try #require(listing.downloads(canOpen: true)["downloads"]?.array)
+    #expect(rows.count == 2)
+    #expect(rows.first?["actions"] == ["cancel"])
+    #expect(rows.first?["received"] == 7)
+    #expect(rows.first?["total"] == 12)
+    #expect(rows.first?["url"] == "")
+    #expect(rows.last?["actions"] == ["open", "reveal"])
+    #expect(rows.last?["url"] == "https://example.test/file")
+    #expect(rows.last?["path"] == nil)
+    let readOnly = listing.downloads(readOnlyEngines: [""], canOpen: true)
+    #expect(readOnly["downloads"]?.array?.last?["actions"]?.array == [])
+    for handler in [ControlHandler.open_download, .reveal_download] {
+      let invalid: JSONValue = ["version": 1, "id": "a", "key": "fixture", "command": .string(handler.rawValue),
+        "arguments": ["id": "saved-1", "path": .string(file.path)]]
+      #expect(wire.request(Data(invalid.text().utf8))?.refusal == .invalid_arguments)
+      #expect(handler.minimum == .act)
+      var plan = ControlPlan(handler: handler, args: ["id": "saved-1"], state: state, available: ["default"], owner: false)
+      guard case .download(let action, let item) = try plan.resolve() else { Issue.record("Missing download"); return }
+      #expect(action == (handler == .open_download ? .open : .reveal))
+      #expect(item == finished)
+      var blocked = ControlPlan(handler: handler, args: ["id": "saved-1"], state: state, available: [], owner: false)
+      #expect(throws: ControlRefusal.not_found) { try blocked.resolve() }
+      var unsafe = ControlPlan(handler: handler, args: ["id": "wk-download-1"], state: state, available: ["default"], owner: false)
+      #expect(throws: ControlRefusal.denied) { try unsafe.resolve() }
+    }
+    try FileManager.default.removeItem(at: file)
+    #expect(!finished.allowsControl(.open))
+    #expect(!finished.allowsControl(.reveal))
+  }
+
+  @Test func cleanupRequiresTheReviewedTabs() throws {
+    let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)))
+    let window = try #require(try store.dispatch(Command("createWindow", [["url": "https://one.test/"]])).result?.string)
+    let first = try #require(store.state.activeTabId(window))
+    try store.dispatch(Command("newTab", [.string(window), ["url": "https://one.test/"]]))
+    var state = store.state
+    state.tabs[first]?.lastActiveAt = 0
+    state.live[first] = PageLiveFacts()
+    for handler in [ControlHandler.close_duplicates, .sleep_idle] {
+      var preview = ControlPlan(handler: handler, args: [:], state: state, available: ["default"], owner: false)
+      guard case .preview = try preview.resolve() else { Issue.record("Expected preview"); return }
+      #expect(preview.receipt["ids"] == JSONValue([first]))
+      #expect(preview.receipt["tabs"]?.array?.first?["id"]?.string == first)
+      let args: JSONObject = ["dry_run": false, "preview": try #require(preview.receipt["preview"])]
+      var apply = ControlPlan(handler: handler, args: args, state: state, available: ["default"], owner: false)
+      _ = try apply.resolve()
+      #expect(apply.receipt["dryRun"] == false)
+      var changed = state
+      changed.tabs[first]?.url = "https://changed.test/"
+      var stale = ControlPlan(handler: handler, args: args, state: changed, available: ["default"], owner: false)
+      guard case .preview = try stale.resolve() else { Issue.record("Applied stale preview"); return }
+      #expect(stale.receipt["dryRun"] == true)
+      #expect(stale.receipt["preview"] != args["preview"])
+      changed = state
+      changed.tabs[first]?.pinned = true
+      var pinned = ControlPlan(handler: handler, args: args, state: changed, available: ["default"], owner: false)
+      guard case .preview = try pinned.resolve() else { Issue.record("Applied to a pin"); return }
+      #expect(pinned.receipt["ids"]?.array == [])
+    }
+  }
+
+  @Test func groupPreviewCountsMembersAndGuardsDeletion() throws {
+    let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)))
+    let window = try #require(try store.dispatch(Command("createWindow", [])).result?.string)
+    let tab = try #require(store.state.activeTabId(window))
+    let group = try #require(try store.dispatch(Command("createGroup", [JSONValue([tab]), ["name": "Work"]])).result?.string)
+    let inventory = try store.state.controlInventory(["default"], groupsOnly: true)
+    #expect(inventory["groups"]?.array?.first?["tabCount"] == 1)
+    #expect(inventory["groups"]?.array?.first?["tabIds"] == JSONValue([tab]))
+    var preview = ControlPlan(handler: .delete_group, args: ["id": .string(group)], state: store.state, available: ["default"], owner: false)
+    guard case .sidebar(let request) = try preview.resolve() else { Issue.record("Missing deletion"); return }
+    #expect(request["dryRun"] == true)
+    #expect(preview.receipt["tabCount"] == 1)
+    let args: JSONObject = ["id": .string(group), "dry_run": false, "preview": try #require(preview.receipt["preview"])]
+    var state = store.state
+    state.tabs[tab]?.url = "https://changed.test/"
+    var stale = ControlPlan(handler: .delete_group, args: args, state: state, available: ["default"], owner: false)
+    guard case .sidebar(let refreshed) = try stale.resolve() else { Issue.record("Missing preview"); return }
+    #expect(refreshed["dryRun"] == true)
+    var apply = ControlPlan(handler: .delete_group, args: args, state: store.state, available: ["default"], owner: false)
+    guard case .sidebar(let confirmed) = try apply.resolve() else { Issue.record("Missing apply"); return }
+    #expect(confirmed["dryRun"] == false)
+  }
+
   @Test func restrictedSettingsAndDownloads() throws {
     let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)))
     try store.dispatch(Command("createWindow", []))
@@ -725,7 +885,7 @@ struct ControlSocketTests {
       #expect(result["history"]?.array == [])
       #expect(result["blockedProfiles"] == 1)
     }
-    for handler in [ControlHandler.pause_download, .cancel_download, .resume_download] {
+    for handler in [ControlHandler.pause_download, .cancel_download, .resume_download, .open_download, .reveal_download] {
       var edit = ControlPlan(handler: handler, args: ["id": "A"], state: state, available: ["default"], owner: true)
       #expect(throws: ControlRefusal.not_found) { try edit.resolve() }
     }

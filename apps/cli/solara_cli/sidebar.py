@@ -14,6 +14,7 @@ def add_parser(commands, existing=None):
         existing = {}
     groups = {}
     sidebar = commands.add_parser("sidebar", help="list sidebar tab, group, folder, window and profile ids", description="Pins include url and homeUrl. Parked pins have parked=true and no live tab ID. Sidebar lists them under parkedPins.")
+    sidebar.add_argument("--groups-only", action="store_true", default=None, help="show groups and their member tabs")
     existing["sidebar"] = sidebar
     add_options(sidebar, mutation=False)
     for kind in ("group", "folder"):

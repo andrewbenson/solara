@@ -45,6 +45,27 @@ function id(value) {
 export function createControl(file = join(homedir(), ".local/bin/solara"), prefix = []) {
   const call = (...args) => run(file, [...prefix, "--raycast", ...args, "--json"]);
   const page = (offset, limit) => ["--offset", String(offset), "--limit", String(limit)];
+  async function guarded(args, preview) {
+    if (preview !== undefined && !/^[a-f0-9]{64}$/.test(preview)) throw new Error("Invalid preview.");
+    const result = await call(...args, ...(preview === undefined ? ["--dry-run"] : ["--apply", "--preview", preview]));
+    if (
+      result.success !== true ||
+      typeof result.dryRun !== "boolean" ||
+      (result.dryRun ? !/^[a-f0-9]{64}$/.test(result.preview) : !preview || result.preview !== preview)
+    )
+      throw new Error("Solara could not verify the preview.");
+    if (args[0] === "tab") {
+      if (
+        !Array.isArray(result.ids) ||
+        (result.dryRun &&
+          (!Array.isArray(result.tabs) ||
+            result.tabs.length !== result.ids.length ||
+            result.tabs.some((tab, i) => id(tab.id) !== result.ids[i])))
+      )
+        throw new Error("Incomplete tab preview.");
+    }
+    return result;
+  }
   async function action(...args) {
     const result = await call(...args);
     if (result.success !== true) throw new Error("Solara could not complete the action.");
@@ -69,6 +90,20 @@ export function createControl(file = join(homedir(), ".local/bin/solara"), prefi
           };
         }),
       };
+    },
+    downloads: () => call("downloads"),
+    download: async (verb, target) => {
+      if (!["open", "reveal", "pause", "resume", "cancel"].includes(verb)) throw new Error("Invalid download action.");
+      if (/[\\/]/.test(target)) throw new Error("Target unavailable.");
+      return action("download", verb, id(target));
+    },
+    groups: () => call("sidebar", "--groups-only"),
+    renameGroup: async (target, name) =>
+      action("sidebar", "edit", "group.rename", "--id", id(target), "--name=" + name, "--apply"),
+    deleteGroup: (target, preview) => guarded(["group", "delete", id(target)], preview),
+    cleanup: (verb, preview) => {
+      if (!["close-duplicates", "sleep-idle"].includes(verb)) throw new Error("Invalid cleanup action.");
+      return guarded(["tab", verb], preview);
     },
     history: (query, offset, limit) =>
       run(file, [...prefix, "--raycast", "history", "--days", "365", ...page(offset, limit), "--json", "--", query]),

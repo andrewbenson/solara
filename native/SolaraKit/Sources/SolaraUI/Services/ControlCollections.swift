@@ -16,7 +16,7 @@ extension ControlPlan {
   var usesEngineProfiles: Bool {
     switch handler {
     case .list_bookmarks, .add_bookmark, .move_bookmark, .rename_bookmark, .remove_bookmark,
-      .list_downloads, .pause_download, .resume_download, .cancel_download: true
+      .list_downloads, .open_download, .reveal_download, .pause_download, .resume_download, .cancel_download: true
     default: false
     }
   }
@@ -32,17 +32,23 @@ extension ControlPlan {
     return !aliases.isEmpty && aliases.allSatisfy(available.contains)
   }
 
-  func downloads() -> JSONValue {
+  func downloads(readOnlyEngines: Set<String> = [], canOpen: Bool = false) -> JSONValue {
     var owners = [String: String]()
     for profile in state.profileOrder where profiles.contains(profile) {
       let engine = state.engineProfile(profile)
       if owners[engine] == nil { owners[engine] = profile }
     }
+    let counts = Dictionary(grouping: state.downloads, by: \.id).mapValues(\.count)
     let rows: [JSONValue] = state.downloads.compactMap { item in
-      guard !item.isPrivate, let engine = item.profile, let profile = owners[engine],
+      guard counts[item.id] == 1, !item.isPrivate, let engine = item.profile, let profile = owners[engine],
         !item.id.isEmpty, !item.id.contains("/"), !item.id.contains("\\") else { return nil }
       let name = item.filename.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? ""
-      return ["id": .string(item.id), "profileId": .string(profile), "filename": .string(name),
+      let actions: [DownloadAction] = [.open, .reveal, .pause, .resume, .cancel]
+      let allowed = readOnlyEngines.contains(engine) ? [] : actions.filter { (canOpen || $0 != .open) && item.allowsControl($0) }.map(\.rawValue)
+      let address = (try? validateURL(item.url)) != nil ? item.url : ""
+      return ["actions": JSONValue(allowed), "url": .string(address),
+        "received": item.json["received"] ?? 0, "total": item.json["total"] ?? 0,
+        "id": .string(item.id), "profileId": .string(profile), "filename": .string(name),
         "state": .string(item.state ?? "unknown"), "paused": .bool(item.paused)]
     }
     return ["downloads": .array(rows), "blockedProfiles": JSONValue(blockedCount)]
@@ -131,5 +137,17 @@ extension ControlPlan {
     guard allowed(), NativeBookmarkOwner.writableCurrent === writer else { throw ControlRefusal.denied }
     let saved = try writer.submit(profile: profile, mutations: edits, binding: view.binding)
     return ["success": true, "id": handler == .add_bookmark ? saved.results.first ?? .null : .string(id)]
+  }
+}
+
+extension Download {
+  func allowsControl(_ action: DownloadAction) -> Bool {
+    switch action {
+    case .open, .reveal:
+      return allows(action, fileExists: state == "finished" && !path.isEmpty && FileManager.default.fileExists(atPath: path))
+    case .pause, .resume, .cancel:
+      return (isChromiumDownload || id.hasPrefix("wk-download-")) && allows(action)
+    default: return false
+    }
   }
 }

@@ -58,6 +58,19 @@ solara tab close MY_ID
 Replace Work with the intended profile and MY_ID with the new tab's returned id.
 If the id is unclear, list tabs again and verify ownership before changing anything.
 
+## Reviewing groups and cleanup
+
+```sh
+solara sidebar --groups-only --json
+solara group delete GROUP_ID --dry-run --json
+solara tab close-duplicates --dry-run --json
+solara tab sleep-idle --dry-run --json
+```
+
+Group deletion closes its tabs. Check tabCount. For cleanup, show the exact tabs.
+After confirmation pass the returned preview token with `--apply --preview TOKEN` in place of
+`--dry-run`. If dryRun stays true, review the new preview before confirming again.
+
 ## Waiting for a page
 
 Read allows an exact URL or load completion (the default). Choose one condition.
@@ -123,7 +136,12 @@ solara bookmark move BOOKMARK_ID FOLDER_ID
 solara downloads --profile Work --json
 solara download pause DOWNLOAD_ID
 solara download resume DOWNLOAD_ID
+solara download cancel DOWNLOAD_ID
+solara download reveal DOWNLOAD_ID
+solara download open DOWNLOAD_ID
 ```
+
+Opening and revealing require Act and a finished file. Only Raycast and the owner's terminal can open a file because opening it can run a program. MCP cannot open downloads. MCP can show a finished file in Finder with Act. Use only the listed download ID.
 
 ## Settings
 Only the owner's terminal can use these. Read the value first and confirm the

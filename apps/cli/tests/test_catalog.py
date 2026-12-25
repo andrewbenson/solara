@@ -37,6 +37,12 @@ class Catalog(unittest.TestCase):
                           "config_get": "read", "config_list": "read", "config_set": "act", "bug": "read", "update_check": "read", "update": "act", "update_restart": "act", "update_status": "read", "quit": "act", "restart": "act"})
         self.assertNotIn("exec", rows)
 
+    def test_download_tools_by_access(self):
+        for actions, developer in [(False, False), (True, False), (True, True)]:
+            names = {tool["name"] for tool in commands.tools(actions, developer=developer)}
+            self.assertNotIn("open_download", names)
+            self.assertEqual("reveal_download" in names, actions)
+
     def test_visibility(self):
         tools = {tool["name"]: tool for tool in commands.tools(True)}
         self.assertFalse({"start", "quit", "stop", "restart"} & {tool["name"] for tool in commands.tools(developer=True)})

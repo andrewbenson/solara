@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SolaraModel
 import SolaraOmnibox
@@ -8,7 +9,7 @@ enum ControlHandler: String, CaseIterable {
   case read_tab, screenshot_tab, open_tab, navigate_tab, activate_tab, close_tab, reload_tab, duplicate_tab, mute_tab, sleep_tab
   case pin_tab, unpin_tab, close_duplicates, sleep_idle, new_window, close_window, move_tab, switch_profile, sidebar_edit, delete_group, delete_folder
   case list_bookmarks, add_bookmark, move_bookmark, rename_bookmark, remove_bookmark
-  case list_downloads, pause_download, resume_download, cancel_download
+  case list_downloads, open_download, reveal_download, pause_download, resume_download, cancel_download
   case wait_tab, click, type_text, fill_form, console, network, evaluate, emulate, capture_page, capture_element, print_pdf, send_keys, send_mouse
   case scripts_test, scripts_install, scripts_uninstall, scripts_list
   case config_get, config_list, config_set, bug
@@ -19,6 +20,8 @@ enum ControlHandler: String, CaseIterable {
     default: false
     }
   }
+
+  var localOnly: Bool { self == .open_download }
 
   var ownerOnly: Bool { [.config_get, .config_list, .config_set, .bug, .scripts_test, .scripts_install, .scripts_uninstall, .scripts_list].contains(self) }
 
@@ -139,14 +142,20 @@ struct ControlPlan {
       profiles = targets.filter { accessibleEngine(state.engineProfile($0)) }
       guard targets == profiles || (selected == nil && handler != .add_bookmark) else { throw ControlRefusal.not_found }
       return handler == .list_downloads ? .downloads : .bookmarks
-    case .pause_download, .resume_download, .cancel_download:
+    case .open_download, .reveal_download, .pause_download, .resume_download, .cancel_download:
+      guard !id.isEmpty, !id.contains("/"), !id.contains("\\") else { throw ControlRefusal.invalid_arguments }
       let matches = state.downloads.filter { $0.id == id }
       guard matches.count == 1, let item = matches.first, !item.isPrivate, let engine = item.profile,
         accessibleEngine(engine) else { throw ControlRefusal.not_found }
       profiles = available.filter { state.engineProfile($0) == engine }
-      let action: DownloadAction = handler == .pause_download ? .pause : handler == .resume_download ? .resume : .cancel
-      guard item.isChromiumDownload || item.id.hasPrefix("wk-download-") else { throw ControlRefusal.not_found }
-      guard item.allows(action) else { throw ControlRefusal.denied }
+      let action: DownloadAction = switch handler {
+      case .open_download: .open
+      case .reveal_download: .reveal
+      case .pause_download: .pause
+      case .resume_download: .resume
+      default: .cancel
+      }
+      guard item.allowsControl(action) else { throw ControlRefusal.denied }
       return .download(action, item)
     case .close_duplicates, .sleep_idle:
       return try bulk()
@@ -155,7 +164,9 @@ struct ControlPlan {
       values["dry_run"] = nil
       switch handler {
       case .delete_folder: values["operation"] = "folder.delete"
-      case .delete_group: values["operation"] = "group.delete"
+      case .delete_group:
+        values["operation"] = "group.delete"
+        values["preview"] = nil
       case .move_tab:
         values["operation"] = "tab.move"
         values["toWindow"] = values["window"]
@@ -168,6 +179,11 @@ struct ControlPlan {
         values["operation"] != "folder.delete" || handler == .delete_folder else { throw ControlRefusal.invalid_arguments }
       let direct = handler == .pin_tab || handler == .unpin_tab
       values["dryRun"] = .bool(args["dry_run"]?.bool ?? (!owner && !direct))
+      if handler == .delete_group, let group = state.groups[id] {
+        receipt["tabCount"] = JSONValue(group.tabIds.count)
+        receipt["name"] = .string(group.name)
+        if try changedPreview(group.tabIds, context: [id, group.name]) { values["dryRun"] = true }
+      }
       let request = JSONValue.object(values)
       profiles = try state.cliSidebarProfiles(request)
       return .sidebar(request)
@@ -245,6 +261,27 @@ struct ControlPlan {
     }
   }
 
+  mutating func changedPreview(_ ids: [String], context: [String] = []) throws -> Bool {
+    var identity = [[handler.rawValue] + context]
+    var rows = [JSONValue]()
+    for id in ids {
+      let item = try tab(id)
+      guard available.contains(item.profileId), available.contains(try window(item.windowId).profileId) else {
+        throw ControlRefusal.not_found
+      }
+      let title = item.customTitle ?? item.title
+      let profile = state.profiles[item.profileId]?.name ?? ""
+      identity.append([id, String(item.createdAt), item.windowId, item.profileId, profile, title, item.url])
+      rows.append(["id": .string(id), "windowId": .string(item.windowId), "profileId": .string(item.profileId),
+        "profile": .string(profile), "title": .string(title), "url": .string(item.url)])
+    }
+    let token = SHA256.hash(data: try JSONEncoder().encode(identity)).map { String(format: "%02x", $0) }.joined()
+    receipt["preview"] = .string(token)
+    receipt["blockedProfiles"] = JSONValue(blockedCount)
+    if handler != .delete_group { receipt["tabs"] = .array(rows) }
+    return args["preview"].map { $0.string != token } ?? false
+  }
+
   mutating func bulk() throws -> Work {
     let selected = try selector()
     let requested = args["window"]?.string
@@ -269,7 +306,9 @@ struct ControlPlan {
         ids.append(t.id)
       }
     }
-    let dry = args["dry_run"] != false
+    let changed = try changedPreview(ids)
+    let dry = changed || args["dry_run"] != false
+    if !dry { receipt["tabs"] = nil }
     receipt["dryRun"] = .bool(dry)
     receipt["ids"] = JSONValue(ids)
     if dry || ids.isEmpty { return .preview }

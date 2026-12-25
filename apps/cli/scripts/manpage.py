@@ -78,6 +78,8 @@ def entries(parser, path="", summary="Show help or print the version"):
         yield escape("--private: " + commands.TABLE["new_window"]["inputSchema"]["properties"]["private"]["description"])
     if path in ("bookmarks", "pins", "sidebar", "tab fill-form", "tab wait", "tab type", "tab evaluate", "tab console", "tab network", "tab capture-page", "tab capture-element", "tab pdf", "tab keys", "tab mouse"):
         yield escape(parser.description)
+    if path in ("downloads", "download open", "download reveal", "group delete", "tab close-duplicates", "tab sleep-idle"):
+        yield escape(commands.TABLE[parser.get_default("control_command")]["description"])
     if path == "start":
         yield escape("Wait up to 30 seconds. An open copy keeps its focus. Use --background to launch without taking focus.")
     if path in ("quit", "restart"):

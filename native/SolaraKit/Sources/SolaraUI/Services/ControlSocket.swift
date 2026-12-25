@@ -64,6 +64,7 @@ public final class ControlSocket {
   public var update: (String, String?) -> JSONObject = { _, _ in ["status": "unavailable"] }
   public var interruptions: (@escaping @MainActor (JSONObject) -> Void) -> Void = { $0([:]) }
   public var bugURL: (String) -> String? = { _ in nil }
+  public var downloadFile: ((DownloadAction, Download) -> Bool)?
   public var download: ((DownloadAction, String) -> Void)?
   public var reload: (String, Bool) -> Bool = { _, _ in false }
   private var keys = [String: String]()
@@ -328,7 +329,7 @@ public final class ControlSocket {
     if request.command == "_mcp_tools" {
       guard grant.registration != nil else { fail(.denied); return }
       let level = snapshot.profiles.values.map { policy.level(client: client, profile: $0, incognito: false) }.max() ?? .off
-      let tools = ControlHandler.allCases.filter { wire.enabled($0) && !$0.ownerOnly && $0.minimum <= level }
+      let tools = ControlHandler.allCases.filter { wire.enabled($0) && !$0.localOnly && !$0.ownerOnly && $0.minimum <= level }
       reply(request.id, c, result: ["tools": JSONValue(tools.map(\.rawValue))])
       return
     }
@@ -363,7 +364,10 @@ public final class ControlSocket {
     }
     guard let handler = ControlHandler(rawValue: request.command),
       let grant = policy.clients[client], grant.cap >= request.access else { fail(.denied); return }
-    if request.arguments["private"] != nil && client != "terminal" && client != "raycast" { fail(.denied); return }
+    let localClient = client == "terminal" || client == "raycast"
+    if !localClient && (handler.localOnly || request.arguments["private"] != nil) { fail(.denied); return }
+    if client == "raycast", [.delete_group, .close_duplicates, .sleep_idle].contains(handler),
+      request.arguments["dry_run"] == false, request.arguments["preview"] == nil { fail(.invalid_arguments); return }
     let available = Set(snapshot.profiles.values.filter {
       policy.level(client: client, profile: $0, incognito: false) >= request.access
     }.map(\.id))
@@ -458,9 +462,20 @@ public final class ControlSocket {
         let result = try plan.bookmarks(allowed: c.allowed)
         reply(request.id, c, result: result)
       case .downloads:
-        reply(request.id, c, result: plan.downloads())
+        let readOnly = snapshot.profiles.values.filter {
+          policy.level(client: client, profile: $0, incognito: false) < .act
+        }.map { snapshot.engineProfile($0.id) }
+        reply(request.id, c, result: plan.downloads(readOnlyEngines: Set(readOnly), canOpen: localClient))
       case .download(let action, let item):
-        guard let download, let store = workspace() else { throw ControlRefusal.denied }
+        guard let store = workspace() else { throw ControlRefusal.denied }
+        if action == .open || action == .reveal {
+          try store.sequence {
+            guard store.state == snapshot, c.allowed(), downloadFile?(action, item) == true else { throw ControlRefusal.denied }
+          }
+          reply(request.id, c, result: ["success": true, "id": .string(item.id)])
+          return
+        }
+        guard let download else { throw ControlRefusal.denied }
         try store.sequence {
           guard store.state == snapshot, c.allowed() else { throw ControlRefusal.denied }
           download(action, item.id)
@@ -512,7 +527,14 @@ public final class ControlSocket {
           for id in ids {
             guard c.allowed(), let tab = self.state()?.tabs[id], tab.profileId == snapshot.tabs[id]?.profileId,
               tab.windowId == snapshot.tabs[id]?.windowId, tab.lastActiveAt == snapshot.tabs[id]?.lastActiveAt else { continue }
-            if await sleep(id, c.allowed) { slept.append(id) }
+            let allowed: @MainActor () -> Bool = {
+              guard c.allowed(), let live = self.state(), let current = live.tabs[id] else { return false }
+              if handler == .sleep_tab { return true }
+              return current.url == snapshot.tabs[id]?.url && current.windowId == tab.windowId &&
+                current.profileId == tab.profileId && current.lastActiveAt == tab.lastActiveAt &&
+                live.windows[tab.windowId]?.activeTabIds[tab.profileId] != id && !live.inPinnedContainer(id)
+            }
+            if allowed(), await sleep(id, allowed) { slept.append(id) }
           }
           if handler == .sleep_tab && slept.isEmpty { self.reply(request.id, c, error: .denied); return }
           var result = plan.receipt
@@ -528,6 +550,7 @@ public final class ControlSocket {
           guard store.state == snapshot, c.allowed() else { throw ControlRefusal.denied }
           return try store.cliSidebar(args).object ?? [:]
         }
+        for (key, value) in plan.receipt where result[key] == nil { result[key] = value }
         result["success"] = true
         if result["dryRun"] != true { changed(snapshot, store.state, nil) }
         reply(request.id, c, result: .object(result))

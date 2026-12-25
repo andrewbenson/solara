@@ -80,7 +80,7 @@ Use `solara --help` to see what your installed version supports.
 | Bulk | `tab close-duplicates` and `tab sleep-idle [--minutes N]` accept `--window ID` and `--profile ID_OR_NAME`. The idle threshold defaults to 30 minutes. |
 | Sidebar | `sidebar edit OPERATION` accepts named fields, for example `sidebar edit tab.move --id A --to-window W`. The friendly group, folder and tab edits below remain available. Use the separate destructive commands `group delete ID [--window ID]` and `folder delete ID [--window ID]`. Dissolving a folder keeps its pins. |
 | Windows and profiles | `window new [--profile ID_OR_NAME | --private]`, `window close ID`, `window move TAB_ID WINDOW_ID`, `profile switch PROFILE [--window ID]`. |
-| Bookmarks and downloads | `bookmark add URL [--title TITLE] [--profile ID_OR_NAME]`, `bookmark rename ID TITLE`, `bookmark move ID PARENT_FOLDER_ID`, `bookmark remove ID`. Use folder IDs from `bookmarks` in the same bookmark catalog. Downloads show file names only. Use `download pause ID`, `download resume ID` or `download cancel ID`. |
+| Bookmarks and downloads | `bookmark add URL [--title TITLE] [--profile ID_OR_NAME]`, `bookmark rename ID TITLE`, `bookmark move ID PARENT_FOLDER_ID`, `bookmark remove ID`. Use folder IDs from `bookmarks` in the same bookmark catalog. Downloads show names, progress, available actions and web addresses. Use `download open ID`, `download reveal ID`, `download pause ID`, `download resume ID` or `download cancel ID`. Opening and showing files in Finder require Act and a finished file. Only Raycast and the owner's terminal can open a file because opening it can run a program. MCP cannot open downloads. MCP can show a finished file in Finder with Act. No local path is accepted or returned. |
 | Settings | Owner terminal only. Use `config list`, `config get KEY` or `config set KEY JSON_VALUE`. Quote strings as JSON, for example `solara config set appearance '"dark"'`. Use Read for lookup and Act for changes on both Terminal and the current profile. Only approved preferences are exposed. A file override reports `config.json` and leaves both the file and the underlying preference unchanged. |
 | Reports | Owner-only `bug` prints the app-built link without opening it. `--no-open` remains accepted. |
 
@@ -147,6 +147,9 @@ Developer requires separate approval for the app and profile. Page JavaScript ca
 - `solara tab close-duplicates` compares URLs within each window and profile and preserves pinned and active tabs.
   `solara tab sleep-idle --minutes N` uses the last activation time and checks sleep eligibility before discard.
   Both preview by default. Pass `--apply` to change the tabs.
+  To apply only what you reviewed, pass `--apply --preview TOKEN` with the preview field from the JSON dry run.
+  A changed list returns another dry run. Group deletion supports the same check and reports tabCount.
+  Raycast requires the token on all three operations.
 - `solara sidebar`, `solara group create|rename|delete`, `solara folder create|rename|delete`, and
   `solara tab move|pin|unpin|rename|reorder` arrange the sidebar (see below).
 - `solara skills install --target general|codex|claude-code|cursor|opencode [--target …] [--project]` installs the
@@ -177,6 +180,7 @@ change descriptions), and `id` for a newly created group or folder. Text prints 
 Use the IDs returned by `solara sidebar --json`. The following IDs are examples.
 
 ```sh
+solara sidebar --groups-only --json
 solara group create Research --color blue --tabs t_1 t_2
 solara folder create Tools --tabs t_3 t_4
 solara tab move t_5 --to-group g_1

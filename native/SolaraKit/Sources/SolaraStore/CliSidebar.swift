@@ -37,8 +37,8 @@ extension BrowserState {
     return planner.touched
   }
 
-  public func controlInventory(_ allowed: Set<String>) throws -> JSONValue {
-    try CliSidebarPlan(state: self, request: ["operation": "sidebar.list"]).inventory(allowed)
+  public func controlInventory(_ allowed: Set<String>, groupsOnly: Bool = false) throws -> JSONValue {
+    try CliSidebarPlan(state: self, request: ["operation": "sidebar.list"]).inventory(allowed, groupsOnly: groupsOnly)
   }
 }
 
@@ -319,7 +319,7 @@ private final class CliSidebarPlan {
     return CliSidebarMutation(commands: [Command("placeTabs", [JSONValue([id]), placement])], description: "Move tab \(id) \(anchors[0]) tab \(anchorId)")
   }
 
-  func inventory(_ allowed: Set<String>? = nil) throws -> JSONValue {
+  func inventory(_ allowed: Set<String>? = nil, groupsOnly: Bool = false) throws -> JSONValue {
     func included(_ id: String) -> Bool { allowed?.contains(id) ?? true }
     let profiles = state.profiles.values.filter { included($0.id) && !Ids.isIncognitoProfile($0.id) }
     let windows = state.windowOrder.compactMap { state.windows[$0] }.filter { !$0.incognito && !$0.isSmall && !Ids.isIncognitoProfile($0.profileId) && included($0.profileId) && state.profiles[$0.profileId] != nil }
@@ -327,6 +327,20 @@ private final class CliSidebarPlan {
     let tabs = windows.flatMap { $0.tabIds }.compactMap { state.tabs[$0] }.filter { !Ids.isIncognitoProfile($0.profileId) && included($0.profileId) && state.profiles[$0.profileId] != nil }
     let tabIds = Set(tabs.map(\.id))
     let groups = state.groups.values.filter { windowIds.contains($0.windowId) && !Ids.isIncognitoProfile($0.profileId) && included($0.profileId) && state.profiles[$0.profileId] != nil }
+    if groupsOnly {
+      let members = Set(groups.flatMap(\.tabIds)).intersection(tabIds)
+      let groupRows: [JSONValue] = groups.map { group in
+        let ids = group.tabIds.filter(members.contains)
+        return ["id": .string(group.id), "windowId": .string(group.windowId), "profileId": .string(group.profileId),
+          "name": .string(group.name), "color": JSONValue(group.color), "tabIds": JSONValue(ids), "tabCount": JSONValue(ids.count)]
+      }
+      let memberRows: [JSONValue] = tabs.filter { members.contains($0.id) }.map { tab in
+        ["id": .string(tab.id), "windowId": .string(tab.windowId), "profileId": .string(tab.profileId),
+          "title": .string(tab.customTitle ?? tab.title), "url": .string(tab.url)]
+      }
+      let profileRows: [JSONValue] = profiles.map { ["id": .string($0.id), "name": .string($0.name)] }
+      return ["groups": .array(groupRows), "tabs": .array(memberRows), "profiles": .array(profileRows)]
+    }
     var folders: [JSONValue] = []
     var seen = Set<String>()
     for tab in tabs {

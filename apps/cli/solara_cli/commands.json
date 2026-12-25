@@ -29,8 +29,8 @@
     "access": "read",
     "result": "sidebar",
     "title": "List sidebar",
-    "description": "List normal-profile sidebar IDs and membership. Tab IDs are Solara IDs. Pins include url and homeUrl. Parked pins have parked=true and no live tab ID. Sidebar lists them under parkedPins.",
-    "inputSchema": {"type": "object", "properties": {}, "required": [], "additionalProperties": false},
+    "description": "List normal-profile sidebar IDs and membership. Use groups_only for groups, exact tab counts and their member tabs. Tab IDs are Solara IDs. Pins include url and homeUrl. Parked pins have parked=true and no live tab ID. Sidebar lists them under parkedPins.",
+    "inputSchema": {"type": "object", "properties": {"groups_only": {"type": "boolean"}}, "required": [], "additionalProperties": false},
     "annotations": {"title": "List sidebar", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
   },
   {
@@ -138,12 +138,13 @@
     "access": "act",
     "result": "receipt",
     "title": "Delete group",
-    "description": "Delete a sidebar group and close its tabs. Preview by default except for the owner terminal; requires --allow-actions.",
+    "description": "Delete a sidebar group and close its tabs. The preview includes tabCount and a preview token. Preview by default except for the owner terminal; requires --allow-actions.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "id": {"type": "string", "minLength": 1, "maxLength": 256},
         "windowId": {"type": "string", "minLength": 1, "maxLength": 256},
+        "preview": {"type": "string", "minLength": 64, "maxLength": 64, "description": "Apply only if the preview token still matches, otherwise return a fresh dry run."},
         "dry_run": {"type": "boolean"}
       },
       "required": ["id"],
@@ -263,7 +264,7 @@
     "access": "read",
     "result": "downloads",
     "title": "List downloads",
-    "description": "List downloads.",
+    "description": "List downloads newest first with progress, available actions and web addresses.",
     "inputSchema": {"type": "object", "properties": {"profile": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": [], "additionalProperties": false},
     "annotations": {"title": "List downloads", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
   },
@@ -423,12 +424,13 @@
     "access": "act",
     "result": "receipt",
     "title": "Close duplicates",
-    "description": "Close duplicates.",
+    "description": "Preview duplicate tabs and close them with a matching preview token or an unconditional apply.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "profile": {"type": "string", "minLength": 1, "maxLength": 256},
         "window": {"type": "string", "minLength": 1, "maxLength": 256},
+        "preview": {"type": "string", "minLength": 64, "maxLength": 64, "description": "Apply only if the preview token still matches, otherwise return a fresh dry run."},
         "dry_run": {"type": "boolean", "default": true}
       },
       "required": [],
@@ -443,12 +445,13 @@
     "access": "act",
     "result": "receipt",
     "title": "Sleep idle",
-    "description": "Sleep idle.",
+    "description": "Preview idle tabs and put them to sleep with a matching preview token or an unconditional apply.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "profile": {"type": "string", "minLength": 1, "maxLength": 256},
         "window": {"type": "string", "minLength": 1, "maxLength": 256},
+        "preview": {"type": "string", "minLength": 64, "maxLength": 64, "description": "Apply only if the preview token still matches, otherwise return a fresh dry run."},
         "dry_run": {"type": "boolean", "default": true},
         "minutes": {"type": "number", "exclusiveMinimum": 0, "default": 30}
       },
@@ -581,6 +584,29 @@
     "description": "Remove bookmark.",
     "inputSchema": {"type": "object", "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["id"], "additionalProperties": false},
     "annotations": {"title": "Remove bookmark", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}
+  },
+  {
+    "name": "open_download",
+    "cli": "download open",
+    "localOnly": true,
+    "socket": true,
+    "access": "act",
+    "result": "receipt",
+    "title": "Open download",
+    "description": "Open a finished download by ID using the same checks as Solara. Only Raycast and the owner's terminal can open a file because opening it can run a program. MCP cannot open downloads.",
+    "inputSchema": {"type": "object", "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["id"], "additionalProperties": false},
+    "annotations": {"title": "Open download", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true}
+  },
+  {
+    "name": "reveal_download",
+    "cli": "download reveal",
+    "socket": true,
+    "access": "act",
+    "result": "receipt",
+    "title": "Reveal download",
+    "description": "Show a finished download by ID in Finder.",
+    "inputSchema": {"type": "object", "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["id"], "additionalProperties": false},
+    "annotations": {"title": "Reveal download", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true}
   },
   {
     "name": "pause_download",

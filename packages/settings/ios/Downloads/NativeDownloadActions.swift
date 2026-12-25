@@ -46,7 +46,7 @@ enum NativeDownloadActions {
     for download in state.downloads where openWhenDone.contains(download.id) {
       if download.isDownloading { active.insert(download.id) }
       else if allowOpen, (!download.isPrivate || current.windows.values.contains { current.downloadVisible(download, in: $0) }),
-        download.allows(.open, fileExists: fileExists(download)) { open(download.path) }
+        download.allows(.open, fileExists: fileExists(download)) { _ = performFile(.open, download: download) }
     }
     openWhenDone = active
   }
@@ -86,11 +86,7 @@ enum NativeDownloadActions {
   private static func perform(_ action: DownloadAction, target: Target) {
     guard let download = target.download, download.allows(action, fileExists: fileExists(download)) else { return }
     switch action {
-    case .open: open(download.path)
-    case .reveal:
-      if ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] != "1" {
-        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: download.path)])
-      }
+    case .open, .reveal: _ = performFile(action, download: download)
     case .trash:
       do { try FileManager.default.trashItem(at: URL(fileURLWithPath: download.path), resultingItemURL: nil) }
       catch { return }
@@ -120,9 +116,17 @@ enum NativeDownloadActions {
     download.state == "finished" && !download.path.isEmpty && FileManager.default.fileExists(atPath: download.path)
   }
 
-  private static func open(_ path: String) {
-    guard ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] != "1" else { return }
-    NSWorkspace.shared.open(URL(fileURLWithPath: path))
+  static func performFile(_ action: DownloadAction, download: Download) -> Bool {
+    guard NativeStoreHandle.ownsWorkspace, download.allows(action, fileExists: fileExists(download)),
+      ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] != "1" else { return false }
+    let url = URL(fileURLWithPath: download.path)
+    switch action {
+    case .open: return NSWorkspace.shared.open(url)
+    case .reveal:
+      NSWorkspace.shared.activateFileViewerSelecting([url])
+      return true
+    default: return false
+    }
   }
 
   private static func showPage(_ windowId: String) {

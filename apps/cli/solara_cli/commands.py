@@ -29,7 +29,7 @@ def tools(allow_actions=False, *, developer=False):
     for name, row in TABLE.items():
         if not row["socket"]:
             continue
-        if row.get("ownerOnly") or row["access"] not in visible:
+        if row.get("ownerOnly") or row.get("localOnly") or row["access"] not in visible:
             continue
         tool = deepcopy({key: row[key] for key in ("name", "title", "description", "inputSchema", "annotations")})
         for key in row.get("localArguments", ()):

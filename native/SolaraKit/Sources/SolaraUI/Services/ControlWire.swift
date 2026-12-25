@@ -101,7 +101,7 @@ struct ControlWire {
     handlers = catalog.filter { ControlHandler(rawValue: $0.key) != nil || Self.appCommands[$0.key] != nil }
     for handler in ControlHandler.allCases {
       guard let row = handlers[handler.rawValue], row["socket"] == true || (handler.pageTool && row["socket"] == false), row["ownerOnly"] == (handler.ownerOnly ? true : nil),
-        row["access"]?.string == handler.minimum.rawValue else { throw ControlRefusal.unsupported }
+        row["localOnly"] == (handler.localOnly ? true : nil), row["access"]?.string == handler.minimum.rawValue else { throw ControlRefusal.unsupported }
     }
     for name in ["current_url", "current_text"] {
       guard let row = catalog[name], row["access"] == "read", row["ownerOnly"] == nil,

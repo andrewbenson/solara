@@ -5,7 +5,7 @@ import SolaraStore
 
 extension ControlPlan {
   func listing(_ allowed: Set<String>, blocked: Int, history: (String) -> [HistoryEntry]) throws -> JSONValue {
-    let inventory: JSONValue = handler == .search_history ? [:] : try state.controlInventory(allowed)
+    let inventory: JSONValue = handler == .search_history ? [:] : try state.controlInventory(allowed, groupsOnly: handler == .list_sidebar && args["groups_only"] == true)
     var result: JSONObject = ["blockedProfiles": JSONValue(blocked)]
     func rows(_ key: String) -> [JSONValue] { inventory[key]?.array ?? [] }
     func collection(_ key: String, _ items: [JSONValue]) -> JSONValue {

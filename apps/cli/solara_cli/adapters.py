@@ -7,7 +7,9 @@ from urllib.parse import urlsplit
 from solara_cli import commands, control, inventory, sidebar, tab_memory, terminal
 from solara_cli.endpoint import data_root
 
-RAYCAST = {"search_history", "list_bookmarks", "list_tabs", "list_profiles", "activate_tab", "close_tab", "reload_tab", "switch_profile", "open_tab", "new_window"}
+RAYCAST = {"search_history", "list_bookmarks", "list_tabs", "list_profiles", "activate_tab", "close_tab", "reload_tab", "switch_profile", "open_tab", "new_window",
+           "list_downloads", "open_download", "reveal_download", "pause_download", "resume_download", "cancel_download",
+           "list_sidebar", "sidebar_edit", "delete_group", "close_duplicates", "sleep_idle"}
 COLLECTIONS = {"tabs", "windows", "profiles", "history", "pins", "matches", "bookmarks", "downloads"}
 
 
@@ -113,6 +115,8 @@ def register(actions, existing, groups):
             parser.add_argument("--no-open", action="store_true", help="print only (the default)")
         if spelling in ("group delete", "folder delete"):
             parser.add_argument("--window", "--window-id", dest="windowId")
+        if spelling == "group delete":
+            parser.add_argument("--preview")
         bind(parser, row)
     edit = commands.TABLE["sidebar_edit"]
     if edit["socket"]:
@@ -145,6 +149,8 @@ def arguments_for(row, args):
         raise ValueError()
     result = {key: values[key] for key in fields if values.get(key) is not None}
     commands.validate(result, schema)
+    if row["name"] in ("open_download", "reveal_download") and ("/" in result["id"] or "\\" in result["id"]):
+        raise ValueError()
     if "url" in result:
         web_url(result["url"])
     if row["name"] == "config_set":
@@ -254,6 +260,10 @@ def run(args):
             arguments = arguments_for(row, args)
         except (ValueError, RecursionError, control.ControlError):
             raise control.ControlError("invalid_arguments") from None
+        if args.raycast and name == "sidebar_edit" and arguments.get("operation") != "group.rename":
+            raise control.ControlError("denied")
+        if args.raycast and name in ("delete_group", "close_duplicates", "sleep_idle") and args.apply and "preview" not in arguments:
+            raise control.ControlError("denied")
         result = control.call(name, arguments, data_root(args.data_dir), raycast=args.raycast)
         try:
             text = format_result(row["result"], result, args)

@@ -1,6 +1,6 @@
 # Solara for Raycast
 
-Find pages in Solara, switch profiles, or open a window from Raycast on macOS.
+Find pages, manage downloads and tab groups, or clean up open tabs in Solara from Raycast on macOS.
 
 ## Set up
 
@@ -17,9 +17,20 @@ Raycast starts at Read. For changes, set both Raycast and the intended profile t
 | Search Bookmarks | Search titles, addresses and folder paths. Return opens the page in its original profile. ⇧⌘C copies its address. |
 | Search Solara | Search open tabs, bookmarks and history together. Return switches to an open tab or opens the page. Choose Search for to use Solara’s search engine, or Open for a web address. |
 | Search Profiles | Filter by name. Return switches profiles. ⌘↵ opens a window for that profile. ⌘R refreshes the list. |
+| Downloads | Search newest first. See progress, pause, resume or cancel a transfer. Open a finished file, show it in Finder or press ⇧⌘C to copy a web address. ⌘R refreshes the list. |
+| Tab Groups | Find a group by name or profile. See its color and tab count. Return shows the tabs, then Return switches to one. Rename Group changes its name. Delete Group confirms how many tabs will close. |
+| Clean up Tabs | Review duplicate tabs to close or tabs idle for 30 minutes to put to sleep. Confirm the full list to continue. If it changes, review it again. |
 | New Tab | Leave empty for a blank tab, enter an HTTP(S) address or search with the profile’s engine. Brings Solara forward. |
 | New Window | Open a normal window in the focused window’s profile (otherwise the default), or specify a profile name or unique prefix. |
 | New Private Window | Bring Solara forward with one empty private window. Raycast and the default normal profile both need Act. |
+
+## Downloads and tab cleanup
+
+Read lists downloads and groups. Opening a file, showing it in Finder, controlling transfers, switching tabs, editing groups and previewing or applying cleanup need Act. All profiles sharing download data must allow the requested level. Only Raycast and the owner's terminal can open a file because opening it can run a program. MCP cannot open downloads. MCP can show a finished file in Finder with Act.
+
+Downloads updates while transfers are running. Only available actions appear. Solara checks the file again when you open it. Raycast receives no local path and has no delete-file action.
+
+Clean up Tabs compares addresses within each window and profile. Active and pinned tabs stay put. Solara checks again before putting each tab to sleep and may skip a busy page.
 
 ## Search and privacy
 

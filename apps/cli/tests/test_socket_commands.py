@@ -58,6 +58,8 @@ CASES = {
     "delete_folder": ("folder delete F", dict(id="F")),
     "move_bookmark": ("bookmark move B F", dict(id="B", parent="F")),
     "rename_bookmark": ("bookmark rename B Cats", dict(id="B", title="Cats")),
+    "open_download": ("download open D", dict(id="D")),
+    "reveal_download": ("download reveal D", dict(id="D")),
     "pause_download": ("download pause D", dict(id="D")),
     "resume_download": ("download resume D", dict(id="D")),
     "remove_bookmark": ("bookmark remove B", dict(id="B")),
@@ -315,6 +317,14 @@ class SocketCommands(Peer):
             connect.assert_not_called()
         self.serve(lambda _: {"result": {"success": True, "id": "hidden"}})
         self.assertEqual(self.invoke("window new --private --json")[:2], (2, ""))
+
+    def test_raycast_limits_sidebar_and_requires_review(self):
+        with patch("solara_cli.control.call", side_effect=AssertionError):
+            for action in ("folder rename F Name --apply", "tab pin T", "group create Name",
+                           "group delete G --apply", "tab close-duplicates --apply", "tab sleep-idle --apply",
+                           "download open /tmp/file", "download reveal D --path file"):
+                with self.subTest(action=action):
+                    self.assertEqual(self.invoke("--raycast " + action + " --json")[0], 2)
 
     def test_raycast_requires_its_socket(self):
         with patch("socket.socket.connect") as connect:

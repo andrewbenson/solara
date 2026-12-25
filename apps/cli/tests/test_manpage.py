@@ -52,6 +52,19 @@ class Manual(unittest.TestCase):
             self.assertIn(level, entry)
             self.assertNotIn("legacy access", entry)
 
+    def test_downloads_and_guarded_previews(self):
+        skill = (Path(cli.__file__).parent / "skill" / "SKILL.md").read_text()
+        for text in (self.entries["solara download open"], skill, commands.TABLE["open_download"]["description"]):
+            self.assertIn("Only Raycast and the owner's terminal", text.replace(r"\(aq", "'"))
+            self.assertIn("MCP cannot open downloads", text)
+        for verb in ("open", "reveal"):
+            command = "solara download " + verb
+            self.assertIn("Act", self.entries[command])
+            self.assertIn(command + " DOWNLOAD_ID", skill)
+            self.assertEqual(set(commands.TABLE[verb + "_download"]["inputSchema"]["properties"]), {"id"})
+        for command in ("tab close-duplicates", "tab sleep-idle", "group delete"):
+            self.assertIn("--preview", self.entries["solara " + command])
+
     def test_private_window_guidance(self):
         row = commands.TABLE["new_window"]
         entry = self.entries["solara window new"]

@@ -99,7 +99,7 @@ struct MCPTests {
     let read = try await request(a, "tools/list")
     let act = try await request(b, "tools/list")
     #expect(read["tools"]?.array?.count == 16)
-    #expect(act["tools"]?.array?.count == 45)
+    #expect(act["tools"]?.array?.count == 46)
     func properties(_ list: JSONValue, _ name: String) throws -> JSONObject {
       let tool = try #require(list["tools"]?.array?.first { $0["name"] == .string(name) })
       return try #require(tool["inputSchema"]?["properties"]?.object)
@@ -149,7 +149,14 @@ struct MCPTests {
     }
     try server.refresh()
     let developer = try await request(b, "tools/list")
-    #expect(developer["tools"]?.array?.count == 50)
+    #expect(developer["tools"]?.array?.count == 51)
+    for list in [act, developer] {
+      #expect(list["tools"]?.array?.contains { $0["name"] == "open_download" } == false)
+      #expect(list["tools"]?.array?.contains { $0["name"] == "reveal_download" } == true)
+    }
+    let refusedOpen = try await request(b, "tools/call", "open_download", arguments: ["id": "saved"])
+    #expect(refusedOpen["isError"] == true)
+    #expect(refusedOpen.text().contains("Update Solara and the command to matching versions."))
     let hints = try #require(developer["tools"]?.array?.first { $0["name"] == "wait_tab" }?["annotations"])
     #expect(hints["readOnlyHint"] == false && hints["destructiveHint"] == true && hints["idempotentHint"] == false)
     #expect(try properties(developer, "wait_tab")["visible"] != nil)

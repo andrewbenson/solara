@@ -288,3 +288,113 @@ test("a grant swap during the first page cannot cache a revoked profile", async 
   }));
   await assert.rejects(load(client, "bookmarks", ""), /Profile access changed/);
 });
+
+test("downloads keep Solara order and send only the listed ID for file and transfer actions", async (t) => {
+  const downloads = [
+    { id: "D2", state: "downloading", received: 5, total: 10, actions: ["pause", "cancel"] },
+    { id: "D1", state: "finished", actions: ["open", "reveal"], url: "https://cats.invalid/" },
+  ];
+  const { client, requests } = await peer(t, (name) => ({
+    result: name === "list_downloads" ? { downloads, blockedProfiles: 2 } : { success: true },
+  }));
+  assert.deepEqual(await client.downloads(), { downloads, blockedProfiles: 2 });
+  for (const verb of ["open", "reveal"]) await client.download(verb, "D1");
+  for (const verb of ["pause", "resume", "cancel"]) await client.download(verb, "D2");
+  await assert.rejects(client.download("trash", "D1"));
+  await assert.rejects(client.download("open", "/tmp/file"));
+  assert.deepEqual(requests, [
+    ["list_downloads", {}],
+    ["open_download", { id: "D1" }],
+    ["reveal_download", { id: "D1" }],
+    ["pause_download", { id: "D2" }],
+    ["resume_download", { id: "D2" }],
+    ["cancel_download", { id: "D2" }],
+  ]);
+});
+
+test("group deletion uses the command count and returns a new preview on a race", async (t) => {
+  const first = "a".repeat(64);
+  const second = "b".repeat(64);
+  let calls = 0;
+  const { client, requests } = await peer(t, (name) => {
+    if (name === "list_sidebar")
+      return {
+        result: {
+          groups: [{ id: "G", tabCount: 1 }],
+          tabs: [],
+          windows: [],
+          folders: [],
+          profiles: [],
+          blockedProfiles: 1,
+        },
+      };
+    if (name === "sidebar_edit") return { result: { success: true, dryRun: false } };
+    calls++;
+    return {
+      result: {
+        success: true,
+        dryRun: calls < 3,
+        tabCount: calls === 1 ? 2 : 3,
+        preview: calls === 1 ? first : second,
+      },
+    };
+  });
+  assert.equal((await client.groups()).groups[0].tabCount, 1);
+  await client.renameGroup("G", "--apply");
+  const plan = await client.deleteGroup("G");
+  assert.equal(plan.tabCount, 2);
+  const changed = await client.deleteGroup("G", plan.preview);
+  assert.equal(changed.dryRun, true);
+  assert.equal(changed.tabCount, 3);
+  assert.equal(calls, 2);
+  assert.equal((await client.deleteGroup("G", changed.preview)).dryRun, false);
+  assert.deepEqual(requests, [
+    ["list_sidebar", { groups_only: true }],
+    ["sidebar_edit", { operation: "group.rename", id: "G", name: "--apply", dry_run: false }],
+    ["delete_group", { id: "G", dry_run: true }],
+    ["delete_group", { id: "G", dry_run: false, preview: first }],
+    ["delete_group", { id: "G", dry_run: false, preview: second }],
+  ]);
+});
+
+for (const verb of ["close-duplicates", "sleep-idle"]) {
+  test(verb + " sends only a confirmed preview and never retries a changed set", async (t) => {
+    const token = "a".repeat(64);
+    let calls = 0;
+    const { client, requests } = await peer(t, () => {
+      calls++;
+      const id = calls === 1 ? "T" : "U";
+      return {
+        result: {
+          success: true,
+          dryRun: true,
+          preview: calls === 1 ? token : "b".repeat(64),
+          ids: [id],
+          tabs: [{ id }],
+          blockedProfiles: 1,
+        },
+      };
+    });
+    const plan = await client.cleanup(verb);
+    assert.deepEqual(plan.tabs, [{ id: "T" }]);
+    assert.equal(plan.blockedProfiles, 1);
+    await assert.rejects(client.cleanup(verb, ""));
+    const changed = await client.cleanup(verb, plan.preview);
+    assert.equal(changed.dryRun, true);
+    assert.deepEqual(changed.tabs, [{ id: "U" }]);
+    const defaults = verb === "sleep-idle" ? { minutes: 30 } : {};
+    const command = verb.replace("-", "_");
+    assert.deepEqual(requests, [
+      [command, { ...defaults, dry_run: true }],
+      [command, { ...defaults, dry_run: false, preview: token }],
+    ]);
+  });
+}
+
+test("missing or incomplete tab previews fail closed", async (t) => {
+  const { client, requests } = await peer(t, () => ({
+    result: { success: true, dryRun: true, preview: "c".repeat(64), ids: ["T", "U"], tabs: [{ id: "T" }] },
+  }));
+  await assert.rejects(client.cleanup("close-duplicates"), /Incomplete/);
+  assert.equal(requests.length, 1);
+});

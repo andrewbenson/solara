@@ -227,6 +227,16 @@ func expectedReplayStateWithClosedWindowPresentation(_ json: JSONValue) -> JSONO
         for key in ["selection", "selectionAnchors", "windowUi"] { stateObject.removeValue(forKey: key) }
         let state = JSONValue.object(stateObject)
         var expectedState = expectedReplayStateWithClosedWindowPresentation(json)
+        if name == "toggleTabLayout", let target = json["command"]?["args"]?.array?.first?.string,
+           var windows = expectedState["windows"]?.object, windows[target] != nil {
+          let previous = json["before"]?["settings"]?["tabLayout"]?.string ?? "sidebar"
+          for (id, value) in windows where id != target && value["kind"] != "small" && value["tabLayout"]?.string == nil {
+            guard var window = value.object else { continue }
+            window["tabLayout"] = .string(previous)
+            windows[id] = .object(window)
+          }
+          expectedState["windows"] = .object(windows)
+        }
         if name == "hydrate", var settings = expectedState["settings"]?.object {
           if settings["showTabNumberHints"] == nil { settings["showTabNumberHints"] = true }
           if settings["loadAllProfilesAtLaunch"] == nil { settings["loadAllProfilesAtLaunch"] = false }

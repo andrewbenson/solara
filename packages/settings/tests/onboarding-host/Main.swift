@@ -147,6 +147,10 @@ struct HostRegressionTests {
       expect(adapter.resolveWindowId(nil) == "onboarding-window", "the mounted host must bind when its window arrives")
       expect(adapter.resolveWindowId("other") == nil, "a different window must never resolve")
       expect(adapter.windowTabLayout(nil) == "top", "window layout overrides settings")
+      adapter.setWindowTabLayout("onboarding-window", "sidebar")
+      expect(ready.state.windows["onboarding-window"]?.tabLayout == nil, "a preview equal to the setting must leave the window following it")
+      adapter.setWindowTabLayout("onboarding-window", "top")
+      expect(ready.state.windows["onboarding-window"]?.tabLayout == "top", "a differing preview applies to this window")
       expect(adapter.profileColor("onboarding-window") == .plum, "profile color comes from Store")
       expect(adapter.pinnedHosts("onboarding-window") == ["notion.so", "figma.com", "youtube.com"],
         "standalone, grouped and parked pins use normalized hosts")

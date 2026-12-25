@@ -183,6 +183,13 @@ extension Session {
         next.windows[window.id] = window
       }
     }
+    if !remote && patch.contains("tabLayout") {
+      for original in next.windows.values where original.tabLayout != nil {
+        var window = original
+        window.tabLayout = nil
+        next.windows[window.id] = window
+      }
+    }
     next.settings = next.settings.updated(patch, fromSync: fromSync)
     set(next)
   }

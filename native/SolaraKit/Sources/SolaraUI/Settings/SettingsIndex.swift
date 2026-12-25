@@ -89,7 +89,7 @@ public struct SettingsIndex: Sendable {
           Row(key: "openLinksFrom", title: "Open links from other apps in", keywords: ["little solara", "little \(cli)", "external links", "mini window", "discord", "slack", "mail"]),
           Row(key: "littleSolaraGlobalShortcut", title: "Open Little \(app) from any app", keywords: ["global", "hotkey", "shortcut"]),
           Row(key: "littleSolaraGestures", title: "Little \(app) trackpad gestures",
-            description: "Swipe back with no history to close. Spread on the bar to open in \(app). Pinch on the page to zoom.",
+            description: "Swipe back with no history to close. Spread on the bar to open in \(app).",
             keywords: ["swipe", "spread", "pinch", "zoom"]),
           Row(key: "littleSolaraNewTabLinks", title: "Open new-tab links from Little \(app) in", keywords: ["little solara", "little \(cli)", "target blank", "new tab", "links", "mini window"]),
         ]),

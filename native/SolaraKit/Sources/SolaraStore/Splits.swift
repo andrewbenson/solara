@@ -412,7 +412,13 @@ extension Session {
       set(next)
       return
     }
-    let tabLayout = (w.tabLayout ?? next.settings.string("tabLayout") ?? "sidebar") == "sidebar" ? "top" : "sidebar"
+    let followed = next.settings.string("tabLayout") ?? "sidebar"
+    for original in state.windows.values where original.id != windowId && !original.isSmall && original.tabLayout == nil {
+      var window = original
+      window.tabLayout = followed
+      next.windows[original.id] = window
+    }
+    let tabLayout = (w.tabLayout ?? followed) == "sidebar" ? "top" : "sidebar"
     w.tabLayout = tabLayout
     next.windows[windowId] = w
     next.settings = next.settings.choosing(["tabLayout": .string(tabLayout)])

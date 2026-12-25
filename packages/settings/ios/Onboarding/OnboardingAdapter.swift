@@ -293,7 +293,8 @@ final class OnboardingAdapter: OnboardingServices {
   func setWindowTabLayout(_ windowId: String, _ layout: String) {
     guard windowId == self.windowId, let store = workspace,
       currentWindow(in: store, state: store.displayState) != nil else { return }
-    writePreview(Command("setWindowLayout", [.string(windowId), .string(layout)]), in: store)
+    let follows = layout == (store.displayState.settings.string("tabLayout") ?? "sidebar")
+    writePreview(Command("setWindowLayout", [.string(windowId), follows ? .null : .string(layout)]), in: store)
   }
 
   func previewSettings(_ patch: JSONObject) { settings.update(patch, fromSync: true) }

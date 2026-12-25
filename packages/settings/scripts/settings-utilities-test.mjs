@@ -205,9 +205,9 @@ try {
       assert.equal((await writes("layout", { layout })).direct, true);
       const state = await nativeState();
       assert.equal(state.settings.tabLayout, layout);
-      assert.deepEqual(windowOverrides(state), overrides);
+      assert.ok([...windowOverrides(state).values()].every((own) => own === null));
       if (process.env.SOLARA_NATIVE_WINDOW_LAYOUT === "1") {
-        const expected = [[window.id, layout], [ids.lastInherited, layout], [ids.explicitTop, "top"], [ids.explicitSidebar, "sidebar"]];
+        const expected = [[window.id, layout], [ids.lastInherited, layout], [ids.explicitTop, layout], [ids.explicitSidebar, layout]];
         await until(async () => Promise.all(expected.map(async ([windowId]) => {
           const { windows } = await app.snapshot({ windowId, fields: ["windows.shell"] });
           const chrome = await app.probe("window.caption", { windowId }).catch(error => {

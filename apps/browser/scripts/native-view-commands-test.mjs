@@ -1,3 +1,5 @@
+import { acceptanceProbe } from "../../../scripts/lib/acceptance-probe.mjs";
+import { isDeepStrictEqual } from "node:util";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -100,8 +102,8 @@ try {
   }
 
   for (const [mode, name] of [["dark", "NSAppearanceNameDarkAqua"], ["light", "NSAppearanceNameAqua"], ["auto", "auto"]]) {
-    const { result } = await step(`setAppearance ${mode}`, () => menu("w1", "setAppearance", mode), (_, s) => s.settings.appearance === mode);
-    assert.equal(result.appearance, name, `setAppearance ${mode}: Swift applied ${name} through the menu command`);
+    await step(`setAppearance ${mode}`, () => menu("w1", "setAppearance", mode), (_, s) => s.settings.appearance === mode);
+    await until(`Swift applied ${name}`, async () => (await menu("w1", "setAppearance", "sepia")).appearance === name);
     const checked = (await viewRow("Appearance"))?.items.filter((row) => row.checked).map((row) => row.title);
     assert.deepEqual(checked, [{ dark: "Dark", light: "Light", auto: "Automatic" }[mode]]);
   }
@@ -153,11 +155,11 @@ try {
 
   await menu(small, "closeWindow");
   await until("Little Solara closed", (s) => !s.windows[small]);
-  await app.probe("page.driver", { action: "closeWindow", windowId: "w1" });
+  await acceptanceProbe(() => app).closeWindow("w1");
   await until("every browser window closed", (s) => Object.keys(s.windows).length === 0);
   await step("with no window, toggleFullUrl still flips the setting", () => menu("", "toggleFullUrl"), flipped("showFullUrl"));
   await unchanged("with no window, toggleSidebar is handled natively and does nothing", () => menu("", "toggleSidebar"),
-    (b, a) => Object.keys(a.windows).length === 0 && JSON.stringify(a.settings) === JSON.stringify(b.settings));
+    (b, a) => Object.keys(a.windows).length === 0 && isDeepStrictEqual(a.settings, b.settings));
 
   writeFileSync(join(output, "result.json"), JSON.stringify({ passed: true, checks: evidence.map((e) => e.label) }, null, 2));
   console.log(`${evidence.length}/${evidence.length} passed`);

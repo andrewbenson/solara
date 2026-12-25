@@ -167,8 +167,8 @@ extension Session {
     case "setWindowSidebar": try setWindowSidebar(try a.requireString(0), a.object(1))
     case "setWindowLayout":
       let id = try a.requireString(0)
-      let layout = try a.requireString(1)
-      guard layout == "sidebar" || layout == "top", var window = state.windows[id] else { throw CommandError("setWindowLayout: invalid window or layout") }
+      let layout: String? = try a.raw(1)?.isNull == true ? nil : a.requireString(1)
+      guard layout == nil || layout == "sidebar" || layout == "top", var window = state.windows[id] else { throw CommandError("setWindowLayout: invalid window or layout") }
       window.tabLayout = layout
       update { $0.windows[id] = window }
     case "omniboxCommand": result = omniboxCommand(try a.requireString(0), try a.requireString(1))

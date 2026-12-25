@@ -239,16 +239,16 @@ import Testing
 
     #expect(s.state.settings.string("tabLayout") == "top")
     #expect(s.state.windows[inherited]?.tabLayout == nil)
-    #expect(s.state.windows[explicitTop]?.tabLayout == "top")
+    #expect(s.state.windows[explicitTop]?.tabLayout == nil)
     #expect(s.state.windows[privateWindow]?.incognito == true)
     #expect(s.state.windows[privateWindow]?.tabLayout == nil)
     #expect(s.state.windows[little]?.isSmall == true)
     #expect(s.state.windows[little]?.tabLayout == nil)
-    #expect(s.state.windows[explicitSidebar]?.tabLayout == "sidebar")
+    #expect(s.state.windows[explicitSidebar]?.tabLayout == nil)
     #expect(s.state.windows[lastInherited]?.tabLayout == nil)
   }
 
-  @MainActor @Test func choosingTheCurrentDefaultPreservesDifferingOverrides() throws {
+  @MainActor @Test func choosingTheCurrentDefaultBringsBackWindowsWithTheirOwnLayout() throws {
     let s = store()
     let inherited = try #require(try s.dispatch(Command("createWindow", [[:]])).result?.string)
     let top = try #require(try s.dispatch(Command("createWindow", [[:]])).result?.string)
@@ -260,18 +260,17 @@ import Testing
     }
 
     #expect(s.state.settings.string("tabLayout") == "sidebar")
-    #expect(s.state.windows[top]?.tabLayout == "top")
+    #expect(s.state.windows[top]?.tabLayout == nil)
     #expect(s.state.windows[inherited]?.tabLayout == nil)
   }
 
-  @MainActor @Test func sixWindowsKeepFollowingTheirOwnOrGlobalLayoutAcrossChoices() throws {
+  @MainActor @Test func everyWindowFollowsEachSettingsChoice() throws {
     let s = store()
     let ids = try (0..<6).map { _ in
       try #require(try s.dispatch(Command("createWindow", [[:]])).result?.string)
     }
     try s.dispatch(Command("setWindowLayout", [.string(ids[1]), "top"]))
     try s.dispatch(Command("setWindowLayout", [.string(ids[4]), "sidebar"]))
-    let overrides: [String?] = [nil, "top", nil, nil, "sidebar", nil]
 
     try withLayoutStore(s) {
       for layout in ["top", "sidebar"] {
@@ -279,11 +278,41 @@ import Testing
         #expect(choseLayout)
         let state = s.state
         #expect(state.settings.string("tabLayout") == layout)
-        #expect(ids.map { state.windows[$0]?.tabLayout } == overrides)
-        #expect(ids.map { state.windows[$0]?.tabLayout ?? state.settings.string("tabLayout") } ==
-                [layout, "top", layout, layout, "sidebar", layout])
+        #expect(ids.allSatisfy { state.windows[$0]?.tabLayout == nil })
       }
     }
+  }
+
+  @MainActor @Test func switchingOneWindowLeavesTheOthersUntilSettingsChooses() throws {
+    let s = store()
+    let switched = try #require(try s.dispatch(Command("createWindow", [[:]])).result?.string)
+    let other = try #require(try s.dispatch(Command("createWindow", [[:]])).result?.string)
+    let layout = { (id: String) in s.state.windows[id]?.tabLayout ?? s.state.settings.string("tabLayout") }
+
+    try s.dispatch(Command("toggleTabLayout", [.string(switched)]))
+    #expect(layout(switched) == "top")
+    #expect(layout(other) == "sidebar")
+    let opened = try #require(try s.dispatch(Command("createWindow", [[:]])).result?.string)
+    #expect(layout(opened) == "top")
+
+    try withLayoutStore(s) { _ = try SettingsWrites.chooseTabLayout("sidebar") }
+    #expect([switched, other, opened].allSatisfy { layout($0) == "sidebar" })
+  }
+
+  @MainActor @Test func aLayoutFromAnotherMacKeepsWindowsWithTheirOwn() throws {
+    let s = store()
+    let window = try #require(try s.dispatch(Command("createWindow", [[:]])).result?.string)
+    try s.dispatch(Command("setWindowLayout", [.string(window), "sidebar"]))
+    try s.dispatch(Command("updateSettings", [["tabLayout": "top"], ["fromSync": true]]))
+    #expect(s.state.windows[window]?.tabLayout == "sidebar")
+  }
+
+  @MainActor @Test func aWindowLayoutCanBeHandedBackToTheSetting() throws {
+    let s = store()
+    let window = try #require(try s.dispatch(Command("createWindow", [[:]])).result?.string)
+    try s.dispatch(Command("setWindowLayout", [.string(window), "top"]))
+    try s.dispatch(Command("setWindowLayout", [.string(window), .null]))
+    #expect(s.state.windows[window]?.tabLayout == nil)
   }
 
   @MainActor @Test func aFileOwnedLayoutRefusesTheSettingsChoice() throws {

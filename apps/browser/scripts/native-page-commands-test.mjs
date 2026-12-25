@@ -4,7 +4,7 @@ import { bookmarkProbe } from "../../../scripts/lib/bookmark-probe.mjs";
 import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { assertNativeLaunch, launch, session, sleep } from "../../../scripts/lib/instance.mjs";
@@ -525,6 +525,33 @@ driver: try {
   }
   await sleep(500);
   pass("native layout capability", { layout: (await drive("layoutActive")).active });
+  if (process.argv.includes("--early-appearance")) {
+    const data = join(output, "data");
+    for (const appearance of ["dark", "dark", "light"]) {
+      const unchanged = (await nativeState()).settings.appearance === appearance;
+      if (!unchanged) await pageProbe(app).setting("appearance", appearance);
+      await until("appearance saved with the selected page", state =>
+        state.settings.appearance === appearance && state.windows.w1.activeTabIds.default === "a" && state.live.a?.isLoading === false);
+      assert.equal((await app.quit()).how, "quit");
+      app = null;
+      const saved = JSON.parse(readFileSync(join(data, "session.json"), "utf8"));
+      assert.equal(saved.launchTab?.id, "a");
+      assert.equal(saved.launchBackdrop?.dark, appearance === "dark");
+      const before = loads("/a");
+      app = await launch(appPath, {
+        data, probe: true, keepData: true,
+        env: { SOLARA_DRAW_WINDOWS: "1", SOLARA_TEST_EARLY_WINDOW_IGNORES_HIDDEN: "1" },
+      });
+      await pageProbe(app).waitForWindows("w1");
+      await until("restored page is ready in the selected tab", state =>
+        state.windows.w1.activeTabIds.default === "a" && loads("/a") > before && state.live.a?.isLoading === false);
+      const decision = await app.probe("earlyWindow.decision");
+      assert.equal(decision.wouldShow, true, `the preview honors the saved ${appearance} setting`);
+      assert.equal(loads("/a"), before + 1);
+      pass(`preview with ${unchanged ? "unchanged " : ""}${appearance} appearance`, { decision });
+    }
+    break driver;
+  }
   if (earlyClaim) {
     await until("restored page is ready in the selected tab", state =>
       state.windows.w1.activeTabIds.default === "a" && state.tabs.a.url === `${base}/a` && state.live.a?.isLoading === false);

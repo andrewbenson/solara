@@ -1373,7 +1373,13 @@ CGImageRef TakePrefetched(NSString *windowId) {
   controller.appWindowId = windowId;
   [window setFrame:rect display:NO];
   if (NSScreen *screen = window.screen ?: NSScreen.mainScreen) [window setFrame:[window constrainFrameRect:window.frame toScreen:screen] display:NO];
-  if ([layout[@"appearance"] isKindOfClass:NSString.class]) window.appearance = [NSAppearance appearanceNamed:layout[@"appearance"]];
+  if ([layout[@"appearance"] isKindOfClass:NSString.class]) {
+    window.appearance = [NSAppearance appearanceNamed:layout[@"appearance"]];
+  } else if (!gLittleLayout) {
+    NSAppearanceName desired = [backdrop[@"dark"] boolValue] ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua;
+    if (![[window.effectiveAppearance bestMatchFromAppearancesWithNames:@[ NSAppearanceNameDarkAqua, NSAppearanceNameAqua ]] isEqual:desired])
+      window.appearance = [NSAppearance appearanceNamed:desired];
+  }
   [host layoutSubtreeIfNeeded];
   NSView *backdropView = ((NSView * (*)(id, SEL, NSDictionary *)) objc_msgSend)(backdropClass, make, backdrop);
   NSRect pageRect = NSZeroRect;

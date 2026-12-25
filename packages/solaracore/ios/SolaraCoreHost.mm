@@ -466,6 +466,14 @@ static bool OnboardingPending(NSString *dir) {
   return !completed && [saved[@"startedAt"] isKindOfClass:NSNumber.class];
 }
 
+static bool EarlyWindowDark(NSDictionary *session) {
+  NSDictionary *settings = [session[@"settings"] isKindOfClass:NSDictionary.class] ? session[@"settings"] : nil;
+  if ([settings[@"appearance"] isEqual:@"dark"]) return true;
+  if ([settings[@"appearance"] isEqual:@"light"]) return false;
+  return [[NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[ NSAppearanceNameDarkAqua, NSAppearanceNameAqua ]]
+      isEqualToString:NSAppearanceNameDarkAqua];
+}
+
 static NSDictionary *EarlyWindowPlan(NSString *dir) {
   if (SolaraCoreEarlyWindow.switchedOff || LaunchTabSwitchedOff(dir) || OnboardingPending(dir)) return nil;
   NSDictionary *session = SavedSession(dir);
@@ -482,9 +490,7 @@ static NSDictionary *EarlyWindowPlan(NSString *dir) {
   for (NSDictionary *split in [session[@"splits"] isKindOfClass:NSArray.class] ? session[@"splits"] : @[])
     if ([split isKindOfClass:NSDictionary.class] && [split[@"tabIds"] isKindOfClass:NSArray.class] && [split[@"tabIds"] containsObject:key]) return nil;
   NSDictionary *backdrop = [session[@"launchBackdrop"] isKindOfClass:NSDictionary.class] ? session[@"launchBackdrop"] : nil;
-  const bool dark = [[NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[ NSAppearanceNameDarkAqua, NSAppearanceNameAqua ]]
-      isEqualToString:NSAppearanceNameDarkAqua];
-  if (!backdrop || ![backdrop[@"dark"] isKindOfClass:NSNumber.class] || [backdrop[@"dark"] boolValue] != dark) return nil;
+  if (!backdrop || ![backdrop[@"dark"] isKindOfClass:NSNumber.class] || [backdrop[@"dark"] boolValue] != EarlyWindowDark(session)) return nil;
   if (![SolaraCoreEarlyWindow canShowWindow:focused session:session]) return nil;
   return @{@"session" : session, @"window" : window, @"focused" : focused, @"key" : key, @"url" : url, @"profile" : profile, @"backdrop" : backdrop};
 }

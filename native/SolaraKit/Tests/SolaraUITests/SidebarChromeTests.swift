@@ -237,7 +237,7 @@ struct SidebarChromeTests {
     #expect(SidebarResizeMath.clamp(120) == 160)
     #expect(abs(SidebarResizeMath.backOut(0)) < 1e-9 && SidebarResizeMath.backOut(1) == 1)
     #expect(SidebarResizeMath.backOut(0.6) > 1)
-    #expect(SidebarResizeMath.live(200.26) == 200.5)
+    #expect(SidebarResizeMath.live(200.26) == 200)
   }
 
   @Test func headerProfileSitsEightPointsAfterGreenAtTheLightsCenter() {

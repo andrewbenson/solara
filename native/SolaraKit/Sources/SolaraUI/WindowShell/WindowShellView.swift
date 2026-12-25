@@ -51,6 +51,9 @@ public final class WindowShellView: FrameLayoutView {
   public var cardStyle = CardStyle.resting { didSet { if cardStyle != oldValue { applyCardStyle() } } }
   public var cardPageFrame: CGRect? { didSet { if cardPageFrame != oldValue { placeCardPage() } } }
   public var widthDragActive = false
+  public var queueResize: (() -> Bool)?
+  public private(set) var resizePending = false
+  private var fixedLeftX: CGFloat?
   private var mounted: [Slot: NSView] = [:]
   private var layoutStopped = false
   private let widthMotion = DockAnimator(value: 0)
@@ -375,7 +378,10 @@ public final class WindowShellView: FrameLayoutView {
   public func update(_ change: (inout DockedLayoutInput) -> Void) {
     var next = input
     change(&next)
-    guard next != input else { return }
+    guard next != input else {
+      if resizePending { relayout(resizing: true) }
+      return
+    }
     let width = next.sidebarWidth
     let changedWidth = width != input.sidebarWidth
     let target = widthRun?.to ?? input.sidebarWidth
@@ -388,12 +394,14 @@ public final class WindowShellView: FrameLayoutView {
       return
     }
     input = next
-    relayout()
+    relayout(resizing: changedWidth && widthDragActive)
   }
 
   public func stopLayoutMotion() {
     guard !layoutStopped else { return }
     layoutStopped = true
+    queueResize = nil
+    resizePending = false
     widthMotion.stop()
     widthRun = nil
     sidePanelMotion.stop()
@@ -534,14 +542,22 @@ public final class WindowShellView: FrameLayoutView {
     applyFullScreenStripLayers()
   }
 
+  public override func viewWillStartLiveResize() {
+    fixedLeftX = window?.frame.minX
+    super.viewWillStartLiveResize()
+  }
+
   public override func setFrameSize(_ newSize: NSSize) {
     super.setFrameSize(newSize)
-    relayout()
+    let x = window?.frame.minX
+    let fixedLeft = fixedLeftX == x
+    fixedLeftX = window?.inLiveResize == true && !fixedLeft ? nil : x
+    relayout(resizing: fixedLeft && (resizePending || input.size != bounds.size))
   }
 
   public override func layout() {
     super.layout()
-    relayout()
+    relayout(resizing: resizePending)
   }
 
   public override func viewDidMoveToWindow() {
@@ -793,7 +809,12 @@ public final class WindowShellView: FrameLayoutView {
   }
   #endif
 
-  private func relayout() {
+  private func relayout(resizing: Bool = false) {
+    if resizing, queueResize?() == true {
+      resizePending = true
+      return
+    }
+    resizePending = false
     #if SOLARA_PROBES
     NativeWorkCounters.layoutApplications += 1
     #endif

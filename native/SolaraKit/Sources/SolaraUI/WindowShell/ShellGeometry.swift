@@ -233,7 +233,7 @@ public struct DockedLayoutFrames: Equatable, Sendable {
     var result = of(base)
     let fraction = input.pageFrameFraction
     let edge = ShellMetrics.cardTop * fraction
-    let column = base.sidebarWidth * fraction
+    let column = (input.wholePointFrames ? base.sidebarWidth.rounded() : base.sidebarWidth) * fraction
     let left = !input.topTabs && input.sidebarSide == .left ? column : edge
     let right = !input.topTabs && input.sidebarSide == .right ? column : edge
     let navigation = input.addressBarInSidebar ? ShellMetrics.toolbarHeight : 0

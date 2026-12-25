@@ -79,6 +79,107 @@ struct ToolbarResizeTests {
     var toolbarRect: CGRect { toolbar.convert(toolbar.bounds, to: shell) }
   }
 
+  @Test func pendingResizeRetriesWhenTheScheduledWorkWasLost() {
+    let f = Fixture()
+    defer { f.window.close() }
+    var scheduled = false
+    f.shell.queueResize = { scheduled = true; return true }
+    f.shell.widthDragActive = true
+    f.shell.update { $0.sidebarWidth = 230 }
+    #expect(scheduled && f.shell.resizePending)
+    #expect(f.shell.card.frame.minX == 190)
+    scheduled = false
+    f.shell.update { $0.sidebarWidth = 230 }
+    #expect(scheduled)
+    f.shell.queueResize = nil
+    f.shell.layout()
+    #expect(!f.shell.resizePending)
+    #expect(f.shell.card.frame.minX == 230)
+  }
+
+  @Test func normalUpdateConsumesPendingResizeBeforeReturning() {
+    let f = Fixture()
+    defer { f.window.close() }
+    f.shell.queueResize = { true }
+    f.shell.widthDragActive = true
+    f.shell.update { $0.sidebarWidth = 240 }
+    #expect(f.shell.resizePending)
+    f.shell.update { $0.sidebarSide = .right }
+    #expect(!f.shell.resizePending)
+    #expect(f.shell.frames == DockedLayoutFrames.of(f.shell.input))
+    #expect(f.shell.card.frame.maxX == 760)
+    #expect(f.toolbarRect.maxX == 760)
+  }
+
+  @Test func cancellingPendingDragRestoresWidthAndIgnoresMouseUp() {
+    let f = Fixture()
+    defer { f.window.close() }
+    f.shell.addSubview(f.handle)
+    f.shell.queueResize = { true }
+    f.handle.mouseDown(with: f.mouse(.leftMouseDown, x: 190))
+    f.handle.mouseDragged(with: f.mouse(.leftMouseDragged, x: 270))
+    #expect(f.shell.resizePending)
+    f.handle.cancelOperation(nil)
+    f.handle.mouseUp(with: f.mouse(.leftMouseUp, x: 280))
+    f.shell.queueResize = nil
+    f.shell.layout()
+    #expect(!f.handle.dragging && !f.shell.widthDragActive)
+    #expect(f.committed == nil)
+    #expect(f.shell.card.frame.minX == 190)
+  }
+
+  @Test(arguments: [false, true])
+  func cancelRestoresTheModeAtMouseDownAfterCrossingTheRail(fromRail: Bool) {
+    let f = Fixture()
+    defer { f.window.close() }
+    f.shell.addSubview(f.handle)
+    let original = CGFloat(fromRail ? SidebarRail.width : 190)
+    f.shell.setSidebarWidth(original, animated: false)
+    f.handle.railShown = { fromRail }
+    f.handle.mouseDown(with: f.mouse(.leftMouseDown, x: original))
+    f.handle.mouseDragged(with: f.mouse(.leftMouseDragged, x: fromRail ? 210 : 42))
+    f.shell.stepWidth(by: 1)
+    f.handle.railShown = { !fromRail }
+    f.handle.cancelOperation(nil)
+    f.shell.stepWidth(by: 1)
+    #expect(f.shell.input.sidebarWidth == original)
+    #expect(f.committed == nil)
+    #expect(!f.shell.widthDragActive)
+  }
+
+  @Test func cancellingTheReleaseSpringStopsWithoutSavingTheStretchedWidth() {
+    let f = Fixture()
+    defer { f.window.close() }
+    f.shell.addSubview(f.handle)
+    f.handle.mouseDown(with: f.mouse(.leftMouseDown, x: 190))
+    f.handle.mouseDragged(with: f.mouse(.leftMouseDragged, x: 125))
+    #expect(f.shell.input.sidebarWidth == CGFloat(SidebarResizeMath.live(SidebarResizeMath.rubberBand(125))))
+    f.handle.mouseUp(with: f.mouse(.leftMouseUp, x: 125))
+    #expect(f.handle.dragging)
+    f.handle.cancelOperation(nil)
+    #expect(!f.handle.dragging && !f.shell.widthDragActive)
+    #expect(f.shell.input.sidebarWidth == 190)
+    #expect(f.committed == nil)
+  }
+
+  @Test func stoppingOneWindowDiscardsOnlyItsPendingResize() {
+    let first = Fixture()
+    let second = Fixture()
+    defer { first.window.close(); second.window.close() }
+    for f in [first, second] {
+      f.shell.queueResize = { true }
+      f.shell.widthDragActive = true
+      f.shell.update { $0.sidebarWidth = 240 }
+    }
+    first.shell.stopLayoutMotion()
+    #expect(!first.shell.resizePending)
+    #expect(first.shell.queueResize == nil)
+    #expect(second.shell.resizePending)
+    second.shell.queueResize = nil
+    second.shell.layout()
+    #expect(second.shell.card.frame.minX == 240)
+  }
+
   @Test(arguments: [false, true])
   func oneResizeEventPlacesTheWindowToolbarAndItsControlsWithThePage(reactOnTop: Bool) throws {
     let f = Fixture(reactOnTop: reactOnTop)
@@ -94,13 +195,45 @@ struct ToolbarResizeTests {
     #expect(f.toolbar.layer?.animationKeys()?.isEmpty != false)
   }
 
+  @Test(arguments: [false, true])
+  func releaseBeyondLastDragPlacesTheCommittedWidthBeforeRegrab(right: Bool) {
+    let f = Fixture()
+    defer { f.window.close() }
+    f.shell.update { $0.sidebarSide = right ? .right : .left }
+    f.shell.addSubview(f.handle)
+    f.handle.savedWidth = { [weak f] in f?.committed ?? 190 }
+    let sign: CGFloat = right ? -1 : 1
+    let down: CGFloat = right ? 810 : 190
+    f.handle.mouseDown(with: f.mouse(.leftMouseDown, x: down))
+    f.handle.mouseDragged(with: f.mouse(.leftMouseDragged, x: down + 20 * sign))
+    f.handle.mouseUp(with: f.mouse(.leftMouseUp, x: down + 23 * sign))
+    #expect(f.committed == 213)
+    #expect(f.shell.input.sidebarWidth == 213)
+    let released = f.shell.card.frame
+    f.handle.mouseDown(with: f.mouse(.leftMouseDown, x: down + 23 * sign))
+    #expect(f.shell.card.frame == released)
+    f.handle.mouseUp(with: f.mouse(.leftMouseUp, x: down + 23 * sign))
+  }
+
+  @Test(arguments: [197.25, 197.5, 197.75])
+  func rightFullscreenCardKeepsItsLiveEdgeWhenTheSavedWidthArrives(width: Double) throws {
+    var input = DockedLayoutInput(size: CGSize(width: 1000, height: 700), dock: 1,
+      sidebarWidth: CGFloat(SidebarResizeMath.live(width)), sidebarSide: .right, windowFullscreen: true)
+    let live = DockedLayoutFrames.of(input)
+    input.sidebarWidth = CGFloat(width)
+    let settled = DockedLayoutFrames.of(input)
+    let sidebar = try #require(settled.sidebar)
+    #expect(settled.card == live.card)
+    #expect(settled.card.maxX == sidebar.minX)
+  }
+
   @Test(arguments: [197.25, 197.5, 197.75])
   func fractionalResizePlacesToolbarAndPageOnTheSameWholePointEdges(width: Double) throws {
     let f = Fixture()
     f.handle.mouseDown(with: f.mouse(.leftMouseDown, x: 190))
     f.handle.mouseDragged(with: f.mouse(.leftMouseDragged, x: CGFloat(width)))
     let page = f.shell.cardPage.convert(f.shell.cardPage.bounds, to: f.shell)
-    #expect(f.toolbarRect.minX == CGFloat(SidebarResizeMath.live(width)).rounded())
+    #expect(f.toolbarRect.minX == CGFloat(width).rounded())
     #expect(page.minX == f.toolbarRect.minX)
     #expect(page.maxX == f.toolbarRect.maxX)
     #expect(page.width == page.width.rounded())
@@ -109,7 +242,7 @@ struct ToolbarResizeTests {
     #expect(committed == width)
     f.shell.update { $0.sidebarWidth = CGFloat(committed) }
     let settled = f.shell.cardPage.convert(f.shell.cardPage.bounds, to: f.shell)
-    #expect(settled.minX == CGFloat(width).rounded())
+    #expect(settled == page)
     #expect(settled.width == settled.width.rounded())
     #expect(f.toolbarRect.minX == settled.minX)
     #expect(f.toolbarRect.maxX == settled.maxX)

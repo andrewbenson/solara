@@ -198,7 +198,7 @@ public enum SidebarResizeMath {
     return 1 - u * u * ((overshoot + 1) * u - overshoot)
   }
 
-  public static func live(_ width: Double) -> Double { (width * 2).rounded() / 2 }
+  public static func live(_ width: Double) -> Double { width.rounded() }
 
   public static let snapIn = SidebarRail.width + 36
   public static let snapOut = SidebarRail.width + 26
@@ -238,6 +238,7 @@ public final class SidebarChromeView: NSView {
   private var syncAlphaTarget: CGFloat = 0
   let footerDownloads = StripIconButton()
   let resize = SidebarResizeHandle()
+  public func cancelResize() { resize.cancelOperation(nil) }
   let updatePill = SidebarUpdatePill()
   private var dots: [SidebarProfileDot] = []
   let profileScroll = SidebarProfileScrollView()
@@ -1164,7 +1165,16 @@ public final class SidebarResizeHandle: NSView {
   var onWidth: (SidebarChromeAction) -> Void = { _ in }
   var savedWidth: () -> Double = { SidebarChromeMetrics.defaultWidth }
   var railShown: () -> Bool = { false }
-  public private(set) var dragging = false
+  private var escapeMonitor: Any?
+  public private(set) var dragging = false {
+    didSet {
+      if !dragging, let escapeMonitor {
+        NSEvent.removeMonitor(escapeMonitor)
+        self.escapeMonitor = nil
+        NSWorkspace.shared.notificationCenter.removeObserver(self, name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+      }
+    }
+  }
   private var live: Double?
   private var start: Double = 0
   private var fromRail = false
@@ -1183,6 +1193,7 @@ public final class SidebarResizeHandle: NSView {
   }
 
   private func commit(_ width: Double) {
+    if live != width { show(width) }
     live = nil
     dragging = false
     onWidth(.commitWidth(width))
@@ -1202,13 +1213,20 @@ public final class SidebarResizeHandle: NSView {
 
   public override func mouseDown(with event: NSEvent) {
     if event.clickCount == 2 {
-      stopSpring()
-      live = nil
-      dragging = false
+      cancelOperation(nil)
       return onWidth(railShown() ? .iconsOnly(false) : .resetWidth)
     }
     stopSpring()
     dragging = true
+    if escapeMonitor == nil, let window {
+      NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(cancelOperation(_:)),
+        name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+      escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak window] event in
+        guard let self, let window, event.window === window, event.keyCode == 53 else { return event }
+        self.cancelOperation(nil)
+        return nil
+      }
+    }
     downX = event.locationInWindow.x
     fromRail = live == nil && railShown()
     start = fromRail ? SidebarRail.width : SidebarResizeMath.unstretch(live ?? savedWidth())
@@ -1253,17 +1271,22 @@ public final class SidebarResizeHandle: NSView {
     spring = nil
   }
 
+  public override func cancelOperation(_ sender: Any?) {
+    guard dragging else { return }
+    stopSpring()
+    dragging = false
+    live = nil
+    onWidth(.liveWidth(fromRail ? SidebarRail.width : savedWidth()))
+    onWidth(.liveWidth(nil))
+  }
+
   public override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
-    if window == nil, dragging || spring != nil {
-      if spring == nil, let live, SidebarRail.contains(width: live) {
-        stopSpring()
-        return commitRail()
-      }
-      let target = spring?.to ?? SidebarResizeMath.clamp(live ?? savedWidth())
-      stopSpring()
-      commit(target)
-    }
+    if window == nil { cancelOperation(nil) }
+  }
+
+  isolated deinit {
+    if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
   }
 }
 

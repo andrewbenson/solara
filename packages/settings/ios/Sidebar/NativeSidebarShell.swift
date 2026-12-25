@@ -712,6 +712,10 @@ final class NativeLayoutChrome {
 
   func apply(state: BrowserState, revision: Int) {
     guard !stopped, revision >= self.revision, state.windows[shell.windowId] != nil else { return }
+    if shell.widthDragActive {
+      let closedTab = self.state?.activeTabId(shell.windowId).map { state.tabs[$0] == nil } ?? false
+      if closedTab || state.windows[shell.windowId]?.keptOnClose == true { column.chrome.cancelResize() }
+    }
     self.state = state
     self.revision = revision
     refresh()
@@ -761,6 +765,11 @@ final class NativeLayoutChrome {
     guard let chrome = NativeLayoutAppearance.chrome(state: state, windowId: shell.windowId, addressBar: sidebar.addressBar,
       dropOver: sidebarDropOver, windowFullscreen: input.windowFullscreen, appearance: look) else { return }
     let controls = chrome.controls
+    if dock.state.open != effectiveOpen || shell.input.topTabs != input.layout.topTabs
+      || shell.input.sidebarSide != input.layout.sidebarSide || shell.input.fullscreen != input.layout.fullscreen
+      || shell.input.windowFullscreen != input.windowFullscreen {
+      column.chrome.cancelResize()
+    }
     shell.update {
       $0.topTabs = input.layout.topTabs
       $0.addressBarInSidebar = input.layout.addressBarInSidebar
@@ -805,6 +814,8 @@ final class NativeLayoutChrome {
   func stop() {
     guard !stopped else { return }
     let current = Self.owners[shell.windowId] === self
+    column.chrome.onAction = { _ in }
+    column.chrome.cancelResize()
     dock.stop()
     stopped = true
     holdObservers.forEach { NotificationCenter.default.removeObserver($0) }

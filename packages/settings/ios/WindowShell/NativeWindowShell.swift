@@ -318,12 +318,18 @@ final class ShellHost {
       WindowCaptionLayout.refresh(in: window)
     }
     profilePager = NativeProfilePager.start(shell)
+    shell.queueResize = { [weak self] in
+      guard let self, self.ownsNativeLayout, self.lastLayoutInput != nil, !self.layoutStopped,
+        !self.layoutCollectingAnchors, !self.spacesTransitioning, self.shell.window != nil else { return false }
+      self.scheduleLayoutProjection()
+      return true
+    }
     shell.onFrames = { [weak self] _ in
       guard let self else { return }
       NativeExtensionSidePanel.fullscreenChanged(windowId, fullscreen: self.shell.input.fullscreen)
       self.profilePager?.place()
       self.sidePanel?.place()
-      self.scheduleLayoutProjection()
+      self.layoutGeometryChanged()
     }
     if ownsNativeLayout || usesNativeGuests {
       layoutChrome = NativeLayoutChrome(windowId: windowId, shell: shell, generation: generation)
@@ -388,6 +394,7 @@ final class ShellHost {
   func stop() {
     guard !layoutStopped else { return }
     layoutStopped = true
+    layoutProjectionPending = false
     let windowId = shell.windowId
     let generation = windowGeneration
     NativeWindowShell.endPreferences(windowId, generation: generation)
@@ -624,7 +631,13 @@ extension ShellHost {
     }
     #endif
     layoutProjectionPending = true
-    FrameUpdates.schedule(self) { [weak self] in self?.refreshLayoutProjection() }
+    FrameUpdates.schedule(self) { [weak self, weak shell] in
+      guard let self else {
+        if let shell, shell.resizePending { shell.layout() }
+        return
+      }
+      if self.layoutProjectionPending { self.refreshLayoutProjection() }
+    }
   }
 
   func makeLayoutInput() -> WindowLayoutInput? {
@@ -668,6 +681,12 @@ extension ShellHost {
       LayoutTrace.event("layoutExecution", "\(shell.windowId) \(layoutRevision) \(Thread.callStackSymbols.joined(separator: " | "))")
     }
     #endif
+    let resizing = shell.resizePending
+    if resizing {
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+    }
+    defer { if resizing { CATransaction.commit() } }
     TabSlots.shared.performBatch { refreshLayoutProjectionInBatch() }
   }
 
@@ -688,6 +707,7 @@ extension ShellHost {
     #if DEBUG || SOLARA_PERF_TRACE
     let chromeTrace = LayoutTrace.begin("layoutChrome", shell.windowId)
     #endif
+    if shell.resizePending { shell.layout() }
     layoutChrome?.refresh()
     #if DEBUG || SOLARA_PERF_TRACE
     LayoutTrace.end(chromeTrace)

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { driverProbe } from "../../../scripts/lib/driver-b-probe.mjs";
 import { assertNativeLaunch, launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 import { validateWindowContract } from "./perf/native-work.mjs";
 
@@ -51,6 +52,37 @@ function verify(shell, baseline) {
   if (baseline) for (const key of ["owner", "column", "dockedStrip", "floatingStrip", "generation"]) assert.equal(shell.nativeLayoutChrome[key], baseline.nativeLayoutChrome[key], key);
   samples.push(shell);
 }
+
+async function resizeHandle() {
+  const driver = driverProbe(app, "w1");
+  const column = (await driver.call("sidebarColumn")).value;
+  const [left, top, width, height] = column.chrome.resize;
+  const x = column.frame[0] + left + width / 2;
+  const y = column.frame[1] + top + height / 2;
+  return { driver, x, y, width: column.frame[2] };
+}
+
+async function checkResize() {
+  const { driver, x, y, width } = await resizeHandle();
+  let previous = width;
+  let backwards = 0, disagreements = 0;
+  for (const [direction, offsets] of [[1, [0, 1, 2, 10, 28, 29]], [-1, [29, 28, 20, 10, 0, 0]]]) {
+    for (const [index, offset] of offsets.entries()) {
+      const phase = index === 0 ? "down" : index === offsets.length - 1 ? "up" : "dragged";
+      await driver.mouse(phase, x + offset, y);
+      const { layout, split } = await read();
+      const { card, sidebar } = layout.actual;
+      const page = split.leaves.a.viewportWindow;
+      const toolbar = layout.toolbars.a;
+      if ((sidebar[2] - previous) * direction < 0) backwards++;
+      if (sidebar[2] !== width + offset || sidebar[2] !== card[0] ||
+          [page, toolbar].some(rect => rect[0] !== card[0] || rect[2] !== card[2])) disagreements++;
+      previous = sidebar[2];
+    }
+  }
+  assert.deepEqual({ backwards, disagreements }, { backwards: 0, disagreements: 0 });
+}
+
 async function nativeChecks() {
   const before = await settled();
   verify(before);
@@ -62,6 +94,7 @@ async function nativeChecks() {
   const snapshot = await app.snapshot({ windowId: "w1", fields: ["windows.shell", "windows.tabIds"] });
   let pages = validateWindowContract(snapshot.windows.find((window) => window.id === "w1").shell.contract).pageIdentities;
   assert.ok(pages.some((page) => page.tabId === "a"));
+  await checkResize();
   let pageRegistrations = await registrations();
   assert.ok(pageRegistrations.some((page) => page.tabId === "a" && page.registrationGeneration > 0));
   const { id: splitId } = await splitTabs();
@@ -137,6 +170,10 @@ async function nativeChecks() {
   await sleep(700);
   verify(await settled(), before);
   assert.deepEqual(await registrations(), pageRegistrations);
+  const handle = await resizeHandle();
+  await handle.driver.mouse("down", handle.x, handle.y);
+  await handle.driver.mouse("dragged", handle.x + 25, handle.y);
+  assert.equal((await read()).layout.actual.sidebar[2], handle.width + 25);
   await layout("closeButton");
   await sleep(500);
   assert.equal((await app.probe("workspace.commands", { action: "state" })).windows.w1.keptOnClose, true);
@@ -144,6 +181,8 @@ async function nativeChecks() {
   await layout("reopen");
   await sleep(500);
   verify(await settled(), before);
+  await handle.driver.mouse("up", handle.x + 25, handle.y);
+  assert.equal((await read()).layout.actual.sidebar[2], handle.width, "closing cancels an unfinished resize");
   const reopened = await fixtureAction("inventory");
   assert.equal(reopened.windows.find((window) => window.id === "w1").visible, true);
   const after = await app.snapshot({ windowId: "w1", fields: ["windows.shell"] });

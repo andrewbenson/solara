@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { escapeHtml } from "../../../scripts/lib/fixture-html.mjs";
 import { launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 import { closeDriver, command, workspace } from "../../../scripts/lib/workspace-probe.mjs";
 
@@ -29,7 +30,7 @@ for (const [source, binary] of [[fileURLToPath(new URL("../../../.claude/skills/
 }
 const server = createServer((req, res) => {
   res.setHeader("Content-Type", "text/html; charset=utf-8");
-  res.end(`<title>Little Solara · ${req.url.slice(1)}</title><input><div style="height:3000px"></div>`);
+  res.end(`<title>Little Solara · ${escapeHtml(req.url.slice(1))}</title><input><div style="height:3000px"></div>`);
 });
 server.listen(0, "127.0.0.1");
 await once(server, "listening");

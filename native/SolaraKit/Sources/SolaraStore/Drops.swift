@@ -114,3 +114,93 @@ extension Session {
     return .tabs(TabPlacement(pinned: tab.pinned, beforeId: .some(beforeId), groupId: .some(parent?.id)))
   }
 }
+
+extension BrowserState {
+  public func needsProfileMoveWarning(_ source: String, _ target: String) -> Bool {
+    settings.bool("warnBeforeMovingTabsToProfile") && engineProfile(source) != engineProfile(target)
+  }
+
+  public func profileDragSnapshot(_ ids: [String]) -> JSONValue {
+    .array(ids.map { id -> JSONValue in
+      guard let tab = tabs[id] else { return .null }
+      let group = Groups.innermostGroupOf(groups, id)
+      let path = group.map { Groups.groupPath(groups, $0.id) } ?? []
+      return [
+        "id": .string(id), "profile": .string(tab.profileId), "window": .string(tab.windowId),
+        "url": .string(tab.url), "key": JSONValue(tab.pinKey), "home": JSONValue(tab.pinnedUrl),
+        "pinned": .bool(tab.pinned), "row": .bool(tab.pinnedAsRow == true), "folder": JSONValue(tab.tileFolder?.id),
+        "groups": JSONValue(path), "pinnedGroup": .bool(group?.pinned == true),
+      ]
+    })
+  }
+
+  func validProfileDrop(_ drop: Drop, windowId: String, target: String) -> Bool {
+    func belongs(_ id: String) -> Bool {
+      guard let tab = tabs[id] else { return false }
+      return tab.windowId == windowId && tab.profileId == target
+    }
+    switch drop {
+    case .tabs(let placement):
+      if let before = placement.before, !belongs(before) { return false }
+      if let group = placement.group {
+        guard !placement.pinned, let g = groups[group], g.windowId == windowId, g.profileId == target else { return false }
+      }
+      return true
+    case .onto(let id): return belongs(id)
+    case .folder(let id, let before):
+      return belongs(id) && tabs[id]?.pinSection == .tile && (before.map(belongs) ?? true)
+    default: return false
+    }
+  }
+}
+
+extension Session {
+  func dropTabsToProfile(_ ids: [String], _ drop: Drop, windowId: String, source: String, target: String, confirmed: Bool,
+    snapshot: JSONValue?) -> Bool {
+    let s = state
+    guard snapshot == s.profileDragSnapshot(ids),
+      let w = s.windows[windowId], !w.incognito, !w.isSmall, w.profileId == source || w.profileId == target,
+      source != target, !Ids.isIncognitoProfile(source), !Ids.isIncognitoProfile(target), s.profiles[source] != nil, s.profiles[target] != nil,
+      confirmed || !s.needsProfileMoveWarning(source, target), s.validProfileDrop(drop, windowId: windowId, target: target)
+    else { return false }
+    let selected = Set(ids)
+    let tabs = w.tabIds.filter(selected.contains).compactMap { s.tabs[$0] }
+    guard let first = tabs.first, tabs.count == ids.count,
+      tabs.allSatisfy({ $0.profileId == source && $0.windowId == windowId && Splits.splitOf(s, $0.id) == nil && !isPeekTab(s, $0.id) })
+    else { return false }
+    let keys = Set(tabs.map(\.pinKeyOrId))
+    guard keys.count == tabs.count, !s.tabs.values.contains(where: { $0.profileId == target && keys.contains($0.pinKeyOrId) }),
+      s.parkedPins[target]?.tabs.contains(where: { keys.contains($0.id) }) != true else { return false }
+    let pins: Bool
+    switch drop {
+    case .tabs(let placement): pins = placement.pinned
+    case .folder: pins = true
+    default: pins = false
+    }
+    if pins {
+      var homes = s.tabs.values.filter { $0.profileId == target && $0.pinned }.map(homeOf)
+      homes += (s.parkedPins[target]?.tabs ?? []).filter { $0.groupId == nil }.map { homeOf($0.snapshot) }
+      for tab in tabs {
+        let home = homeOf(tab)
+        if homes.contains(where: { samePage($0, home) }) { return false }
+        homes.append(home)
+      }
+    }
+    let active = w.activeTabIds[source].flatMap { selected.contains($0) ? $0 : nil } ?? first.id
+    let moved = movingToProfile(tabs, in: w, to: target)
+    guard var placed = dropping(moved, tabs.map(\.id), drop) else { return false }
+    if !w.tabIds.contains(where: { placed.tabs[$0]?.profileId == source }) {
+      let leaving = Set(tabs.filter { s.inPinnedContainer($0.id) }.map(\.pinKeyOrId))
+      for other in s.windows.values where other.id != windowId && mirrored(other) && !leaving.isEmpty {
+        var section = sectionOf(placed, other, source, pinnedGroupsOf(placed))
+        guard section.items.contains(where: { leaving.contains($0.tab.pinKeyOrId) }) else { continue }
+        section.items.removeAll { leaving.contains($0.tab.pinKeyOrId) }
+        placed = conform(placed, other.id, source, section)
+      }
+    }
+    placed.clearSelection(windowId)
+    placed.selectionAnchors[windowId] = nil
+    set(activated(placed, active))
+    return true
+  }
+}

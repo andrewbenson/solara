@@ -95,6 +95,13 @@ public final class SidebarPagerView: NSView {
 
   public var current: SidebarView? { host.flatMap { pages[$0.profileId] } }
 
+  public func profileDragPage(_ id: String) -> SidebarView? {
+    guard host?.profileId == id, let current else { return nil }
+    if stale.contains(id) { refresh(id) }
+    current.layoutSubtreeIfNeeded()
+    return current
+  }
+
   public static func profileIDs(state: BrowserState, windowId: String) -> [String] {
     guard let window = state.windows[windowId], !window.incognito else { return [] }
     return state.profileOrder

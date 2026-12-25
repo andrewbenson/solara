@@ -335,36 +335,35 @@ extension Session {
   }
 
   public func moveTabToProfile(_ tabId: String, _ profileId: String) {
-    let s = state
-    guard let tab = s.tabs[tabId], let w = s.windows[tab.windowId], !w.incognito, s.profiles[profileId] != nil, tab.profileId != profileId else { return }
-    var next = removeTabs(s, [tabId], record: false)
-    var base = next.windows[w.id] ?? w
-    if next.windows[w.id] == nil {
-      base.tabIds = []
-      base.activeTabIds = JSMap()
-    }
-    let loaded = hasLoadedPage(tab)
-    var moved = tab
-    moved.adoptId = nil
-    moved.wakeAdoptId = nil
-    moved.profileId = profileId
-    moved.navigation = loaded ? navigationTo(tab.url) : nil
-    moved.lastActiveAt = now
-    let movedKey = moved.pinKeyOrId
-    if tab.pinned {
-      var mine = next.pinChoices[profileId] ?? JSMap()
-      mine[movedKey] = nextPinChoice()
-      mine[placeChoiceKey(movedKey)] = nextPinChoice()
-      next.pinChoices[profileId] = mine
-    }
-    next.tabs[tabId] = moved
-    let index = min(w.tabIds.jsIndexOf(tabId), base.tabIds.count)
-    var tabIds = base.tabIds
-    tabIds.jsSplice(index, 0, [tabId])
-    base.tabIds = pinnedFirst(tabIds, next.tabs, next.groups)
-    next.windows[w.id] = base
-    if !next.windowOrder.contains(w.id) { next.windowOrder = s.windowOrder }
+    guard let tab = state.tabs[tabId], let w = state.windows[tab.windowId], !w.incognito, state.profiles[profileId] != nil, tab.profileId != profileId else { return }
+    var next = movingToProfile([tab], in: w, to: profileId)
+    next.windows[w.id]?.tabIds = pinnedFirst(w.tabIds, next.tabs, next.groups)
     set(activated(next, tabId))
+  }
+
+  func movingToProfile(_ tabs: [Tab], in window: BrowserWindow, to profileId: String) -> BrowserState {
+    var next = removeTabs(state, tabs.map(\.id), record: false)
+    var base = next.windows[window.id] ?? window
+    if next.windows[window.id] == nil { base.activeTabIds = JSMap() }
+    base.tabIds = window.tabIds
+    next.windows[window.id] = base
+    next.windowOrder = state.windowOrder
+    for tab in tabs {
+      var moved = tab
+      moved.adoptId = nil
+      moved.wakeAdoptId = nil
+      moved.profileId = profileId
+      moved.navigation = hasLoadedPage(tab) ? navigationTo(tab.url) : nil
+      moved.lastActiveAt = now
+      if tab.pinned {
+        var mine = next.pinChoices[profileId] ?? JSMap()
+        mine[moved.pinKeyOrId] = nextPinChoice()
+        mine[placeChoiceKey(moved.pinKeyOrId)] = nextPinChoice()
+        next.pinChoices[profileId] = mine
+      }
+      next.tabs[tab.id] = moved
+    }
+    return next
   }
 
   public func mergeAllWindows(_ windowId: String) {

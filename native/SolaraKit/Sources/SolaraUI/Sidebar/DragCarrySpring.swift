@@ -38,3 +38,35 @@ public struct DragCarrySpring: Sendable {
     board.availableType(from: [.fileURL, .URL, .string, .tiff, .png]) != nil
   }
 }
+
+public struct SidebarProfileSpring {
+  private var spring = DragCarrySpring()
+  public private(set) var deadline: TimeInterval?
+
+  public init() {}
+
+  @MainActor
+  public static func target(at point: CGPoint, in frame: CGRect, order: [String], current: String) -> String? {
+    guard frame.contains(point), let index = order.firstIndex(of: current) else { return nil }
+    let band = min(SidebarDragController.edge / 2, frame.width / 3)
+    let offset = point.x < frame.minX + band ? -1 : point.x >= frame.maxX - band ? 1 : 0
+    guard offset != 0, order.indices.contains(index + offset) else { return nil }
+    return order[index + offset]
+  }
+
+  @MainActor
+  public mutating func update(_ profile: String?, now: TimeInterval) -> String? {
+    let target = profile.map(DragCarryTarget.profile)
+    if spring.update(target, sequence: 0) {
+      deadline = profile == nil ? nil : now + Double(SidebarDragController.folderHoldMs) / 1000
+    }
+    guard let deadline, now >= deadline, case .profile(let id) = spring.activate(target, sequence: 0) else { return nil }
+    cancel()
+    return id
+  }
+
+  public mutating func cancel() {
+    spring.cancel()
+    deadline = nil
+  }
+}

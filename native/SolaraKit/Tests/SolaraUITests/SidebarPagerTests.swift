@@ -104,6 +104,40 @@ private func shown(_ pager: SidebarPagerView) -> [String] {
     #expect(wider.count == 4 && wider[1] + wider[3] > resting[1] + resting[3])
   }
 
+  @Test(arguments: [42.0, 240.0]) func profileDragKeepsTheGhostAndCancelsBothLists(width: Double) throws {
+    NSApplication.shared.setActivationPolicy(.prohibited)
+    let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: width, height: 600), styleMask: [.borderless], backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    let pager = SidebarPagerView(windowId: "w1")
+    window.contentView = pager
+    defer { pager.stop(); window.contentView = nil; window.close() }
+    var state = try pagedState()
+    state.tabs["c"]?.profileId = "q"
+    state.windows["w1"]?.activeTabIds.removeValue(forKey: "r")
+    pager.update(state: state, host: host("p"))
+    pager.layoutSubtreeIfNeeded()
+    let source = SidebarDragController.of(try #require(pager.current))
+    source.collect()
+    let row = try #require(source.items["t:a"]?.frame)
+    source.begin("t:a", CGPoint(x: row.midX, y: row.midY))
+    source.prepareForProfileSwitch()
+    state.windows["w1"]?.profileId = "q"
+    pager.update(state: state, host: host("q"))
+    pager.layoutSubtreeIfNeeded()
+    let receiver = SidebarDragController.of(try #require(pager.current))
+    receiver.collect()
+    let target = try #require(receiver.items["t:c"]?.frame)
+    receiver.beginExternal(count: 1, at: CGPoint(x: target.midX, y: target.minY + 2), profileDrag: true)
+    #expect(source.active)
+    #expect(receiver.gapKey == "t:c")
+    #expect(pager.subviews.contains { $0 is SidebarDragGhostView })
+    #expect(receiver.finishProfileDrop(commit: false) == nil)
+    source.cancelForModeChange()
+    #expect(!receiver.active && !source.active)
+    #expect(receiver.gapKey == nil)
+    #expect(!pager.subviews.contains { $0 is SidebarDragGhostView })
+  }
+
   @Test func atRestOnlyTheCurrentProfileShows() throws {
     let pager = try pager()
     #expect(shown(pager) == ["p@0"])

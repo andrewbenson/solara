@@ -1126,7 +1126,9 @@ public final class SidebarView: NSView {
     super.viewDidHide()
     setHover(nil, group: nil)
     if virtualizesRows {
-      SidebarDragController.existing(self)?.cancelForModeChange()
+      if let drag = SidebarDragController.existing(self), !drag.followsProfilePager || superview?.isHiddenOrHasHiddenAncestor != false {
+        drag.cancelForModeChange()
+      }
       viewportWatch.stop()
       clearRealization()
     }

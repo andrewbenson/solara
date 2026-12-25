@@ -327,6 +327,9 @@ extension Session {
     case "closeGroup": closeGroup(try a.requireString(0))
     case "deleteGroup": deleteGroup(try a.requireString(0))
     case "placeTabs": placeTabs(a.strings(0), TabPlacement(json: a[1]))
+    case "dropTabsToProfile":
+      result = .bool(try dropTabsToProfile(a.strings(0), Drop(json: a[1]), windowId: a.requireString(2),
+        source: a.requireString(3), target: a.requireString(4), confirmed: a[5]?.bool == true, snapshot: a[6]))
     case "dropTabs": result = .bool(dropTabs(a.strings(0), Drop(json: a[1])))
     case "pinTabs": pinTabs(a.strings(0), pinned: a.bool(1), row: a.optionalBool(2))
     case "togglePinnedRows": togglePinnedRows(try a.requireString(0))

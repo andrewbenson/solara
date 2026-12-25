@@ -34,7 +34,9 @@ public enum SidebarDragHub {
   }
 
   public static func cancel(windowId: String) -> Bool {
-    guard let controller = controller(windowId: windowId), controller.active else { return false }
+    guard let controller = (controllers.objectEnumerator()?.allObjects as? [SidebarDragController])?.first(where: {
+      $0.windowId == windowId && $0.active && $0.external == 0
+    }) else { return false }
     controller.end(commit: false)
     return true
   }
@@ -212,13 +214,14 @@ public final class SidebarDragController {
   func windowRect(_ view: NSView) -> CGRect? {
     guard let window = view.window, let content = window.contentView, view.superview != nil else { return nil }
     let r = view.convert(view.bounds, to: nil)
-    return CGRect(x: r.minX, y: content.bounds.height - r.maxY, width: r.width, height: r.height)
+    let offset = view is SidebarPagerView ? 0 : pageOffset
+    return CGRect(x: r.minX - offset, y: content.bounds.height - r.maxY, width: r.width, height: r.height)
   }
 
   private func windowRect(_ rect: CGRect, in view: NSView) -> CGRect? {
     guard let window = view.window, let content = window.contentView else { return nil }
     let r = view.convert(rect, to: nil)
-    return CGRect(x: r.minX, y: content.bounds.height - r.maxY, width: r.width, height: r.height)
+    return CGRect(x: r.minX - pageOffset, y: content.bounds.height - r.maxY, width: r.width, height: r.height)
   }
 
   func collect() {
@@ -469,10 +472,46 @@ public final class SidebarDragController {
     return window.tabIds.filter { selection.contains($0) }
   }
 
-  public func beginExternal(count: Int, at: CGPoint) {
+  public var profileBounds: CGRect? {
+    guard let pager = view?.superview as? SidebarPagerView else { return nil }
+    return windowRect(pager)
+  }
+
+  private var carryingAcrossProfiles = false
+  var followsProfilePager: Bool { receivingProfileDrag || ghost?.superview is SidebarPagerView }
+
+  public func prepareForProfileSwitch() {
+    guard active, let pager = view?.superview as? SidebarPagerView, let ghost else { return }
+    carryingAcrossProfiles = true
+    startFollowingDrag()
+    scrollTimer?.invalidate()
+    clearHold()
+    pager.addSubview(ghost)
+    positionGhost()
+  }
+
+  public func resumeAtHome() {
+    guard active, let view else { return }
+    carryingAcrossProfiles = false
+    collect()
+    hideSources()
+    viewport = windowRect(view.clip)
+    dropKey = nil
+    move(pointer)
+  }
+
+  private var receivingProfileDrag = false
+
+  private var pageOffset: CGFloat {
+    guard followsProfilePager else { return 0 }
+    return view?.frame.minX ?? 0
+  }
+
+  public func beginExternal(count: Int, at: CGPoint, profileDrag: Bool = false) {
     if active && external == 0 { return }
     reset()
     removeGhost()
+    receivingProfileDrag = profileDrag
     collect()
     external = max(1, count)
     let source = DragItem(key: "external", kind: .row, tabIds: [], section: .list)
@@ -488,6 +527,10 @@ public final class SidebarDragController {
     gridBase = grid ? regionFrames["tiles"] : nil
     gridGrowth = 0
     marks = DragMarks()
+    if profileDrag && nothingPinned {
+      showPinZone()
+      regionFrames["tiles"] = zoneFrame()
+    }
     measured = true
     move(at)
     changed()
@@ -499,13 +542,20 @@ public final class SidebarDragController {
   }
 
   public func finishExternal(commit: Bool) -> JSONValue? {
+    finishProfileDrop(commit: commit)?["placement"]
+  }
+
+  public func finishProfileDrop(commit: Bool) -> JSONValue? {
     guard external > 0 else { return nil }
     let drop = measured ? self.drop : SidebarDrop.none
+    let accepted = receivingProfileDrag
+      ? (profileBounds?.contains(pointer) == true || zoneFrame()?.contains(pointer) == true) && SidebarDrop.type(drop) != "none"
+      : SidebarDrop.isTabs(drop)
     reset()
     restoreAll()
     changed()
-    guard commit, SidebarDrop.isTabs(drop) else { return nil }
-    return drop["placement"]
+    guard commit, accepted else { return nil }
+    return drop
   }
 
   func move(_ at: CGPoint) {
@@ -514,13 +564,14 @@ public final class SidebarDragController {
     if external == 0 { bridge?.dragMoved(windowId: windowId, x: at.x, y: at.y) }
     guard measured, ghost != nil || external > 0 else { return }
     positionGhost()
+    guard !carryingAcrossProfiles else { return }
     autoScroll(at.y)
     retarget()
   }
 
   func tabDragChanged() {
     ghost?.alphaValue = SidebarDragHub.tabDrag.onPage ? 0 : 1
-    if measured { retarget() }
+    if measured && !carryingAcrossProfiles { retarget() }
   }
 
   func stop() {
@@ -612,7 +663,7 @@ public final class SidebarDragController {
     marks.landing = key
     landed = (key, target.minX, target.minY)
     let from = ghost.frame
-    let to = ghostFrame(for: CGPoint(x: target.minX, y: target.minY), in: view)
+    let to = ghostFrame(for: CGPoint(x: target.minX, y: target.minY), in: ghost.superview ?? view)
     ghost.frame = to
     let spring = SidebarSpring.make("position", from: NSValue(point: CGPoint(x: from.minX, y: from.minY)), to: NSValue(point: CGPoint(x: to.minX, y: to.minY)))
     spring.duration = SidebarSpring.restDuration(distance: hypot(to.minX - from.minX, to.minY - from.minY))
@@ -640,7 +691,9 @@ public final class SidebarDragController {
   }
 
   private func reset() {
+    carryingAcrossProfiles = false
     stopFollowingPopoverDrag()
+    receivingProfileDrag = false
     floating = nil
     scrollTimer?.invalidate()
     scrollTimer = nil
@@ -810,7 +863,7 @@ public final class SidebarDragController {
     let moved = sources.filter { $0.frame != nil }.sorted(by: byY).flatMap { s -> [String] in
       s.kind == .group || s.kind == .live || s.kind == .split ? [s.key] : s.tabIds.map { "t:\($0)" }
     }
-    var dragSource = DragSource(kind: .tab, groupId: source.groupId, folderId: source.folderId, external: external > 0)
+    var dragSource = DragSource(kind: .tab, groupId: source.groupId, folderId: source.folderId, external: external > 0 && !receivingProfileDrag)
     switch source.kind {
     case .group: dragSource.kind = .group
     case .split: dragSource.kind = .split
@@ -842,7 +895,7 @@ public final class SidebarDragController {
     let wasAway = marks.folderAway
     let inPanel = !away && !wasAway && tabsDrag && external == 0 && (panelFrame?.holds(x, y) ?? false)
     if source.section == .folder && !inPanel { folderAway = true }
-    let canFolder = tabsDrag && external == 0 && source.folderId == nil
+    let canFolder = tabsDrag && !dragSource.external && source.folderId == nil
     let home: Int? = source.section == .tiles && source.frame != nil ? cells.filter { byY($0, source) }.count : nil
     let spot = !away && tabsDrag && overTiles && tiles != nil ? pointed(tiles!, cells, count, home, x, y, folders: canFolder) : nil
     let target = spot?.part == "centre" ? spot?.cell : nil
@@ -898,7 +951,7 @@ public final class SidebarDragController {
         aim = .group(groupId: groupId, beforeId: firstTab(before))
         sequence = rest
         gapKey = before?.key ?? "tail:group:\(groupId)"
-      } else if tabsDrag && external == 0, let found = ontoTarget(live, y, overPinnedRows(y) ? .pinnedRows : .list), let targetId = items[found]?.tabIds.first {
+      } else if tabsDrag && !dragSource.external, let found = ontoTarget(live, y, overPinnedRows(y) ? .pinnedRows : .list), let targetId = items[found]?.tabIds.first {
         onto = found
         aim = .onto(targetId: targetId)
         gapKey = self.gapKey
@@ -968,7 +1021,7 @@ public final class SidebarDragController {
   }
 
   private func positionGhost() {
-    guard let ghost, let view, let source = sources.first else { return }
+    guard let ghost, let view = ghost.superview, let source = sources.first else { return }
     var x = pointer.x - grab.x
     if source.boxed, let home = source.frame { x = home.minX }
     ghost.frame = ghostFrame(for: CGPoint(x: x, y: pointer.y - grab.y), in: view)
@@ -1173,7 +1226,7 @@ public final class SidebarDragController {
     shiftedViews = shiftedViews.filter { $0.view != nil }
     shifted = Set(shiftedViews.compactMap(\.view).map(ObjectIdentifier.init))
     hidden = hidden.filter { $0.view != nil }
-    if active, measured, !settling {
+    if active, measured, !settling, !carryingAcrossProfiles {
       if view?.virtualizesRows == true {
         boxHeights.removeAll()
         tileHomes.removeAll()

@@ -778,6 +778,7 @@ enum NativeWorkspaceCommands {
       if let store = WorkspaceWrites.store {
         let route = CommandRoute.resolve(command, windowId: windowId, state: store.state, closing: store.memory.closingWindows)
         if let target = route.windowId {
+          if NativeSidebarDrag.shared.profileCommand(windowId: target, command: command, arg: arg ?? "") { return true }
           if route.focusWindow == target {
             _ = try? store.dispatch(Command("setFocusedWindow", [.string(target)]), origin: .native)
             ShellScripting.showWindow(target)
@@ -871,8 +872,8 @@ enum NativeWorkspaceCommands {
         guard let tabId = move.args.first?.string, let profile = move.args.last?.string else { return true }
         guard let target = profile == "new" ? createProfile(store: store) : profile else { return true }
         guard let tab = store.state.tabs[tabId], store.state.profiles[target] != nil, tab.profileId != target else { return true }
-        if store.state.settings.bool("warnBeforeMovingTabsToProfile"), store.state.engineProfile(tab.profileId) != store.state.engineProfile(target) {
-          let alert = confirmAlert("Move Tab to Profile?", message: "Moving tabs between profiles could result in some data being lost.", button: "Move Tab", suppression: "Don't warn me again")
+        if store.state.needsProfileMoveWarning(tab.profileId, target) {
+          let alert = profileMoveAlert()
           askGuarded(alert, windowId: tab.windowId, setting: "warnBeforeMovingTabsToProfile", store: store) { finishMovingToProfile(tabId, target: target, store: store) }
           return true
         }
@@ -1445,6 +1446,36 @@ enum NativeWorkspaceCommands {
     }
   }
 
+  private static func profileMoveAlert() -> NSAlert {
+    confirmAlert("Move Tab to Profile?", message: "Moving tabs between profiles could result in some data being lost.", button: "Move Tab", suppression: "Don't warn me again")
+  }
+
+  static func dropTabsToProfile(
+    windowId: String, ids: [String], snapshot: JSONValue, drop: JSONValue, source: String, target: String,
+    completion: @escaping @MainActor (Bool) -> Void
+  ) {
+    guard let store = WorkspaceWrites.store else { return completion(false) }
+    let ownership = NativeStoreHandle.ownershipGeneration
+    let warning = store.state.needsProfileMoveWarning(source, target)
+    let finish: @MainActor () -> Void = {
+      guard WorkspaceWrites.store === store, NativeStoreHandle.ownershipGeneration == ownership,
+        store.state.windows[windowId]?.profileId == target else { return completion(false) }
+      let before = store.state
+      let command = Command("dropTabsToProfile", [
+        JSONValue(ids), drop, .string(windowId), .string(source), .string(target), .bool(warning), snapshot,
+      ])
+      guard (try? store.dispatch(command, origin: .native))?.result == .bool(true) else { return completion(false) }
+      materializeChanges(before: before, after: store.state)
+      FrameUpdates.flush()
+      completion(true)
+    }
+    guard warning else { return finish() }
+    if !askGuarded(profileMoveAlert(), windowId: windowId, setting: "warnBeforeMovingTabsToProfile",
+      store: store, alternate: { completion(false) }, then: finish) {
+      completion(false)
+    }
+  }
+
   static func moveFromSidebar(_ tabId: String, windowId: String, target: String, store: Store) {
     guard let tab = store.state.tabs[tabId], tab.windowId == windowId, !Ids.isIncognitoProfile(tab.profileId) else { return }
     if target == "new" {
@@ -1460,8 +1491,8 @@ enum NativeWorkspaceCommands {
       guard store.state.tabs[tabId]?.windowId == windowId else { return }
       finishMovingToProfile(tabId, target: profile, store: store)
     }
-    if store.state.settings.bool("warnBeforeMovingTabsToProfile"), store.state.engineProfile(tab.profileId) != store.state.engineProfile(profile) {
-      let alert = confirmAlert("Move Tab to Profile?", message: "Moving tabs between profiles could result in some data being lost.", button: "Move Tab", suppression: "Don't warn me again")
+    if store.state.needsProfileMoveWarning(tab.profileId, profile) {
+      let alert = profileMoveAlert()
       askGuarded(alert, windowId: windowId, setting: "warnBeforeMovingTabsToProfile", store: store, then: finish)
     } else { finish() }
   }

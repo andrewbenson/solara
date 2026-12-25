@@ -1253,8 +1253,8 @@ struct NativeLayoutAppearance {
 }
 
 @MainActor
-private enum NativeDragCarry {
-  private struct Origin {
+enum NativeDragCarry {
+  struct Origin {
     let windowId: String
     let profileId: String
     let incognito: Bool
@@ -1293,15 +1293,21 @@ private enum NativeDragCarry {
     swipe = nil
   }
 
+  static func origin(_ windowId: String) -> Origin? {
+    guard let window = WorkspaceWrites.store?.state.windows[windowId],
+      let nativeWindow = NativeWindowShell.host(windowId)?.shell.window else { return nil }
+    return Origin(windowId: windowId, profileId: window.profileId, incognito: window.incognito,
+      activeTabIds: window.activeTabIds, ownership: NativeStoreHandle.ownershipGeneration, window: nativeWindow)
+  }
+
   private static func receive(name: String, nativeWindow: NSWindow, sequence: Int, operation: UInt?) {
     if name == "SolaraDragCarryBegan" {
       stopInput()
       origins.removeAll()
       guard let store = NativeStoreHandle.store,
         let windowId = store.state.windows.keys.first(where: { NativeWindowShell.host($0)?.shell.window === nativeWindow }),
-        let window = store.state.windows[windowId] else { return }
-      origins[sequence] = Origin(windowId: windowId, profileId: window.profileId, incognito: window.incognito,
-        activeTabIds: window.activeTabIds, ownership: NativeStoreHandle.ownershipGeneration, window: nativeWindow)
+        let origin = origin(windowId) else { return }
+      origins[sequence] = origin
       swipe = CarrySwipe(windowId: windowId, window: nativeWindow)
       inputMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { event in
         let handled = MainActor.assumeIsolated {
@@ -1323,7 +1329,7 @@ private enum NativeDragCarry {
     }
   }
 
-  private static func restore(_ origin: Origin) {
+  static func restore(_ origin: Origin) {
     guard origins.isEmpty, let nativeWindow = origin.window, let store = NativeStoreHandle.store,
       origin.ownership == NativeStoreHandle.ownershipGeneration,
       NativeWindowShell.host(origin.windowId)?.shell.window === nativeWindow,
@@ -1346,6 +1352,17 @@ private enum NativeDragCarry {
     return NativeWindowShell.host(windowId)?.shell.window === window
   }
 
+  static func shortcut(_ event: NSEvent) -> String {
+    var key = event.charactersIgnoringModifiers ?? ""
+    var flags = event.modifierFlags
+    if flags.contains(.shift), key == "{" || key == "}" { key = key == "{" ? "[" : "]" }
+    if let code = key.unicodeScalars.first?.value, (0xF700...0xF8FF).contains(code) { flags.remove(.function) }
+    let map: [(NSEvent.ModifierFlags, ShortcutModifier)] = [
+      (.control, .control), (.option, .option), (.shift, .shift), (.command, .command), (.function, .function)
+    ]
+    return KeyShortcut(key: key, modifiers: map.compactMap { flags.contains($0.0) ? $0.1 : nil }).formatted
+  }
+
   private static func input(_ event: NSEvent, sequence: Int) -> Bool {
     guard let origin = origins[sequence], let window = origin.window,
       admits(sequence: sequence, windowId: origin.windowId),
@@ -1355,11 +1372,7 @@ private enum NativeDragCarry {
       guard !origin.incognito else { return false }
       return swipe?.input(event) ?? false
     }
-    let flags = event.modifierFlags.intersection([.command, .shift, .control, .option, .function])
-    var key = event.charactersIgnoringModifiers ?? ""
-    if flags.contains(.shift), key == "{" || key == "}" { key = key == "{" ? "[" : "]" }
-    let glyphs: [(NSEvent.ModifierFlags, String)] = [(.control, "⌃"), (.option, "⌥"), (.shift, "⇧"), (.command, "⌘"), (.function, "🌐")]
-    let shortcut = glyphs.filter { flags.contains($0.0) }.map(\.1).joined() + key.uppercased()
+    let shortcut = shortcut(event)
     let hints = ShortcutsAdapter.hints
     let commands = (1...8).map { ("selectTab", String($0), "selectTab:\($0)") }
       + [("selectLastTab", "", "selectLastTab"), ("nextTab", "", "nextTab"), ("previousTab", "", "previousTab")]
@@ -1444,8 +1457,15 @@ private enum NativeDragCarry {
   }
 
   static func activate(_ target: DragCarryTarget, windowId: String) -> Bool {
-    guard origins.keys.contains(where: { admits(sequence: $0, windowId: windowId) }),
-      let store = NativeStoreHandle.store, let window = store.state.windows[windowId] else { return false }
+    guard let origin = origins.values.first(where: { $0.windowId == windowId }) else { return false }
+    return activate(target, from: origin, animated: false)
+  }
+
+  static func activate(_ target: DragCarryTarget, from origin: Origin, animated: Bool) -> Bool {
+    let windowId = origin.windowId
+    guard origin.ownership == NativeStoreHandle.ownershipGeneration, let nativeWindow = origin.window,
+      NativeWindowShell.host(windowId)?.shell.window === nativeWindow,
+      let store = WorkspaceWrites.store, let window = store.state.windows[windowId] else { return false }
     let command: Command
     switch target {
     case .tab(let id):
@@ -1454,6 +1474,11 @@ private enum NativeDragCarry {
       command = Command("activate", [.string(id)])
     case .profile(let id):
       guard !window.incognito, window.profileId != id, store.state.profileOrder.contains(id), store.state.profiles[id] != nil else { return false }
+      if animated {
+        NativeProfilePager.select(windowId: windowId, profileId: id)
+        FrameUpdates.flush()
+        return store.state.windows[windowId]?.profileId == id
+      }
       command = Command("switchProfile", [.string(windowId), .string(id)])
     }
     guard (try? store.dispatch(command, origin: .native)) != nil else { return false }

@@ -145,7 +145,8 @@ extension Session {
       let wasIn = tileFolderOf(was)?.id
       let otherProfile = now != nil && was != nil && now!.profileId != was!.profileId
       let moved = otherProfile || (now != nil && was != nil && now!.windowId != was!.windowId)
-      if let now, now.tileFolder != nil, tileFolderOf(now) == nil || otherProfile {
+      let carried = otherProfile && now?.tileFolder?.id == wasIn
+      if let now, now.tileFolder != nil, tileFolderOf(now) == nil || carried {
         if tabs == nil { tabs = s.tabs }
         tabs![id] = withTileFolder(now, nil)
       }

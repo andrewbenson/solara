@@ -148,3 +148,47 @@ struct DragCarryTargetTests {
     #expect(strip.current?.dragCarryTab(at: CGPoint(x: -20, y: -20)) == nil)
   }
 }
+
+@MainActor
+struct SidebarProfileSpringTests {
+  private let frame = CGRect(x: 730, y: 56, width: 60, height: 480)
+  private let order = ["a", "b", "c"]
+
+  @Test func bandsFollowTheSidebarAndStopAtTheEnds() {
+    func target(_ x: CGFloat, _ y: CGFloat = 100, _ profile: String = "b") -> String? {
+      SidebarProfileSpring.target(at: CGPoint(x: x, y: y), in: frame, order: order, current: profile)
+    }
+    #expect(target(730) == "a")
+    #expect(target(743) == "a")
+    #expect(target(744) == nil)
+    #expect(target(775) == nil)
+    #expect(target(776) == "c")
+    #expect(target(789) == "c")
+    #expect(target(790) == nil)
+    #expect(target(729) == nil)
+    #expect(target(731, 55) == nil)
+    #expect(target(731, 536) == nil)
+    #expect(target(731, 100, "a") == nil)
+    #expect(target(789, 100, "c") == nil)
+    #expect(target(789, 100, "removed") == nil)
+    #expect(SidebarProfileSpring.target(at: CGPoint(x: 789, y: 100), in: frame, order: ["a"], current: "a") == nil)
+  }
+
+  @Test func holdsRepeatOnlyAfterAFullDwellAndLeavingRestartsTheClock() {
+    var spring = SidebarProfileSpring()
+    #expect(spring.update("b", now: 0) == nil)
+    #expect(spring.update("b", now: 0.399) == nil)
+    #expect(spring.update("b", now: 0.401) == "b")
+    #expect(spring.update("c", now: 0.401) == nil)
+    #expect(spring.update("c", now: 0.800) == nil)
+    #expect(spring.update("c", now: 0.802) == "c")
+    #expect(spring.update("b", now: 1) == nil)
+    #expect(spring.update(nil, now: 1.3) == nil)
+    #expect(spring.update("b", now: 1.4) == nil)
+    #expect(spring.update("b", now: 1.6) == nil)
+    spring.cancel()
+    #expect(spring.update("b", now: 2) == nil)
+    #expect(spring.update("a", now: 2.4) == nil)
+    #expect(spring.update("a", now: 2.801) == "a")
+  }
+}

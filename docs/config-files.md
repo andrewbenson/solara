@@ -132,6 +132,8 @@ Setting names are the names Solara's settings store uses. Each value must have t
 | `shortcutPrecedence` | an object of shortcut names and `"solara"`, `"website"` or `"both"` |
 | `openLinksInLittleSolara` | true or false |
 | `littleSolaraKeepsNewTabLinks` | true or false |
+| `littleSolaraGlobalShortcut` | true or false, default false. Registers New Little Solara Window across apps on this Mac. |
+| `littleSolaraGestures` | true or false, default true. Swipe back without history to close or spread on the bar to open in the main window. |
 | `littleSolaraSize` | `[width, height]`, each from 200 to 10000 |
 | `pageEngine` | `"chromium"`, `"webkit"` |
 | `websiteEngines` | an object of sites and `"chromium"` or `"webkit"` |

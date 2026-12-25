@@ -916,6 +916,8 @@ final class NativeNavigationSwipe {
   private let target = NativeSwipeTarget(frame: .zero)
   private let controller = NavigationSwipeController()
   var capsule: SwipeCapsuleView { controller.capsule }
+  private var closesOnBack = false
+  private var closeDocument: String?
   private var configurationRevision: Int?
   private var configurationPresentationRevision: UInt64?
   private var stopped = false
@@ -937,6 +939,10 @@ final class NativeNavigationSwipe {
     controller.navigate = { [weak self] action in self?.navigate(action) }
     target.onSwipe = { [weak self] event in
       guard let self else { return }
+      if let phase = event["phase"] as? String, phase == "began" || phase == "swipe" {
+        self.closeDocument = self.closesOnBack && event["direction"] as? String == "back"
+          ? PageIssuer.shared?.commandReceipt(tabId: self.registration.tabID) : nil
+      }
       self.controller.input(phase: event["phase"] as? String ?? "", direction: SwipeCapsuleDirection(rawValue: event["direction"] as? String ?? "") ?? .back,
         distance: (event["distance"] as? NSNumber)?.doubleValue ?? 0, dy: (event["dy"] as? NSNumber)?.doubleValue ?? 0)
     }
@@ -981,7 +987,10 @@ final class NativeNavigationSwipe {
       && !state.inPinnedContainer(registration.tabID)
     let canGoBack = live?.canGoBack == true || engineHistory?.back == true
     let canGoForward = live?.canGoForward == true || engineHistory?.forward == true
-    target.canSwipeBack = !history.newTabShown && (canGoBack || history.backToNewTab || NativeEngineCommands.hasBack(pageID) || openerBack)
+    let back = !history.newTabShown && (canGoBack || history.backToNewTab || NativeEngineCommands.hasBack(pageID) || openerBack)
+    closesOnBack = !back && !history.newTabShown && history.historyKnown && state.windows[windowId]?.isSmall == true
+      && state.settings.littleSolaraGestures && state.windowUi[windowId]?.panelOpen != true
+    target.canSwipeBack = back || closesOnBack
     target.canSwipeForward = history.newTabShown || canGoForward
     controller.profileId = tab?.profileId ?? ""
     if let theme = presentation["theme"] as? [String: Any] {
@@ -1135,6 +1144,18 @@ final class NativeNavigationSwipe {
     guard current, let store = WorkspaceWrites.store else { return }
     switch action {
     case .step(let direction):
+      if direction == .back, let closeDocument {
+        let id = pageID(in: store.state)
+        let facts = historyFacts(id)
+        guard closesOnBack, PageIssuer.shared?.commandReceipt(tabId: registration.tabID) == closeDocument,
+          facts.historyKnown, !facts.newTabShown, !facts.backToNewTab,
+          store.state.live[id]?.canGoBack != true, !NativeEngineCommands.hasBack(id),
+          store.state.settings.littleSolaraGestures, store.state.windows[windowId]?.isSmall == true,
+          store.state.activeTabId(windowId) == registration.tabID, store.state.windowUi[windowId]?.panelOpen != true,
+          PageIssuer.shared?.runtimeState(tabId: id)?.fullscreen != true else { return }
+        NativeWorkspaceCommands.perform("closeWindow", windowId: windowId)
+        return
+      }
       let command = direction == .back ? "back" : "forward"
       _ = NativePinnedPageCommands.perform(command,
         arg: JSONValue.object(["tabId": .string(registration.tabID)]).text(), windowId: windowId)

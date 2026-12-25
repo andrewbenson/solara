@@ -13,7 +13,7 @@ const appArg = args.find((a) => !a.startsWith("--"));
 if (!appArg || args.some((arg) => arg.startsWith("--") && arg !== "--keep-data")) {
   console.error(`usage: node little-solara-test.mjs <Debug Solara.app> [--keep-data]
 
-Little Solara on a local page: the window opens with its bar and card where SmallChrome puts them (field at 84, 5,
+Little Solara on a local page: the window opens with its bar and card where SmallChrome puts them (field at 144, 5,
 28 high, the buttons at the right, the card inset 6 below a 38 pt bar), a click on the field opens the command panel,
 the panel grows from the field box to RN's dropdown frame (left and top of the field, max(350, field + 137) wide, 12
 from the window's right edge at most) with its field taking a click inside the 38 pt bar and a click on the card closing it,
@@ -159,9 +159,10 @@ try {
 
   await rep.check("bar-layout", async () => {
     const field = await fieldRect();
-    const want = [84, 5, little.width - 84 - (6 + 2 * 28 + 2 + 6), 28];
+    const want = [144, 5, little.width - 144 - (6 + 3 * 28 + 4 + 6), 28];
     if (!near(field, want)) throw new Error(`field ${field}, SmallChrome puts it at ${want}`);
     const frames = (await bar(little.id)).frames;
+    if (!near(frames.back, [80, 5, 28, 28]) || !near(frames.forward, [110, 5, 28, 28]) || !near(frames.pin, [little.width - 94, 5, 28, 28])) throw new Error(JSON.stringify(frames));
     if (!near(frames.open, [little.width - 6 - 28, 5, 28, 28]) || !near(frames.copy, [little.width - 6 - 58, 5, 28, 28])) throw new Error(`buttons ${JSON.stringify(frames)}`);
     return { field };
   });

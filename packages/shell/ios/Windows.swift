@@ -25,6 +25,8 @@ public enum WindowDriver {
   }
   #endif
 
+  public static func toggleLittlePin() { MenuTarget.shared.toggleKeepOnTop(nil) }
+
   public static var restartToUpdateShown: Bool? { MainMenu.restartToUpdateShown }
 
   public static func dispatchMenu(_ command: String, argument: String?, windowId: String) -> [String: Any] {
@@ -52,6 +54,12 @@ public enum WindowDriver {
 #endif
 
 public enum WindowHost {
+  public static let levelChanged = Notification.Name("SolaraWindowLevelChanged")
+  @MainActor public static func toggleKeepOnTop(_ window: NSWindow) {
+    window.level = window.level == .floating ? .normal : .floating
+    NotificationCenter.default.post(name: levelChanged, object: window)
+  }
+
   public static let littleContentReady = Notification.Name("SolaraLittleContentReady")
   @MainActor public static var createOnReopen: (() -> Void)?
   @MainActor public static var workspaceEvent: ((String, WorkspaceWindowEvent) -> Void)?
@@ -384,7 +392,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
   func toggleKeepOnTop() {
     guard let window = keyBrowserWindow else { return }
-    window.level = window.level == .floating ? .normal : .floating
+    MainActor.assumeIsolated { WindowHost.toggleKeepOnTop(window) }
   }
 
   private struct PendingOpen {
@@ -866,6 +874,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
   private func configureSmall(_ window: NSWindow) {
     window.identifier = NSUserInterfaceItemIdentifier("solara.window.small")
+    window.level = .normal
     window.minSize = NSSize(width: 420, height: 300)
     window.tabbingMode = .disallowed
     window.collectionBehavior.insert(.moveToActiveSpace)

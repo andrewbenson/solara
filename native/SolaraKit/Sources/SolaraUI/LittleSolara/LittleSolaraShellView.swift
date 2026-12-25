@@ -83,6 +83,34 @@ public final class LittleSolaraShellView: NSView {
     return mounted[.page]?.hitTest(local)
   }
 
+  public func followSpread(_ amount: CGFloat, finished: Bool, commit: Bool) {
+    guard let page = mounted[.page], !page.bounds.isEmpty else { return }
+    page.wantsLayer = true
+    guard let layer = page.layer else { return }
+    let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    let progress = reduce ? 0 : PeekPinch.follow(amount).expand
+    let pose = PeekPose.at(progress: 1, expand: progress, frame: cardFrame, container: bounds.size, from: nil, fade: reduce)
+    let offset = CGPoint(x: layer.anchorPoint.x * page.bounds.width, y: layer.anchorPoint.y * page.bounds.height)
+    var transform = CATransform3DMakeTranslation(pose.translateX + (page.bounds.midX - offset.x) * (1 - pose.scaleX),
+      pose.translateY + (page.bounds.midY - offset.y) * (1 - pose.scaleY), 0)
+    transform = CATransform3DScale(transform, pose.scaleX, pose.scaleY, 1)
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    layer.removeAnimation(forKey: "spread")
+    let previous = layer.transform
+    layer.transform = finished ? CATransform3DIdentity : transform
+    if finished && !commit && !reduce {
+      let spring = CASpringAnimation(keyPath: "transform")
+      spring.fromValue = NSValue(caTransform3D: previous)
+      spring.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+      spring.stiffness = PeekTiming.growStiffness
+      spring.damping = PeekTiming.growDampingCoefficient
+      spring.duration = spring.settlingDuration
+      layer.add(spring, forKey: "spread")
+    }
+    CATransaction.commit()
+  }
+
   private func relayout() {
     for (slot, view) in mounted { place(slot, view) }
     if bar.frame != strip.bounds { bar.frame = strip.bounds }

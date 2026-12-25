@@ -151,10 +151,22 @@ public enum WindowFixtureProbe {
   }
   #endif
 
+  public static func littleAction(_ action: String, id: String) {
+    if action == "littleHotKey" { LittleShortcut.shared.simulatePress() }
+    if action == "littleMenuPin", WindowHost.window(id: id)?.isKeyWindow == true { WindowDriver.toggleLittlePin() }
+  }
+
   public static func little(_ id: String) throws -> [String: Any] {
     let raw = NativeMedia.probe(kind: "littleSolara.bar", windowId: id)
     let bars = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [[String: Any]]
-    return ["active": NativeLittleSolara.active(id), "shell": NativeLittleSolara.describe(id) as Any? ?? NSNull(),
+    let host = NativeLittleSolara.host(id)
+    let buttons = host?.projectedBar?.buttons ?? []
+    return ["hotKey": LittleShortcut.shared.binding, "message": LittleShortcut.shared.message ?? "",
+      "returnArmed": host?.origin != nil, "returns": LittleSolaraHost.simulatedReturns,
+      "icons": Dictionary(uniqueKeysWithValues: buttons.map { ($0.id, $0.icon) }),
+      "disabled": buttons.filter { $0.disabled == true }.map(\.id),
+      "history": NativeHistoryMenu.shared.snapshot(id),
+      "active": NativeLittleSolara.active(id), "shell": NativeLittleSolara.describe(id) as Any? ?? NSNull(),
       "cards": HostedSmallWindowCard.describe(id), "bar": bars?.first as Any? ?? NSNull()]
   }
 

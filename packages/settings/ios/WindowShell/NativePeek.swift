@@ -35,7 +35,8 @@ enum NativePeek {
     started = true
     WindowMagnify.install()
     WindowMagnify.nativeTarget = { window, hit in
-      hosts.values.first(where: { $0.view.window === window && $0.view.containsPinchTarget(hit) })?.pinch()
+      if let id = ShellDrag.windowId(of: window), let little = NativeLittleSolara.host(id) { return little.spreadTarget(hit) }
+      return hosts.values.first(where: { $0.view.window === window && $0.view.containsPinchTarget(hit) })?.pinch()
     }
     _ = NotificationCenter.default.addObserver(forName: FaviconLibrary.didInvalidate, object: nil, queue: nil) { _ in
       Task { @MainActor in

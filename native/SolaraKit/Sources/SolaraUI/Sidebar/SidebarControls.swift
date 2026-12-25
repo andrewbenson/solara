@@ -16,6 +16,8 @@ final class SidebarIconButton: NSView {
   var radius: CGFloat = 6 { didSet { plate.cornerRadius = radius } }
   var onPress: (() -> Void)?
   var onKeyboardOrAccessibilityPress: (() -> Void)?
+  var onMenu: (() -> Void)?
+  private var hold: Task<Void, Never>?
 
   var symbolWidth: CGFloat { symbol.imageWidth }
 
@@ -103,7 +105,25 @@ final class SidebarIconButton: NSView {
   override func mouseExited(with event: NSEvent) { hovered = false }
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-  override func mouseDown(with event: NSEvent) { trackingPress = true; pressed = true }
+  override func rightMouseDown(with event: NSEvent) {
+    guard let onMenu else { return super.rightMouseDown(with: event) }
+    onMenu()
+  }
+
+  override func mouseDown(with event: NSEvent) {
+    if event.modifierFlags.contains(.control), let onMenu { return onMenu() }
+    trackingPress = true
+    pressed = true
+    guard onMenu != nil else { return }
+    hold?.cancel()
+    hold = Task { @MainActor [weak self] in
+      try? await Task.sleep(for: .milliseconds(400))
+      guard !Task.isCancelled, let self, self.pressed, self.trackingPress, self.window != nil else { return }
+      self.trackingPress = false
+      self.pressed = false
+      self.onMenu?()
+    }
+  }
 
   override func mouseDragged(with event: NSEvent) {
     guard trackingPress else { return }

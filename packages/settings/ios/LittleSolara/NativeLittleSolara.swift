@@ -185,6 +185,17 @@ enum NativeLittleSolara {
       host.refresh()
     case .menu:
       NativeOmniboxActions.urlMenu(tabId: tabId, windowId: windowId, in: bar)
+    case .pin:
+      if let window = bar.window { WindowHost.toggleKeepOnTop(window) }
+    case .navigate(let id, let menu):
+      if menu {
+        guard let slot = NativePageStatus.slot(windowId, tabId), let rect = bar.controlFrames[id] else { return }
+        let anchor = slot.convert(CGPoint(x: rect.midX, y: rect.midY), from: bar).x
+        _ = NativeHistoryMenu.shared.open(windowId: windowId, tabId: tabId, back: id == "back", anchor: anchor)
+      } else {
+        NativeHistoryMenu.shared.dismiss()
+        _ = NativePinnedPageCommands.perform(id, arg: JSONValue.object(["tabId": .string(tabId)]).text(), windowId: windowId)
+      }
     case .copy:
       guard let data = try? JSONEncoder().encode(["tabId": tabId]),
         NativeLinkCommands.perform("copyUrl", arg: String(decoding: data, as: UTF8.self), windowId: windowId) else { return }
@@ -208,7 +219,7 @@ final class LittleSolaraHost {
   private var placement: NativeOmniboxPanel?
   private var backdropJSON: String?
   private var appearance: ThemeScopeProjection?
-  private var projectedBar: SmallBarState?
+  private(set) var projectedBar: SmallBarState?
   private weak var store: Store?
   private var generation = -1
   private var subscription: Int?
@@ -218,6 +229,48 @@ final class LittleSolaraHost {
   private var pageRegistration: PageRegistration?
   private var facts = SmallBarPageFacts()
   private weak var attachedWindow: NSWindow?
+  private(set) var origin: NSRunningApplication?
+  private var focusObservers: [NSObjectProtocol] = []
+  #if DEBUG
+  static var simulatedReturns = 0
+  #endif
+
+  func rememberOrigin(_ application: NSRunningApplication?) {
+    guard let application, !application.isTerminated else { return }
+    origin = application
+    for name in [NSWindow.didBecomeKeyNotification, NSApplication.didResignActiveNotification] {
+      focusObservers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+        let key = note.object as? NSWindow
+        MainActor.assumeIsolated {
+          guard let self else { return }
+          if let window = key, window === self.attachedWindow || window.parent === self.attachedWindow { return }
+          self.forgetOrigin()
+        }
+      })
+    }
+  }
+
+  private func forgetOrigin() {
+    origin = nil
+    for observer in focusObservers { NotificationCenter.default.removeObserver(observer) }
+    focusObservers.removeAll()
+  }
+
+  func returnToOrigin() {
+    defer { forgetOrigin() }
+    guard attachedWindow?.isKeyWindow == true, NSApp.isActive, let origin, !origin.isTerminated else { return }
+    if ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] == "1" {
+      #if DEBUG
+      Self.simulatedReturns += 1
+      #endif
+      return
+    }
+    guard NSRunningApplication.current.isActive else { return }
+    NSApp.yieldActivation(to: origin)
+    origin.activate(options: [])
+  }
+
+  private var levelObserver: NSObjectProtocol?
   private var closeObserver: NSObjectProtocol?
   private var untrack: (() -> Void)?
 
@@ -252,11 +305,38 @@ final class LittleSolaraHost {
     pageHost.setShareBand(clip, height: height)
   }
 
+  func spreadTarget(_ hit: NSView) -> WindowMagnify.Target? {
+    guard acceptsOverlay, let strip = shell.view(in: .bar), hit === strip || hit.isDescendant(of: strip),
+      let tabId = shell.bar.tabId, allowsSpread(tabId) else { return nil }
+    let document = PageIssuer.shared?.commandReceipt(tabId: tabId)
+    var cancelled = false
+    return { [weak self] phase, total in
+      guard let self, !cancelled else { return }
+      let valid = self.allowsSpread(tabId) && PageIssuer.shared?.commandReceipt(tabId: tabId) == document
+      let end = phase.contains(.ended) || phase.contains(.cancelled) || !valid
+      let commit = valid && phase.contains(.ended) && PeekPinch.outcome(total) == .open
+      cancelled = end
+      self.shell.followSpread(total, finished: end, commit: commit)
+      if commit { NativeLittleSolara.barAction(.button("open"), windowId: self.shell.windowId, bar: self.shell.bar) }
+    }
+  }
+
+  private func allowsSpread(_ tabId: String) -> Bool {
+    guard acceptsOverlay, let state = store?.state, state.settings.littleSolaraGestures,
+      state.activeTabId(shell.windowId) == tabId, state.windowUi[shell.windowId]?.panelOpen != true,
+      PageIssuer.shared?.runtimeState(tabId: tabId)?.fullscreen != true else { return false }
+    return true
+  }
+
   func ownsPanel(_ view: NativeOmniboxView) -> Bool { panel === view }
 
   func attach() {
     guard !stopped, let window = shell.window, attachedWindow !== window else { return }
     if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
+    if let levelObserver { NotificationCenter.default.removeObserver(levelObserver) }
+    levelObserver = NotificationCenter.default.addObserver(forName: WindowHost.levelChanged, object: window, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated { self?.refresh() }
+    }
     attachedWindow = window
     let id = shell.windowId
     closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: nil) {
@@ -344,12 +424,15 @@ final class LittleSolaraHost {
   func stop() {
     guard !stopped else { return }
     stopped = true
+    forgetOrigin()
     if let subscription { store?.unsubscribe(subscription) }
     subscription = nil
     if let lifecycle { NativeStoreHandle.unsubscribeLifecycle(lifecycle) }
     lifecycle = nil
     if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
     closeObserver = nil
+    if let levelObserver { NotificationCenter.default.removeObserver(levelObserver) }
+    levelObserver = nil
     attachedWindow = nil
     pageHost.untrack()
     if let paneOverlays { NativePaneOverlays.end(shell.windowId, ifHost: paneOverlays) }
@@ -406,8 +489,13 @@ final class LittleSolaraHost {
     var barTheme = NativeMediaStack.theme(look)
     barTheme.colors["iconDisabled"] = (scope.adjustInk ? scope.sidebarInk?["iconDisabled"] : nil)
       ?? (look.dark ? "#F7F5FF4D" : "#0000004D")
+    let pageId = page?.tab.pageIn ?? page?.id ?? ""
+    let history = store.menuHistoryFacts(pageId)
+    let live = state.live[pageId]
+    let back = !history.newTabShown && (live?.canGoBack == true || history.backToNewTab || NativeEngineCommands.hasBack(pageId))
     let bar = SmallBarState(page: page, facts: facts, profileId: window.profileId, profile: profile,
-      hidden: panelOpen, theme: barTheme, product: Bundle.main.productName)
+      hidden: panelOpen, theme: barTheme, product: Bundle.main.productName, back: back,
+      forward: history.newTabShown || live?.canGoForward == true, pinned: attachedWindow?.level == .floating)
     if projectedBar != bar {
       projectedBar = bar
       shell.bar.update(bar)
@@ -415,7 +503,7 @@ final class LittleSolaraHost {
     }
     placement = nil
     if let page, panelOpen,
-      let geometry = SmallBarMetrics.panelPlacement(width: shell.bounds.width, buttons: bar.buttons.count + (bar.profile == nil ? 0 : 1)) {
+      let geometry = SmallBarMetrics.panelPlacement(width: shell.bounds.width, buttons: shell.bar.buttonCount) {
       let style = OmniboxPanelStyle(fill: CSSColor(look.tokens["panel"] ?? "") ?? CSSColor("#FFFFFF")!,
         border: CSSColor(look.tokens["panelBorder"] ?? "") ?? CSSColor("#0000001A")!, shadowOpacity: look.panel.shadowOpacity, radius: 12)
       placement = NativeOmniboxPanel(open: true, ready: false, tabId: page.id, text: ui?.json["panel"]?["initialText"]?.string ?? "",

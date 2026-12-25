@@ -1128,6 +1128,10 @@ enum ProbeHostA {
         try checkAction(window)
       }
       return WindowDriver.lifecycle(action)
+    case "littleHotKey", "littleMenuPin":
+      guard fields == ["windowId"], let id = args["windowId"] as? String, state.windows[id] != nil else { throw ProbeFailure.invalidArgument }
+      WindowFixtureProbe.littleAction(action, id: id)
+      return ["ok": true]
     case "little":
       guard fields == ["windowId"], let id = args["windowId"] as? String, !id.isEmpty, id.utf8.count <= 128
       else { throw ProbeFailure.invalidArgument }
@@ -1412,7 +1416,7 @@ enum ProbeHostA {
         let window = store.state.windowOrder.compactMap({ WindowHost.window(id: $0) }).first else { throw ProbeFailure.invalidArgument }
       try checkAction(window)
       if method == "updateSettings" {
-        guard let settings = input.first?.object, settings.keys.allSatisfy({ ["extendWebsiteColor", "newTabOpens", "newTabPosition", "warnBeforeQuitting", "pinnedLinkTarget", "warnBeforeClosingWindow", "restoreSession", "warnBeforeClosingLastTab", "warnBeforeMovingTabsToProfile", "appearance", "hideToolbarWhileScrolling", "sidebarIconsOnly", "addressBar", "sidebarMediaControls", "openLinksInLittleSolara", "loadAllProfilesAtLaunch", "tabLayout"].contains($0) })
+        guard let settings = input.first?.object, settings.keys.allSatisfy({ ["littleSolaraGestures", "littleSolaraGlobalShortcut", "shortcuts", "extendWebsiteColor", "newTabOpens", "newTabPosition", "warnBeforeQuitting", "pinnedLinkTarget", "warnBeforeClosingWindow", "restoreSession", "warnBeforeClosingLastTab", "warnBeforeMovingTabsToProfile", "appearance", "hideToolbarWhileScrolling", "sidebarIconsOnly", "addressBar", "sidebarMediaControls", "openLinksInLittleSolara", "loadAllProfilesAtLaunch", "tabLayout"].contains($0) })
         else { throw ProbeFailure.invalidArgument }
       }
       let before = store.state

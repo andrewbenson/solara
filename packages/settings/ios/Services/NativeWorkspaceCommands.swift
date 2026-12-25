@@ -116,7 +116,7 @@ enum NativeWorkspaceCommands {
     }
   }
 
-  private static func openExternalLinks(_ urls: [String], pointer: NSPoint, profileId: String?) -> Bool {
+  private static func openExternalLinks(_ urls: [String], pointer: NSPoint, profileId: String?, origin: NSRunningApplication?) -> Bool {
     guard let store = WorkspaceWrites.store else { return false }
     guard let epoch = WindowHost.workspaceActivationEpoch else { return true }
     let generation = NativeStoreHandle.ownershipGeneration
@@ -136,6 +136,9 @@ enum NativeWorkspaceCommands {
     guard WorkspaceWrites.store === store, NativeStoreHandle.ownershipGeneration == generation,
       WindowHost.workspaceActivationEpoch == epoch else { return true }
     materializeChanges(before: before, after: store.state)
+    if let id = store.state.windowOrder.first(where: { before.windows[$0] == nil && store.state.windows[$0]?.isSmall == true }) {
+      NativeLittleSolara.host(id)?.rememberOrigin(origin)
+    }
     if let focus, before.windows[focus] != nil, WorkspaceWrites.store === store,
       NativeStoreHandle.ownershipGeneration == generation, WindowHost.workspaceActivationEpoch == epoch,
       store.state.windows[focus] != nil, !store.memory.closingWindows.contains(focus) {
@@ -158,8 +161,8 @@ enum NativeWorkspaceCommands {
         return receipt.deliver(urls, ownership: NativeStoreHandle.ownershipGeneration, settings: store.state.settings)
       }
     }
-    OpenURLInbox.nativeDeliver = { urls, pointer, profileId in
-      openExternalLinks(urls, pointer: pointer, profileId: profileId)
+    OpenURLInbox.nativeDeliver = { urls, pointer, profileId, origin in
+      openExternalLinks(urls, pointer: pointer, profileId: profileId, origin: origin)
     }
     launchLinksObserver = NotificationCenter.default.addObserver(forName: SolaraCoreHost.launchLinksDidBecomeReady, object: nil, queue: .main) { _ in
       MainActor.assumeIsolated { OpenURLInbox.flushPending() }
@@ -1240,7 +1243,10 @@ enum NativeWorkspaceCommands {
     let leaving = Set(window.tabIds)
     if replacement == nil {
       guard (try? store.dispatch(Command("setWindowClosing", [.string(id), true]), origin: .native)) != nil else { return }
-      if window.isSmall { prepareLittleClose(id) }
+      if window.isSmall {
+        prepareLittleClose(id)
+        NativeLittleSolara.host(id)?.returnToOrigin()
+      }
     }
     WindowHost.animateClose(id, after: replacement) { completed in
       @MainActor func cancel() {

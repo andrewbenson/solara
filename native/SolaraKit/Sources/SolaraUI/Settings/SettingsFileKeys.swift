@@ -3,6 +3,8 @@ import SwiftUI
 public enum SettingsFileKeys {
   public static let byAnchor: [String: [String]] = [
     "general.openLinksFrom": ["openLinksInLittleSolara"],
+    "general.littleSolaraGlobalShortcut": ["littleSolaraGlobalShortcut"],
+    "general.littleSolaraGestures": ["littleSolaraGestures"],
     "general.littleSolaraNewTabLinks": ["littleSolaraKeepsNewTabLinks"],
     "general.windowsAndTabs": ["restoreSession"],
     "general.commandBarPreference": ["commandBarPreference"],

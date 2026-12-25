@@ -111,6 +111,7 @@ public struct Settings: Sendable, Hashable {
   public var inferred: [String]? { strings("inferred") }
   public var migrations: [String]? { strings("migrations") }
 
+  public var littleSolaraGestures: Bool { values["littleSolaraGestures"]?.bool ?? true }
   public var loadAllProfilesAtLaunch: Bool { values["loadAllProfilesAtLaunch"]?.bool ?? false }
   public var restoreSession: Bool { values["restoreSession"]?.bool ?? true }
   public var defaultProfileId: String { string("defaultProfileId") ?? Self.defaultProfileID }

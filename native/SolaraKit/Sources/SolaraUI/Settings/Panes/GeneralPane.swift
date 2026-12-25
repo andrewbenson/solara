@@ -23,6 +23,7 @@ public struct DownloadSettings: Sendable, Equatable {
 
 @MainActor
 public protocol GeneralServices: AnyObject {
+  var littleShortcutMessage: String? { get }
   func loginItemStatus() async -> LoginItemStatus
   func setLaunchAtLogin(_ on: Bool) async
   func isDefaultBrowser() async -> Bool
@@ -31,6 +32,10 @@ public protocol GeneralServices: AnyObject {
   func setDownloadSettings(folder: String?, askWhereToSave: Bool?, profile: String) async -> DownloadSettings?
   func pickFolder(current: String, prompt: String) async -> String?
   func openImport()
+}
+
+public extension GeneralServices {
+  var littleShortcutMessage: String? { nil }
 }
 
 @MainActor
@@ -129,6 +134,17 @@ struct GeneralPane: View {
             [SettingOption("small", "Little \(app)"), SettingOption("tab", "A new tab")],
             selection: Binding(get: { store.bool("openLinksInLittleSolara") ? "small" : "tab" }, set: { store.set("openLinksInLittleSolara", $0 == "small") })
           )
+        }
+        SettingRow("general.littleSolaraGlobalShortcut",
+          description: .text(model.services.littleShortcutMessage ?? "Use the New Little \(app) Window shortcut even when another app is in front.")) {
+          Toggle("", isOn: Binding(get: { store.bool("littleSolaraGlobalShortcut") }, set: { store.set("littleSolaraGlobalShortcut", $0) }))
+            .labelsHidden()
+            .toggleStyle(.settingsSwitch)
+        }
+        SettingRow("general.littleSolaraGestures") {
+          Toggle("", isOn: Binding(get: { store.settingValue("littleSolaraGestures")?.bool ?? true }, set: { store.set("littleSolaraGestures", $0) }))
+            .labelsHidden()
+            .toggleStyle(.settingsSwitch)
         }
         SettingRow(
           "general.littleSolaraNewTabLinks",

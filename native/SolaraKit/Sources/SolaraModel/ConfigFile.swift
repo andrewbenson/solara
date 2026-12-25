@@ -113,6 +113,8 @@ public enum ConfigCatalog {
     ("shortcutPrecedence", .object),
     ("openLinksInLittleSolara", .bool),
     ("littleSolaraKeepsNewTabLinks", .bool),
+    ("littleSolaraGestures", .bool),
+    ("littleSolaraGlobalShortcut", .bool),
     ("littleSolaraSize", .size),
     ("pageEngine", .choice(["chromium", "webkit"])),
     ("websiteEngines", .object),

@@ -18,14 +18,15 @@ public enum OpenURLInbox {
     let urls: [String]
     let sourceApp: String?
     let pointer: NSPoint
+    let origin: NSRunningApplication?
     let admission: Admission
   }
 
   private static var pending: [Incoming] = []
-  private static var pendingRouted: [(OpenURLBatch, NSPoint, Admission)] = []
+  private static var pendingRouted: [(OpenURLBatch, NSPoint, Admission, NSRunningApplication?)] = []
   private static var pendingOutside: [([URL], String?, Admission)] = []
   @MainActor public static var nativeAdmission: (() -> Admission)?
-  @MainActor public static var nativeDeliver: (([String], NSPoint, String?) -> Bool)?
+  @MainActor public static var nativeDeliver: (([String], NSPoint, String?, NSRunningApplication?) -> Bool)?
   nonisolated(unsafe) public static var hook: (([String], String?) -> [OpenURLBatch])?
   nonisolated(unsafe) public static var hookPending = false
 
@@ -37,8 +38,8 @@ public enum OpenURLInbox {
     receive(urls, sourceApp: sourceApp, admission: admission())
   }
 
-  private static func receive(_ urls: [URL], sourceApp: String?, admission: @escaping Admission) {
-    let incoming = Incoming(urls: urls.map(\.absoluteString), sourceApp: sourceApp, pointer: NSEvent.mouseLocation, admission: admission)
+  private static func receive(_ urls: [URL], sourceApp: String?, admission: @escaping Admission, origin: NSRunningApplication? = nil) {
+    let incoming = Incoming(urls: urls.map(\.absoluteString), sourceApp: sourceApp, pointer: NSEvent.mouseLocation, origin: origin, admission: admission)
     guard MainActor.assumeIsolated({ nativeDeliver != nil }), !hookPending else {
       pending.append(incoming)
       return
@@ -49,14 +50,14 @@ public enum OpenURLInbox {
   private static func hand(_ incoming: Incoming) {
     guard let urls = MainActor.assumeIsolated({ incoming.admission(incoming.urls) }), !urls.isEmpty else { return }
     let batches = hook?(urls, incoming.sourceApp) ?? [OpenURLBatch(urls: urls)]
-    for batch in batches { send(batch, pointer: incoming.pointer, admission: incoming.admission) }
+    for batch in batches { send(batch, pointer: incoming.pointer, admission: incoming.admission, origin: incoming.origin) }
   }
 
-  private static func send(_ batch: OpenURLBatch, pointer: NSPoint, admission: @escaping Admission) {
+  private static func send(_ batch: OpenURLBatch, pointer: NSPoint, admission: @escaping Admission, origin: NSRunningApplication? = nil) {
     MainActor.assumeIsolated {
       guard let urls = admission(batch.urls), !urls.isEmpty else { return }
-      if nativeDeliver?(urls, pointer, batch.profileId) != true {
-        pendingRouted.append((OpenURLBatch(urls: urls, profileId: batch.profileId), pointer, admission))
+      if nativeDeliver?(urls, pointer, batch.profileId, origin) != true {
+        pendingRouted.append((OpenURLBatch(urls: urls, profileId: batch.profileId), pointer, admission, origin))
       }
     }
   }
@@ -65,7 +66,7 @@ public enum OpenURLInbox {
     guard MainActor.assumeIsolated({ nativeDeliver != nil }), !hookPending else { return }
     let routed = pendingRouted
     pendingRouted = []
-    for (batch, pointer, admission) in routed { send(batch, pointer: pointer, admission: admission) }
+    for (batch, pointer, admission, origin) in routed { send(batch, pointer: pointer, admission: admission, origin: origin) }
     let waiting = pending
     pending = []
     for incoming in waiting { hand(incoming) }
@@ -81,7 +82,8 @@ public enum OpenURLInbox {
     flushPending()
   }
 
-  public static func receiveFromOutside(_ urls: [URL], sourceApp: String? = nil) {
+  public static func receiveFromOutside(_ urls: [URL], sourceApp: String? = nil, origin: NSRunningApplication? = nil) {
+    if !OutsideURLs.forwarded { return receive(urls, sourceApp: sourceApp, admission: admission(), origin: origin) }
     receiveFromOutside(urls, sourceApp: sourceApp, admission: admission())
   }
 

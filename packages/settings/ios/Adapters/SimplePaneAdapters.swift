@@ -10,6 +10,8 @@ import SolaraUI
 
 @MainActor
 final class GeneralAdapter: GeneralServices {
+  var littleShortcutMessage: String? { LittleShortcut.shared.message }
+
   func loginItemStatus() async -> LoginItemStatus { SettingsAdapters.loginItemStatus() }
 
   func setLaunchAtLogin(_ on: Bool) async { SettingsAdapters.setLaunchAtLogin(on) }

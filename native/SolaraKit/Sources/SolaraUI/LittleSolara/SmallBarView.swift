@@ -53,7 +53,7 @@ public struct SmallBarState: Decodable, Equatable, Sendable {
   public var theme: MediaThemeState
 
   public init(page: SmallBarPage?, facts: SmallBarPageFacts, profileId: String, profile: SmallBarProfile?,
-    hidden: Bool, theme: MediaThemeState, product: String) {
+    hidden: Bool, theme: MediaThemeState, product: String, back: Bool, forward: Bool, pinned: Bool) {
     let url = page?.tab.url ?? ""
     self.tabId = page?.id
     self.icon = page?.icon(unsafe: facts.unsafe) ?? "search"
@@ -67,6 +67,10 @@ public struct SmallBarState: Decodable, Equatable, Sendable {
     self.progress = loading ? facts.progress : 0
     self.hidden = hidden || page == nil
     self.buttons = [
+      SmallBarButtonState(id: "back", icon: "chevron.left", size: 13, tooltip: "Go Back", disabled: !back),
+      SmallBarButtonState(id: "forward", icon: "chevron.right", size: 13, tooltip: "Go Forward", disabled: !forward),
+      SmallBarButtonState(id: "pin", icon: pinned ? "pin.fill" : "pin", size: 14,
+        tooltip: pinned ? "Stop Keeping Window on Top" : "Keep Window on Top"),
       SmallBarButtonState(id: "copy", icon: "link", size: 14, tooltip: "Copy Link (⇧⌘C)", disabled: url.isEmpty),
       SmallBarButtonState(id: "open", icon: "arrow.up.left.and.arrow.down.right", size: 13, tooltip: "Open in \(product) (⌘O)", disabled: page == nil),
     ]
@@ -122,6 +126,7 @@ public struct SmallBarPageFacts: Equatable, Sendable {
 
 public enum SmallBarAction: Equatable, Sendable {
   case button(String)
+  case history(String)
   case fieldClick
   case fieldMenu
   case profile
@@ -132,6 +137,8 @@ public enum SmallBarCommand: Equatable, Sendable {
   case menu
   case copy
   case expand
+  case navigate(String, menu: Bool)
+  case pin
   case profile
 
   public static func resolve(_ action: SmallBarAction, windowId: String, tabId: String, state: BrowserState, closing: Set<String>) -> Self? {
@@ -141,6 +148,9 @@ public enum SmallBarCommand: Equatable, Sendable {
     switch action {
     case .fieldClick: return state.windowUi[windowId]?.panelOpen == true ? nil : .edit(url)
     case .fieldMenu: return url.isEmpty || state.windowUi[windowId]?.panelOpen == true ? nil : .menu
+    case .button(let id) where id == "back" || id == "forward": return .navigate(id, menu: false)
+    case .history(let id) where id == "back" || id == "forward": return .navigate(id, menu: true)
+    case .button("pin"): return .pin
     case .button("copy"): return url.isEmpty ? nil : .copy
     case .button("open"): return .expand
     case .profile: return .profile
@@ -156,7 +166,8 @@ public enum SmallBarMetrics {
   public static let buttonGap: CGFloat = 2
   public static let fieldGap: CGFloat = 6
   public static let fieldHeight: CGFloat = 28
-  public static let fieldLeft: CGFloat = 84
+  public static let navigationLeft: CGFloat = 80
+  public static let fieldLeft = navigationLeft + 2 * button + buttonGap + fieldGap
 
   public static func fieldFrame(width: CGFloat, buttons: Int) -> CGRect {
     let buttonsWidth = CGFloat(buttons) * button + CGFloat(max(0, buttons - 1)) * buttonGap
@@ -442,6 +453,12 @@ public final class SmallBarView: NSView {
           guard let made, made.alphaValue > 0, self?.state?.buttons.first(where: { $0.id == id })?.disabled != true else { return }
           self?.onAction?(.button(id))
         }
+        if id == "back" || id == "forward" {
+          made.onMenu = { [weak self] in
+            guard self?.state?.buttons.first(where: { $0.id == id })?.disabled == false else { return }
+            self?.onAction?(.history(id))
+          }
+        }
         addSubview(made)
         buttons[spec.id] = made
         return made
@@ -454,8 +471,9 @@ public final class SmallBarView: NSView {
       button.setAccessibilityRole(.button)
       button.setAccessibilityLabel(spec.tooltip)
       button.setAccessibilityEnabled(!disabled)
+      button.onKeyboardOrAccessibilityPress = disabled ? nil : button.onPress
     }
-    order = ids
+    order = ids.filter { $0 != "back" && $0 != "forward" }
     profileButton.isHidden = next.profile == nil
     if let profile = next.profile {
       profileButton.hoverFill = palette.toolbarHover
@@ -501,6 +519,8 @@ public final class SmallBarView: NSView {
     field.frame = m.fieldFrame(width: bounds.width, buttons: buttonCount)
     var x = bounds.width - m.inset - (CGFloat(buttonCount) * m.button + CGFloat(max(0, buttonCount - 1)) * m.buttonGap)
     let y = m.height / 2 - m.button / 2
+    buttons["back"]?.frame = CGRect(x: m.navigationLeft, y: y, width: m.button, height: m.button)
+    buttons["forward"]?.frame = CGRect(x: m.navigationLeft + m.button + m.buttonGap, y: y, width: m.button, height: m.button)
     for id in order {
       buttons[id]?.frame = CGRect(x: x, y: y, width: m.button, height: m.button)
       x += m.button + m.buttonGap

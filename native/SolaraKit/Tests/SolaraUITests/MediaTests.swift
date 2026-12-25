@@ -66,8 +66,8 @@ import Testing
   let theme = MediaThemeState(dark: true, colors: ["panel": "#2A2A2A"], panelShadowOpacity: 0.5)
 
   @Test func smallBarFieldMatchesSmallChrome() {
-    #expect(SmallBarMetrics.fieldFrame(width: 600, buttons: 3) == CGRect(x: 84, y: 5, width: 416, height: 28))
-    #expect(SmallBarMetrics.fieldFrame(width: 600, buttons: 2) == CGRect(x: 84, y: 5, width: 446, height: 28))
+    #expect(SmallBarMetrics.fieldFrame(width: 600, buttons: 3) == CGRect(x: 144, y: 5, width: 356, height: 28))
+    #expect(SmallBarMetrics.fieldFrame(width: 600, buttons: 2) == CGRect(x: 144, y: 5, width: 386, height: 28))
   }
 
   @Test func shareBarButtonsSitRightOfTheText() {

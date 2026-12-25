@@ -127,12 +127,12 @@ legacy migrations in Swift, the mirror gone); 0.4.11: React Native off by defaul
 | `solara tabs --cpu`: each tab’s CPU, busiest first (owner 2026-12-24) | planned, together with `solara power` |
 | `solara run`: the app’s own menu commands by name, except those that quit, change access or need a prompt (owner 2026-12-24) | planned; each command gets an access level |
 | `solara`: reopen closed tabs, wake sleeping ones, make and separate splits, open a Little Solara window (owner 2026-12-24) | planned |
-| Little Solara: back and forward buttons beside the window buttons (owner 2026-12-24) | planned |
-| Little Solara: closing it returns to the app the link came from (owner 2026-12-24) | planned |
-| Little Solara: a pin button in the bar for Keep Window on Top (owner 2026-12-24) | planned; off by default |
-| Little Solara: a shortcut that opens it from any app (owner 2026-12-24) | planned; off by default, and the keys stay free for other apps until it is on |
-| Little Solara: swipe back closes it when the page has nothing to go back to, spread opens the page in the main window (owner 2026-12-24) | planned |
-| Little Solara: a link clicked in a full-screen app opens over that app, not on another desktop (owner 2026-12-24) | to test, then fix if it switches |
+| Little Solara: back and forward buttons beside the window buttons (owner 2026-12-24) | ✅ 0.5.1-nightly.10, with the page's history on hold or right-click |
+| Little Solara: closing it returns to the app the link came from (owner 2026-12-24) | 0.5.1-nightly.10; the owner checks real app switching |
+| Little Solara: a pin button in the bar for Keep Window on Top (owner 2026-12-24) | ✅ 0.5.1-nightly.10, off for each new window |
+| Little Solara: a shortcut that opens it from any app (owner 2026-12-24) | 0.5.1-nightly.10, off by default, in General; the owner checks a real key press |
+| Little Solara: swipe back closes it when the page has nothing to go back to, spread opens the page in the main window (owner 2026-12-24) | 0.5.1-nightly.10; spread works on the bar so pages keep their zoom; the owner checks the trackpad |
+| Little Solara: a link clicked in a full-screen app opens over that app, not on another desktop (owner 2026-12-24) | to check on the owner's Mac (the test VM hides windows and has no second desktop), then fix if it switches |
 | Raycast: Downloads, Tab Groups and Clean Up Tabs (owner 2026-12-24) | ✅ built; tests, release compile and command tests pass on a Mac. To check in the real Raycast: the lists, opening a file and the confirmations. |
 | Raycast Search History, Search Bookmarks, Search Solara and New Private Window (owner 2026-12-24) | done in 0.5.1-nightly.5, before the Store submission; not yet tried inside Raycast itself |
 | Publish the extension on the Raycast Store: meet its review guidelines and submit to raycast/extensions (a public PR in another project, so it needs the owner's OK at submission) (moved from 0.3.0, owner 2026-11-04: after the port; moved up with the agents work, owner 2026-11-14) | moved from 0.5.0 (owner 2026-12-22) |

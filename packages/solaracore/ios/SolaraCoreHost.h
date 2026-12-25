@@ -75,6 +75,7 @@ NS_ASSUME_NONNULL_BEGIN
 + (void)resolvePermission:(NSString *)requestId result:(NSString *)result remember:(BOOL)remember
     NS_SWIFT_NAME(resolvePermission(_:result:remember:));
 @property(class, nonatomic, copy, nullable) BOOL (^permissionHook)(NSDictionary<NSString *, id> *request, NSString *profile, BOOL offTheRecord);
++ (nullable NSRunningApplication *)takeLinkOrigin;
 + (nullable NSString *)takeLaunchLinkSender;
 + (nullable NSString *)senderOfCurrentAppleEvent;
 + (void)holdNavigationsForHooks;

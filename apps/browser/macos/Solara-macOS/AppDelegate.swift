@@ -73,10 +73,11 @@ private enum AppLifecycle {
 
   static func open(_ urls: [URL]) {
     if StoreUnavailableWindow.presented { return StoreUnavailableWindow.droppedOpen(urls) }
+    let origin = SolaraCoreHost.takeLinkOrigin()
     let sourceApp = NSAppleEventManager.shared().currentAppleEvent != nil ? SolaraCoreHost.senderOfCurrentAppleEvent() : SolaraCoreHost.takeLaunchLinkSender()
     NativeHooks.start()
     NativeLaunchScheduler.prepareApplicationURLs()
-    OpenURLInbox.receiveFromOutside(urls, sourceApp: sourceApp)
+    OpenURLInbox.receiveFromOutside(urls, sourceApp: sourceApp, origin: origin)
   }
 
   static func willContinue(_ type: String, fallback: () -> Bool = { false }) -> Bool {

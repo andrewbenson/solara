@@ -59,6 +59,27 @@ import Testing
     return state
   }
 
+  @Test func littleControlsTrackNavigationAndWindowState() throws {
+    let state = workspace()
+    let page = try #require(SmallBarPage.resolve(windowId: "w", state: state, closing: []))
+    let theme = MediaThemeState(dark: false, colors: [:], panelShadowOpacity: 0)
+    let bar = SmallBarView(frame: CGRect(x: 0, y: 0, width: 420, height: 38))
+    for pinned in [false, true] {
+      let model = SmallBarState(page: page, facts: .init(), profileId: "default", profile: nil, hidden: false,
+        theme: theme, product: "Solara", back: pinned, forward: !pinned, pinned: pinned)
+      #expect(model.buttons.first { $0.id == "back" }?.disabled == !pinned)
+      #expect(model.buttons.first { $0.id == "forward" }?.disabled == pinned)
+      #expect(model.buttons.first { $0.id == "pin" }?.icon == (pinned ? "pin.fill" : "pin"))
+      bar.update(model)
+      bar.layoutSubtreeIfNeeded()
+      #expect(bar.controlFrames["back"] == CGRect(x: 80, y: 5, width: 28, height: 28))
+      #expect(bar.controlFrames["forward"] == CGRect(x: 110, y: 5, width: 28, height: 28))
+      #expect(bar.controlFrames["field"] == CGRect(x: 144, y: 5, width: 176, height: 28))
+    }
+    #expect(state.settings.littleSolaraGestures)
+    #expect(!state.settings.bool("littleSolaraGlobalShortcut"))
+  }
+
   @Test func projectionUsesOnlyTheCurrentLocalPage() throws {
     var state = workspace()
     state.live["a"] = PageLiveFacts(isLoading: true)
@@ -82,7 +103,7 @@ import Testing
     let three = try #require(SmallBarMetrics.panelPlacement(width: 700, buttons: 3))
     #expect(two.from == SmallBarMetrics.fieldFrame(width: 900, buttons: 2))
     #expect(three.from == SmallBarMetrics.fieldFrame(width: 700, buttons: 3))
-    #expect(three.width == 604)
+    #expect(three.width == 544)
     #expect(SmallBarMetrics.panelPlacement(width: 90, buttons: 3) == nil)
   }
 

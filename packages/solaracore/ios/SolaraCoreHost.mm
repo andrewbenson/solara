@@ -161,6 +161,12 @@ bool ChromeUsesRealKeychain() {
 static void TryEarlyLittleWindow();
 static bool HiddenByTheUser();
 static NSString *gLaunchLinkSender;
+static NSRunningApplication *gLinkOrigin;
+
+static void CaptureLinkOrigin() {
+  NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+  gLinkOrigin = !NSApp.active && front.processIdentifier != getpid() ? front : nil;
+}
 static BOOL (^gPermissionHook)(NSDictionary *, NSString *, BOOL);
 
 static BOOL CodeSatisfies(SecCodeRef code, CFStringRef text) {
@@ -224,6 +230,7 @@ static BOOL HooksFileExists() {
   return self;
 }
 - (void)application:(NSApplication *)application openURLs:(NSArray<NSURL *> *)urls {
+  CaptureLinkOrigin();
   [_urls addObjectsFromArray:urls];
   if (NSString *sender = SenderOfCurrentAppleEvent()) gLaunchLinkSender = sender;
   TryEarlyLittleWindow();
@@ -679,6 +686,7 @@ static void StartEarlyWindow() {
   if (Method open = class_getInstanceMethod([gAppDelegate class], openURLs)) {
     IMP original = method_getImplementation(open);
     method_setImplementation(open, imp_implementationWithBlock(^(id delegate, NSApplication *app, NSArray<NSURL *> *urls) {
+      if (NSAppleEventManager.sharedAppleEventManager.currentAppleEvent) CaptureLinkOrigin();
       LinksArrived(urls);
       ((void (*)(id, SEL, NSApplication *, NSArray<NSURL *> *))original)(delegate, openURLs, app, urls);
     }));
@@ -1479,6 +1487,12 @@ static void StartEarlyWindow() {
 
 + (void)setPermissionHook:(BOOL (^)(NSDictionary *, NSString *, BOOL))hook {
   gPermissionHook = [hook copy];
+}
+
++ (NSRunningApplication *)takeLinkOrigin {
+  NSRunningApplication *origin = gLinkOrigin;
+  gLinkOrigin = nil;
+  return origin;
 }
 
 + (NSString *)takeLaunchLinkSender {

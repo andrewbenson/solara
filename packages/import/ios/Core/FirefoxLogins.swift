@@ -168,8 +168,8 @@ public enum FirefoxLogins {
     for row in rows {
       try cancellation.check()
       guard let host = row["hostname"] as? String, !host.hasPrefix("chrome://"),
-            let user = (row["encryptedUsername"] as? String).flatMap({ decryptField($0, key: key) }),
-            let pass = (row["encryptedPassword"] as? String).flatMap({ decryptField($0, key: key) }),
+            let user = try (row["encryptedUsername"] as? String).flatMap({ try decryptField($0, key: key) }),
+            let pass = try (row["encryptedPassword"] as? String).flatMap({ try decryptField($0, key: key) }),
             !pass.isEmpty else { continue }
       out.append((row["guid"] as? String, Credential(
         url: (row["formSubmitURL"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? host,
@@ -184,7 +184,7 @@ public enum FirefoxLogins {
     return out
   }
 
-  static func decryptField(_ base64: String, key: Data) -> String? {
+  static func decryptField(_ base64: String, key: Data) throws -> String? {
     guard let raw = Data(base64Encoded: base64), let der = try? DER.parse(raw),
           der.children.count >= 3, der.children[1].children.count >= 2,
           let oid = der.children[1].children[0].oid else { return nil }
@@ -193,8 +193,10 @@ public enum FirefoxLogins {
     let plain: Data?
     switch oid {
     case oid3DESCBC:
+      guard iv.count == kCCBlockSize3DES else { throw ImportError.unreadable("Unexpected Firefox login IV length") }
       plain = AES.cbc(.decrypt, cipher, key: key.prefix(24), iv: iv, algorithm: CCAlgorithm(kCCAlgorithm3DES), blockSize: kCCBlockSize3DES)
     case oidAES256CBC:
+      guard iv.count == kCCBlockSizeAES128 else { throw ImportError.unreadable("Unexpected Firefox login IV length") }
       plain = AES.cbc(.decrypt, cipher, key: key.prefix(32), iv: iv)
     default:
       plain = nil
@@ -219,7 +221,12 @@ public enum FirefoxLogins {
       let iterations = kdf.children[1].integer
       let keyLength = kdf.children[2].integer
       let ivTail = params.children[1].children[1].content
-      guard iterations > 0, keyLength == 32 else { throw ImportError.unsupported("Unsupported PBES2 key size") }
+      guard kdf.children[1].tag == 0x02, kdf.children[1].content.count <= 3,
+            let first = kdf.children[1].content.first, first < 0x80,
+            (1...1_000_000).contains(iterations), ivTail.count == kCCBlockSizeAES128 - 2 else {
+        throw ImportError.unreadable("Unexpected PBES2 parameters")
+      }
+      guard keyLength == 32 else { throw ImportError.unsupported("Unsupported PBES2 key size") }
       let k = Data(Insecure.SHA1.hash(data: globalSalt + password))
       let key = pbkdf2SHA256(password: k, salt: salt, rounds: iterations, length: keyLength)
       let iv = Data([0x04, 0x0E]) + ivTail

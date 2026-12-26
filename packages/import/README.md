@@ -57,6 +57,10 @@ Shared code: `Model.swift` (`ImportKind`, `ImportResult` and the other result ty
 
 ## Secrets and the Keychain
 
+Firefox PBES2 imports accept 1 through 1,000,000 rounds and a 14-byte IV suffix.
+CBC requires a full IV of 16 bytes for AES or 8 bytes for 3DES. Invalid parameters
+produce an import error before decryption.
+
 - Chromium-family passwords, cookies and card numbers are encrypted with the browser's "`<Name> Safe Storage`"
   Keychain item. `SafeStorageKeychain.secret` reads it, and macOS shows a system prompt when it does. It runs only from
   `unlockBrowser`, after the user goes through the unlock step (`ImportKind.encrypted` in the native Import window).

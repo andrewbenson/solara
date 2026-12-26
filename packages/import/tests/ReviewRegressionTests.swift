@@ -1,7 +1,48 @@
+import CommonCrypto
 import XCTest
 @testable import SolaraLegacyImportCore
 
 final class ReviewRegressionTests: XCTestCase {
+  func testFirefoxPBEParameters() throws {
+    func node(_ tag: UInt8, _ bytes: [UInt8] = [], _ children: [DER.Node] = []) -> DER.Node {
+      DER.Node(tag: tag, content: Data(bytes), children: children)
+    }
+    func decrypt(_ rounds: [UInt8], _ tail: Int) throws -> Data {
+      let prefix: [UInt8] = [42, 134, 72, 134, 247, 13, 1, 5]
+      let params = node(48, [], [node(4, [1]), node(2, rounds), node(2, [32])])
+      let kdf = node(48, [], [node(6, prefix + [12]), params])
+      let cipher = node(48, [], [node(6), node(4, Array(repeating: 0, count: tail))])
+      let algorithm = node(48, [], [node(6, prefix + [13]), node(48, [], [kdf, cipher])])
+      let envelope = node(48, [], [algorithm, node(4, Array(repeating: 0, count: 16))])
+      return try FirefoxLogins.decryptPBE(envelope, globalSalt: Data([1]), password: Data("fixture".utf8))
+    }
+    XCTAssertNoThrow(try decrypt([1], 14))
+    let invalid: [([UInt8], Int)] = [([0], 14), ([0x0f, 0x42, 0x41], 14), ([1], 13), ([1], 15)]
+    for (rounds, length) in invalid {
+      XCTAssertThrowsError(try decrypt(rounds, length)) { error in
+        guard case ImportError.unreadable = error else { return XCTFail("Expected unreadable parameters") }
+      }
+    }
+  }
+
+  func testFirefoxFieldIVError() throws {
+    let malformed: [UInt8] = [48, 27, 4, 0, 48, 21, 6, 8, 42, 134, 72, 134, 247, 13, 3, 7, 4, 9]
+    let field = Data(malformed + Array(repeating: 0, count: 9) + [4, 0]).base64EncodedString()
+    XCTAssertThrowsError(try FirefoxLogins.decryptField(field, key: Data(count: 24)))
+  }
+
+  func testCBCRequiresExactlyOneIVBlock() {
+    for (algorithm, block, length) in [(kCCAlgorithmAES, kCCBlockSizeAES128, 16), (kCCAlgorithm3DES, kCCBlockSize3DES, 24)] {
+      func encrypt(_ count: Int) -> Data? {
+        AES.cbc(.encrypt, Data([1]), key: Data(0..<UInt8(length)), iv: Data(count: count),
+                algorithm: CCAlgorithm(algorithm), blockSize: block)
+      }
+      XCTAssertNotNil(encrypt(block))
+      XCTAssertNil(encrypt(block - 1))
+      XCTAssertNil(encrypt(block + 1))
+    }
+  }
+
   func testZipSizeLimitsBeforeExtraction() throws {
     func directory(_ compressed: UInt32, _ expanded: UInt32, count: Int = 1) -> Data {
       var bytes = Data()

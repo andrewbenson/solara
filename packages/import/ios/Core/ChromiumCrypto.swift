@@ -91,6 +91,7 @@ enum AES {
 
   static func cbc(_ op: Operation, _ input: Data, key: Data, iv: Data, algorithm: CCAlgorithm = CCAlgorithm(kCCAlgorithmAES),
                   blockSize: Int = kCCBlockSizeAES128, padding: Bool = true) -> Data? {
+    guard iv.count == blockSize else { return nil }
     if op == .decrypt && padding {
       guard !input.isEmpty, input.count % blockSize == 0,
             let raw = cbc(.decrypt, input, key: key, iv: iv, algorithm: algorithm, blockSize: blockSize, padding: false),

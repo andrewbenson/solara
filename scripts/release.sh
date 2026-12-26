@@ -328,7 +328,7 @@ esac
 if [ ! -s "$base_feed" ] && [ "$rc" = 0 ] && [ "$feed_base" != none ]; then
   die "couldn't read the published appcast ($feed_base): every release builds on it, or earlier versions and the other channel drop out of the feed"
 fi
-[ ! -s "$base_feed" ] || release_verify_feed "$base_feed" published
+[ ! -s "$base_feed" ] || release_verify_feed "$base_feed"
 newest_listed="$(grep -o '<sparkle:version>[0-9]*<' "$base_feed" | tr -dc '0-9\n' | sort -n | tail -1 || true)"
 [ -z "$newest_listed" ] || [ "$release_build" -gt "$newest_listed" ] \
   || die "the build number ($release_build) must be above every build in the feed, nightly or stable (newest: $newest_listed): bump CURRENT_PROJECT_VERSION"

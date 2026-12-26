@@ -34,7 +34,7 @@ published="$(gh release view "$stable_tag" -R "$repo" --json assets -q '.assets[
 grep -qx appcast.xml <<<"$published" || die "$stable_tag has no appcast.xml"
 mkdir -p "$work/live" "$work/new"
 gh release download "$stable_tag" -R "$repo" -p appcast.xml -D "$work/live"
-release_verify_feed "$work/live/appcast.xml" published
+release_verify_feed "$work/live/appcast.xml"
 python3 -I - "$work/live/appcast.xml" "$work/new/appcast.xml" "$version" <<'PY'
 import re, sys
 source, out, version = sys.argv[1:]

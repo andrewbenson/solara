@@ -67,11 +67,6 @@ release_sign_test_copy() {
 }
 
 release_verify_feed() {
-  if [ "${2:-}" = published ] && [ "${SOLARA_BOOTSTRAP_FEED:-0}" = 1 ] &&
-      [ "$(shasum -a 256 "$1" | awk '{print $1}')" = 8da5ba778475fcbdef350bdf2c6400702d45e60976cb665bc4f375d241fc243b ]; then
-    echo "Bootstrap: exact unsigned 0.5.1 feed through build 155" >&2
-    return 0
-  fi
   swift "$root/.claude/skills/release/scripts/ed25519.swift" verify-feed "$1" "$(release_public_ed_key)"
 }
 

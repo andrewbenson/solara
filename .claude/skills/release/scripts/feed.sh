@@ -17,9 +17,7 @@ esac
 file="$(mktemp)"
 trap 'rm -f "$file"' EXIT
 curl -fsSL --max-time 20 --retry 2 "$feed" > "$file"
-mode=signed
-[ "$before" = 0 ] || mode=published
-release_verify_feed "$file" "$mode"
+release_verify_feed "$file"
 xml="$(cat "$file")"
 listed="$(grep -o 'shortVersionString>[^<]*' <<< "$xml" | head -1 | sed 's/.*>//' || true)"
 if ! grep -q 'xmlns:sparkle' <<< "$xml"; then

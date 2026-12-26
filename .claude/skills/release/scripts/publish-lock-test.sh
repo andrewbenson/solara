@@ -126,7 +126,7 @@ sed 's/86400/86401/' "$scratch/live.xml" > "$scratch/changed.xml"
 cp "$scratch/live.xml" "$scratch/other.xml"
 "$tools/sign_update" -p --ed-key-file "$scratch/other" "$scratch/other.xml"
 for feed in unsigned changed other; do
-  if SOLARA_BOOTSTRAP_FEED=1 "$here/appcast-merge.sh" 1.2.3 "$scratch/$feed.xml"; then exit 1; fi
+  if "$here/appcast-merge.sh" 1.2.3 "$scratch/$feed.xml"; then exit 1; fi
 done
 "$here/appcast-merge.sh" 1.2.3 "$scratch/live.xml"
 release_verify_feed "$scratch/appcast.xml"

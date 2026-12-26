@@ -336,7 +336,6 @@ minutes). `--only` is for focused checks; the stable gate requires the full run.
 ## 5. Publish
 
 Use the same Sparkle key for release, merge, publish and rollout edits, including dry runs.
-Read the one-time bootstrap instructions in `docs/releasing.md` under Signing the feed before the first signed publish.
 Keep the exported app and DMG signature sidecar with the archives for both release modes.
 
 Both channels publish with `publish.sh` (`docs/releasing.md` › Cutting a release, step 4), to the identity's

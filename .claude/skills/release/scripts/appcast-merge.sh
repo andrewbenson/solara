@@ -30,7 +30,7 @@ case "$source" in
   http://* | https://*) curl -fsSL --max-time 30 --retry 2 "$source" -o "$live" ;;
   *) cp "$source" "$live" ;;
 esac
-release_verify_feed "$live" published
+release_verify_feed "$live"
 python3 -I - "$live" "$built_copy" "$version" "$stage/appcast.xml" <<'PY'
 import re, sys
 live_path, built_path, version, out_path = sys.argv[1:]

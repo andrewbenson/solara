@@ -13,7 +13,7 @@ if [ "$old" = --feed ]; then
   stage="$(mktemp -d "$(dirname "$4")/.rollback.XXXXXX")"
   trap 'rm -rf "$stage"' EXIT
   cp "$3" "$stage/live.xml"
-  release_verify_feed "$stage/live.xml" published
+  release_verify_feed "$stage/live.xml"
   python3 -I - "$new" "$stage/live.xml" "$stage/appcast.xml" <<'PYTHON'
 import re, sys
 version, source, output = sys.argv[1:]

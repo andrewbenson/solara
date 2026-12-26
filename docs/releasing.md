@@ -87,12 +87,7 @@ dry runs. Use the same account as release.sh (or `SPARKLE_ACCOUNT` or `SPARKLE_K
 ZIP, DMG and its `.edSignature` together. Both release modes verify these against the app and
 `AC_PUBLIC_ED_KEY` before upload. Keep using the separate launch check without signing credentials.
 
-For the first cut only, set `SOLARA_BOOTSTRAP_FEED=1` on commands that read the unsigned production base,
-including pre-publish smoke. It accepts only the SHA-256 pinned in verify-release.sh for the exact v0.5.1
-asset through build 155. Stop and review independently if it changed. Never derive the pin from an untrusted
-merge input. Unset the variable immediately after the first signed upload and retire the exception before
-enabling enforcement. A version number inside XML cannot prove its age. The pin cannot authorize changed
-bytes, but the original file could be replayed while bootstrap is enabled.
+The published feed has been signed since 0.5.2-nightly.2. Every script refuses an unsigned one.
 
 Sparkle 2.9.6 sign_update embeds a trailing XML comment over the preceding bytes. Keep the complete file
 unchanged, including newlines. `feed.sh <version>` checks the served signature. Keep a verified copy for

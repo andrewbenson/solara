@@ -177,13 +177,13 @@ enum NativeExtensionCommands {
     SolaraCoreServices.uninstallExtension(id, profile: profile) { completion($0) }
   }
 
-  static func openWebStoreDetail(_ requestedURL: String, profile: String) {
+  static func openWebStoreDetail(_ requestedURL: String, profile: String, separateWindow: Bool = false) {
     guard NativeExtensionCatalog.current, let store = NativeStoreHandle.store,
       let id = ExtensionWebStore.extensionId(requestedURL) else { return }
     let state = store.state
     guard let profileId = state.profileOrder.first(where: { state.profiles[$0] != nil && state.engineProfile($0) == profile }) else { return }
     let url = ExtensionWebStore.detailURL(id)
-    if let window = state.ui.focusOrder.first(where: { state.windows[$0]?.incognito == false && NativeExtensionCatalog.profile($0) == profile }) {
+    if !separateWindow, let window = state.ui.focusOrder.first(where: { state.windows[$0]?.incognito == false && NativeExtensionCatalog.profile($0) == profile }) {
       open(url, window: window, store: store)
     } else {
       let options: JSONObject = ["url": .string(url), "profileId": .string(profileId)]

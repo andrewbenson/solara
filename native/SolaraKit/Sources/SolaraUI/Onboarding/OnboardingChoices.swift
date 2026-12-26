@@ -206,6 +206,7 @@ public extension OnboardingModel {
   func pageText(_ question: OnboardingQuestion) -> OnboardingPageText {
     switch question {
     case .source: OnboardingPageText(title: "Where are you coming from?", subtitle: copy.sourceSubtitle)
+    case .passwords: OnboardingPageText(title: "Where do you keep your passwords?", subtitle: "Choose a manager for this profile or skip for now.")
     case .tabs: OnboardingPageText(title: "Where do your tabs go?", subtitle: "Your window changes as you pick.")
     case .address: OnboardingPageText(title: "Where's the address bar?", subtitle: "Your window changes as you pick.")
     case .cmdl: OnboardingPageText(title: "Where does ⌘L open?", subtitle: "The command bar, for going anywhere.")
@@ -248,7 +249,7 @@ public extension OnboardingModel {
       var out: JSONObject = [:]
       for key in Self.tabsMoreKeys { out[key] = value(key) }
       return out
-    case .source, .color, .pins, .defaultBrowser, .outro:
+    case .source, .passwords, .color, .pins, .defaultBrowser, .outro:
       return [:]
     default:
       return resolve(question.keys)
@@ -277,7 +278,7 @@ public extension OnboardingModel {
     case .source:
       if let tile = chosenTile { return ["Coming from \(tile.name)"] }
       return source == .fresh ? ["Starting fresh"] : []
-    case .newTabPosition, .tabsMore, .siteColor, .lookMore, .typed, .defaultBrowser, .outro: return none
+    case .passwords, .newTabPosition, .tabsMore, .siteColor, .lookMore, .typed, .defaultBrowser, .outro: return none
     }
   }
 

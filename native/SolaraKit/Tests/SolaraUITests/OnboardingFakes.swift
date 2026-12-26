@@ -23,6 +23,8 @@ final class OnboardingFakeStore: SettingsStoreSource {
 @MainActor
 final class OnboardingFakeServices: OnboardingServices {
   let store: OnboardingFakeStore
+  var passwordProfile: String? = "default"
+  var passwordServices: PasswordsServices? = FakePasswordsServices()
   var discovery: OnboardingFakeDiscovery?
   var joining: OnboardingFakeJoining?
   var onboardingDiscovery: OnboardingDiscovering? { discovery }

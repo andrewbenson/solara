@@ -118,6 +118,7 @@ public struct ExtensionsChange: Hashable, Sendable {
     case enabled
     case disabled
     case configured
+    case registry
     case reloaded
   }
 

@@ -16,7 +16,10 @@ final class ExtensionsAdapter: ExtensionsServices {
   @ObservationIgnored private var observed: Store?
   @ObservationIgnored private var subscription: Int?
 
-  init() {
+  private let separateStoreWindow: Bool
+
+  init(separateStoreWindow: Bool = false) {
+    self.separateStoreWindow = separateStoreWindow
     observer = NativeStoreHandle.subscribeLifecycle { [weak self] in self?.attach() }
   }
 
@@ -122,8 +125,9 @@ final class ExtensionsAdapter: ExtensionsServices {
   }
 
   func extensionChanges() -> AsyncStream<ExtensionsChange> {
-    AsyncStream { continuation in
-      let token = NotificationCenter.default.addObserver(forName: Notification.Name("SolaraExtensionsChanged"), object: nil, queue: .main) { note in
+    let topic = separateStoreWindow ? "SolaraExtensionRegistryChanged" : "SolaraExtensionsChanged"
+    return AsyncStream { continuation in
+      let token = NotificationCenter.default.addObserver(forName: Notification.Name(topic), object: nil, queue: .main) { note in
         guard let profile = note.userInfo?["profile"] as? String, let id = note.userInfo?["id"] as? String,
           let raw = note.userInfo?["event"] as? String, let event = ExtensionsChange.Event(rawValue: raw) else { return }
         continuation.yield(ExtensionsChange(profile: profile, id: id, event: event))
@@ -134,7 +138,7 @@ final class ExtensionsAdapter: ExtensionsServices {
   }
 
   func openWebStoreDetail(_ url: String, profile: String) {
-    NativeExtensionCommands.openWebStoreDetail(url, profile: profile)
+    NativeExtensionCommands.openWebStoreDetail(url, profile: profile, separateWindow: separateStoreWindow)
   }
 
   func openInNewTab(_ url: String) {

@@ -5,6 +5,10 @@ import SolaraModel
 import SolaraStore
 import SolaraUI
 
+extension OnboardingAdapter {
+  func makePasswordServices() -> PasswordsServices? { nil }
+}
+
 extension Bundle {
   var productName: String { "Solara" }
 }

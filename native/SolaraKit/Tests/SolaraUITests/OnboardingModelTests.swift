@@ -6,9 +6,9 @@ import Testing
 @MainActor
 struct OnboardingModelTests {
   @Test func stepOrderAndQuestionOrder() {
-    #expect(OnboardingStep.order.map(\.rawValue) == ["intro", "source", "layout", "tabs", "look", "searchPrivacy", "pins", "home", "outro"])
+    #expect(OnboardingStep.order.map(\.rawValue) == ["intro", "source", "passwords", "layout", "tabs", "look", "searchPrivacy", "pins", "home", "outro"])
     #expect(OnboardingQuestion.order.map(\.rawValue) == [
-      "source", "tabs", "address", "cmdl", "newTab", "newTabPosition", "tidy", "quit", "windows", "tabsMore",
+      "source", "passwords", "tabs", "address", "cmdl", "newTab", "newTabPosition", "tidy", "quit", "windows", "tabsMore",
       "color", "appearance", "siteColor", "lookMore", "engine", "typed", "pins", "default", "links", "outro",
     ])
   }
@@ -33,6 +33,8 @@ struct OnboardingModelTests {
     model.start()
     model.go(.source)
     #expect(model.isFirstPage)
+    model.next()
+    #expect(model.step == .passwords && model.sub == 0)
     model.next()
     #expect(model.step == .layout && model.sub == 0)
     model.next()

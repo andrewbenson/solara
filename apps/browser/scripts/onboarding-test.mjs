@@ -121,6 +121,7 @@ try {
       if (record.completedAt && record.step === "outro") break;
       await sleep(200);
     } while (Date.now() < deadline);
+    assert.deepEqual(pages.slice(0, 4), ["intro:0", "source:0", "passwords:0", "layout:0"]);
     assert.ok(pages.some((page) => page.startsWith("outro:")), pages.join(" "));
     assert.ok(record.completedAt);
     assert.equal(record.step, "outro");

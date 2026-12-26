@@ -178,6 +178,9 @@ final class OnboardingAdapter: OnboardingServices {
     return (window, current)
   }
 
+  var passwordProfile: String? { readFacts()?.engine }
+  lazy var passwordServices: PasswordsServices? = makePasswordServices()
+
   private func readFacts() -> WindowFacts? {
     guard let store = workspace else { return nil }
     let state = store.displayState

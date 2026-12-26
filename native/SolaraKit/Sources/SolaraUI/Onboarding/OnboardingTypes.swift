@@ -3,7 +3,7 @@ import Foundation
 import SolaraModel
 
 public enum OnboardingStep: String, CaseIterable, Sendable, Hashable {
-  case intro, source, layout, tabs, look, searchPrivacy, pins, home, outro
+  case intro, source, passwords, layout, tabs, look, searchPrivacy, pins, home, outro
 
   public static let order: [OnboardingStep] = allCases
   public static let cards: [OnboardingStep] = allCases.filter { $0 != .intro }
@@ -57,7 +57,7 @@ public enum BrowserSourceId: String, CaseIterable, Sendable, Hashable {
 }
 
 public enum OnboardingQuestion: String, CaseIterable, Sendable, Hashable {
-  case source, tabs, address, cmdl, newTab, newTabPosition, tidy, quit, windows, tabsMore
+  case source, passwords, tabs, address, cmdl, newTab, newTabPosition, tidy, quit, windows, tabsMore
   case color, appearance, siteColor, lookMore, engine, typed, pins
   case defaultBrowser = "default"
   case links, outro
@@ -79,7 +79,7 @@ public enum OnboardingQuestion: String, CaseIterable, Sendable, Hashable {
     case .engine: ["searchEngine"]
     case .typed: ["commandBarPreference"]
     case .links: ["openLinksInLittleSolara"]
-    case .source, .color, .pins, .defaultBrowser, .outro: []
+    case .source, .passwords, .color, .pins, .defaultBrowser, .outro: []
     }
   }
 
@@ -87,6 +87,7 @@ public enum OnboardingQuestion: String, CaseIterable, Sendable, Hashable {
     switch step {
     case .intro: []
     case .source: [.source]
+    case .passwords: [.passwords]
     case .layout: [.tabs, .address, .cmdl]
     case .tabs: [.newTab, .newTabPosition, .tidy, .quit, .windows, .tabsMore]
     case .look: [.color, .appearance, .siteColor, .lookMore]

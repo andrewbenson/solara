@@ -48,6 +48,12 @@ struct OnboardingSnapshotTests {
     try await Self.page(model, "01-source-empty")
     model.chooseSource(.arc)
     try await Self.page(model, "01-source-arc")
+    model.go(.passwords)
+    try await Self.page(model, "02-passwords")
+    model.chooseManager(.onePassword)
+    try await Self.page(model, "02-passwords-1password")
+    model.chooseManager(.solara)
+    try await Self.page(model, "02-passwords-solara")
     for step in [OnboardingStep.layout, .tabs, .look, .searchPrivacy] {
       model.go(step)
       await model.enter(step)

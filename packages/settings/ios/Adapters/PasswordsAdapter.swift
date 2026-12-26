@@ -11,8 +11,33 @@ struct PasswordsImportError: LocalizedError {
   var errorDescription: String? { message }
 }
 
+extension OnboardingAdapter {
+  func makePasswordServices() -> PasswordsServices? { PasswordsAdapter() }
+}
+
 @MainActor
 final class PasswordsAdapter: PasswordsServices {
+  lazy var managerExtensions: ExtensionsServices = ExtensionsAdapter(separateStoreWindow: true)
+
+  private func application(_ name: String) -> URL? {
+    let home = FileManager.default.homeDirectoryForCurrentUser.path
+    for root in ["/Applications", home + "/Applications"] {
+      let url = URL(fileURLWithPath: root).appendingPathComponent(name + ".app")
+      if Bundle(url: url)?.executableURL != nil { return url }
+    }
+    return nil
+  }
+
+  func managerIcon(_ name: String) -> NSImage? {
+    guard let url = application(name) else { return nil }
+    return NSWorkspace.shared.icon(forFile: url.path)
+  }
+
+  func openOnePassword() {
+    guard let url = application("1Password") else { return }
+    NSWorkspace.shared.openApplication(at: url, configuration: .init(), completionHandler: nil)
+  }
+
   let inApplicationsFolder: Bool?
 
   init() {

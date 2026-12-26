@@ -42,7 +42,11 @@ enum NativeExtensionCatalog {
         DispatchQueue.main.async { MainActor.assumeIsolated {
           guard current else { return }
           if topic == "extensions.changed" { refresh(profile, afterChange: true); return }
-          if kind == "registry" { catalog.changed(profile, registry: true) }
+          if kind == "registry" {
+            catalog.changed(profile, registry: true)
+            NotificationCenter.default.post(name: Notification.Name("SolaraExtensionRegistryChanged"), object: nil,
+              userInfo: ["profile": profile, "id": id, "event": "registry"])
+          }
           else if showsAction(profile, id: id) { catalog.changed(profile, registry: false) }
           scheduleFlush()
         } }

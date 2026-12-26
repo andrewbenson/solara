@@ -117,7 +117,7 @@ try {
     let state = await until("onboarding replay", read, (value) => value?.active);
     assert.equal(state.windowId, windowId);
     const visited = [];
-    for (const step of ["intro", "source", "layout", "tabs", "look", "searchPrivacy", "pins", "home", "outro"]) {
+    for (const step of ["intro", "source", "passwords", "layout", "tabs", "look", "searchPrivacy", "pins", "home", "outro"]) {
       assert.equal(state.windowId, windowId);
       assert.equal(state.step, step);
       visited.push(step);

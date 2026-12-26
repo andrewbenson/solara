@@ -10,6 +10,11 @@ struct PasswordsImportFailure: LocalizedError {
 
 @MainActor
 final class FakePasswordsServices: PasswordsServices {
+  let extensions = FakeExtensionsServices()
+  var managerExtensions: ExtensionsServices { extensions }
+  func managerIcon(_ name: String) -> NSImage? { nil }
+  func openOnePassword() {}
+  var autofillWrites: [String] = []
   var autofill: [String: Bool] = ["default": true, "work": false]
   var unlockAnswer = true
   var unlockCalls: [String] = []
@@ -40,7 +45,10 @@ final class FakePasswordsServices: PasswordsServices {
   var copied: [String] = []
 
   func passwordAutofill(profile: String) async -> Bool { autofill[profile] ?? true }
-  func setPasswordAutofill(_ on: Bool, profile: String) async { autofill[profile] = on }
+  func setPasswordAutofill(_ on: Bool, profile: String) async {
+    autofillWrites.append("\(profile)=\(on)")
+    autofill[profile] = on
+  }
   func unlockPasswords(profile: String) async -> Bool {
     unlockCalls.append(profile)
     return unlockAnswer

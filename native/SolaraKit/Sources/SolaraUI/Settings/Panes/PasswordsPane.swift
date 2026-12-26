@@ -46,6 +46,9 @@ public struct PasswordExportResult: Sendable, Equatable {
 
 @MainActor
 public protocol PasswordsServices: AnyObject {
+  var managerExtensions: ExtensionsServices { get }
+  func managerIcon(_ name: String) -> NSImage?
+  func openOnePassword()
   func passwordAutofill(profile: String) async -> Bool
   func setPasswordAutofill(_ on: Bool, profile: String) async
   func unlockPasswords(profile: String) async -> Bool
@@ -257,17 +260,18 @@ public final class PasswordsPaneModel: SettingsPaneProvider {
 }
 
 enum PasswordsSheetItem: Identifiable {
+  case managers(String)
   case password(SavedPassword)
 
   var id: String {
     switch self {
+    case .managers(let profile): "managers-" + profile
     case .password(let saved): saved.id
     }
   }
 }
 
 struct PasswordsPane: View {
-  @Environment(\.settingsContext) private var context
   let model: PasswordsPaneModel
   let place: SettingsPlace
   @State private var sheet: PasswordsSheetItem?
@@ -304,10 +308,9 @@ struct PasswordsPane: View {
         SettingRow("passwords.exportPasswords", description: model.exportStatus.isEmpty ? nil : model.exportStatus) {
           Button("Export CSV…") { Task { await model.exportCSV(profile) } }
         }
-        SettingRow(
-          "passwords.managerApps",
-          description: .text(PasswordsText.managerAppsNote(appName: context?.appName ?? "", inApplicationsFolder: model.services.inApplicationsFolder))
-        )
+        SettingRow("passwords.managerApps") {
+          Button("Set Up…") { sheet = .managers(profile) }
+        }
       }
 
       if unlocked {
@@ -321,8 +324,11 @@ struct PasswordsPane: View {
       if unlocked { await model.load(profile) }
     }
     .onDisappear { model.paneDisappeared() }
-    .sheet(item: $sheet) { item in
+    .sheet(item: $sheet, onDismiss: { Task { await model.loadAutofill(profile) } }) { item in
       switch item {
+      case .managers(let target):
+        PasswordManagerSheet(services: model.services, profile: target)
+          .id(target)
       case .password(let saved):
         PasswordDetailSheet(model: model, profile: profile, saved: saved)
       }

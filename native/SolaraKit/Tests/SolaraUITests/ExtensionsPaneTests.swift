@@ -15,6 +15,7 @@ final class FakeExtensionsServices: ExtensionsServices {
   var folder: String? = "/Users/owner/Code/tab-notes"
   var package: Result<ExtensionPackage, ExtensionServiceError> = .success(ExtensionsFixture.package)
   var installError: ExtensionServiceError?
+  var onConfigure: ((String, String, ExtensionConfiguration) -> Void)?
   var configureError: ExtensionServiceError?
   var changes: AsyncStream<ExtensionsChange>.Continuation?
 
@@ -39,6 +40,7 @@ final class FakeExtensionsServices: ExtensionsServices {
   func configureExtension(_ id: String, profile: String, options: ExtensionConfiguration) async throws {
     calls.append("configure \(id) \(profile) pinned=\(options.pinned.map(String.init) ?? "-") incognito=\(options.incognito.map(String.init) ?? "-") siteAccess=\(options.siteAccess?.rawValue ?? "-")")
     if let configureError { throw configureError }
+    onConfigure?(profile, id, options)
   }
 
   func chooseExtensionFolder() async -> String? { folder }

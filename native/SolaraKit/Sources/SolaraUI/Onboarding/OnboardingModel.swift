@@ -20,6 +20,8 @@ public final class OnboardingModel {
   public private(set) var session = 0
   public private(set) var tourAfter = false
   public private(set) var preset: OnboardingPreset = .dia
+  private(set) var passwordManager: PasswordManager?
+  private(set) var keepPasswordAutofill = false
   public private(set) var source: BrowserSourceId?
   public private(set) var draft: JSONObject = [:]
   public private(set) var extras = OnboardingExtras()
@@ -667,6 +669,23 @@ public final class OnboardingModel {
     }
   }
 
+  func chooseManager(_ manager: PasswordManager, keep: Bool = false) {
+    guard step == .passwords, syncRoute == .setup, isActive else { return }
+    passwordManager = manager
+    keepPasswordAutofill = keep
+    save(["passwordManager": .string(manager.rawValue), "keepPasswordAutofill": .bool(keep)])
+  }
+
+  func continuePasswords() async {
+    guard step == .passwords, syncRoute == .setup, isActive else { return }
+    let current = session
+    if passwordManager == .solara, let profile = services.passwordProfile {
+      await services.passwordServices?.setPasswordAutofill(true, profile: profile)
+    }
+    guard session == current, step == .passwords, syncRoute == .setup, isActive else { return }
+    next()
+  }
+
   public func chooseSource(_ source: BrowserSourceId?) {
     guard syncRoute == .setup else { return }
     let preset = OnboardingPreset.forSource(source)
@@ -801,6 +820,8 @@ public final class OnboardingModel {
     joinedBrowserRetryable = false
     candidates = []
     selectedCID = nil
+    passwordManager = nil
+    keepPasswordAutofill = false
     preset = .dia
     source = nil
     draft = [:]
@@ -826,7 +847,7 @@ public final class OnboardingModel {
     self.step = step
     session += 1
     introMuted = introMusicMuted
-    save(["step": .string(step.rawValue), "sub": 0, "source": nil, "preset": "dia", "picked": [:]])
+    save(["step": .string(step.rawValue), "sub": 0, "source": nil, "passwordManager": nil, "keepPasswordAutofill": false, "preset": "dia", "picked": [:]])
   }
 
   func resume(_ saved: JSONObject) {
@@ -838,6 +859,8 @@ public final class OnboardingModel {
     windowId = id
     self.step = step
     self.source = source
+    passwordManager = saved["passwordManager"]?.string.flatMap(PasswordManager.init(rawValue:))
+    keepPasswordAutofill = saved["keepPasswordAutofill"]?.bool ?? false
     preset = saved["preset"]?.string.flatMap(OnboardingPreset.init(rawValue:)) ?? OnboardingPreset.forSource(source)
     picked = Self.pickedFrom(saved["picked"])
     session += 1

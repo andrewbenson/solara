@@ -1,0 +1,31 @@
+--- a/third_party/blink/renderer/controller/blink_initializer.cc
++++ b/third_party/blink/renderer/controller/blink_initializer.cc
+@@ -35,6 +35,7 @@
+ #include <utility>
+ 
+ #include "base/command_line.h"
++#include "base/feature_list.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "build/build_config.h"
+ #include "mojo/public/cpp/bindings/binder_map.h"
+@@ -102,6 +103,8 @@
+ 
+ namespace {
+ 
++BASE_FEATURE(kSolaraRendererPeakMemory, base::FEATURE_DISABLED_BY_DEFAULT);
++
+ class EndOfTaskRunner : public Thread::TaskObserver {
+  public:
+   void WillProcessTask(const base::PendingTask&, bool) override {
+@@ -323,7 +326,10 @@
+     BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_WIN)
+   // Start reporting the highest private memory footprint after the first
+   // navigation.
+-  HighestPmfReporter::Initialize(main_thread_task_runner);
++  if (!BUILDFLAG(IS_MAC) ||
++      base::FeatureList::IsEnabled(kSolaraRendererPeakMemory)) {
++    HighestPmfReporter::Initialize(main_thread_task_runner);
++  }
+ #endif
+ 
+ #if BUILDFLAG(IS_ANDROID)

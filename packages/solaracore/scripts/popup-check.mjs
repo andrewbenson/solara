@@ -19,7 +19,13 @@ writeFileSync(join(ext, "manifest.json"), JSON.stringify({
   background: { service_worker: "sw.js" },
 }));
 writeFileSync(join(ext, "sw.js"), "");
-writeFileSync(join(ext, "popup.html"), `<!doctype html><meta charset="utf-8"><body style="margin:0;width:300px;height:200px;background:#2a6"></body>`);
+writeFileSync(join(ext, "popup.html"), `<!doctype html><meta charset="utf-8"><body style="margin:0;width:300px;height:200px;background:#2a6"><script src="popup.js"></script></body>`);
+writeFileSync(join(ext, "popup.js"), `
+const instance = crypto.randomUUID();
+chrome.runtime.onMessage.addListener((action, sender, reply) => {
+  if (action === "shrink") document.body.style.height = "80px";
+  reply({ instance, path: location.pathname, state: document.readyState, visibility: document.visibilityState, width: innerWidth, height: innerHeight });
+});`);
 
 const server = createServer((req, res) => res.end("<!doctype html><title>Popup check page</title><p>page</p>"));
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -61,37 +67,50 @@ try {
   const openPopup = async () => (await worker.send("Runtime.evaluate", {
     expression: "chrome.action.openPopup().then(() => 'ok', (e) => e.message)", awaitPromise: true, returnByValue: true,
   }, { timeout: 15000 })).result.value;
-  const popupTarget = () => app.targets().then((ts) => ts.find((t) => t.type === "page" && t.url.startsWith(`chrome-extension://${extensionId}/popup.html`)));
-  const evalIn = async (t, expression) => {
-    const s = await devtools(t);
-    try {
-      return (await s.send("Runtime.evaluate", { expression, returnByValue: true })).result.value;
-    } finally {
-      s.close();
-    }
-  };
+  const readPopup = (action = "read") => worker.eval(`chrome.runtime.sendMessage(${JSON.stringify(action)})`);
+  const ready = (page) => page?.path === "/popup.html" && page.state === "complete" && page.visibility === "visible";
 
+  const trace = [];
+  if (process.env.SOLARA_POPUP_TRACE === "1") {
+    const ids = new Set();
+    for (const event of ["targetCreated", "targetInfoChanged", "targetCrashed", "targetDestroyed"]) {
+      browser.on(`Target.${event}`, ({ targetInfo, targetId, status }) => {
+        const id = targetInfo?.targetId ?? targetId;
+        if (targetInfo?.url.startsWith(`chrome-extension://${extensionId}/popup.html`)) ids.add(id);
+        if (ids.has(id)) trace.push({ time: Date.now(), event, id, type: targetInfo?.type, status });
+      });
+    }
+    await browser.send("Target.setDiscoverTargets", { discover: true, filter: [{}] });
+  }
   const started = Date.now();
   const first = await openPopup();
+  const replied = Date.now();
   check("chrome.action.openPopup() from the service worker, no user gesture", first === "ok", `${first}, ${Date.now() - started} ms`);
-  const popup = await until("the popup page", popupTarget).catch(() => null);
+  const popup = await until("the popup page", async () => {
+    const page = await readPopup();
+    return ready(page) ? page : null;
+  }).catch(() => null);
   check("the popup's page opens", !!popup);
+  if (process.env.SOLARA_POPUP_TRACE === "1") {
+    const contexts = await worker.eval("chrome.runtime.getContexts({ contextTypes: ['POPUP'] }).then(c => c.length)").catch(() => null);
+    console.log(JSON.stringify({ started, replied, trace, contexts, popup }));
+  }
   if (popup) {
     const size = await until("the popup sized to its page", async () => {
-      const s = await evalIn(popup, "[innerWidth, innerHeight]");
-      return s[0] === 300 && s[1] === 200 ? s : null;
-    }, 5000).catch(async () => evalIn(popup, "[innerWidth, innerHeight]"));
-    check("the popup takes its page's size", size[0] === 300 && size[1] === 200, size.join("×"));
-    await evalIn(popup, "document.body.style.height = '80px'; window.__old = 1");
+      const page = await readPopup();
+      return page.instance === popup.instance && page.width === 300 && page.height === 200 ? page : null;
+    }, 5000).catch(() => null);
+    check("the popup takes its page's size", !!size, size && `${size.width}×${size.height}`);
+    const changed = await readPopup("shrink");
     const shrunk = await until("the popup shrunk", async () => {
-      const s = await evalIn(popup, "[innerWidth, innerHeight]");
-      return s[1] === 80 ? s : null;
-    }, 5000).catch(async () => evalIn(popup, "[innerWidth, innerHeight]"));
-    check("the popup shrinks with its page", shrunk[1] === 80, shrunk.join("×"));
+      const page = await readPopup();
+      return page.instance === popup.instance && page.height === 80 ? page : null;
+    }, 5000).catch(() => null);
+    check("the popup shrinks with its page", changed.instance === popup.instance && !!shrunk, shrunk && `${shrunk.width}×${shrunk.height}`);
     const again = await openPopup();
     const fresh = await until("a fresh popup", async () => {
-      const t = await popupTarget();
-      return t && (await evalIn(t, "window.__old === undefined")) ? t : null;
+      const page = await readPopup();
+      return ready(page) && page.instance !== popup.instance;
     }, 8000).catch(() => null);
     check("openPopup over the open popup opens it afresh", again === "ok" && !!fresh, again);
   }

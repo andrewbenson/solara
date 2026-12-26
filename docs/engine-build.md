@@ -1,8 +1,8 @@
 # Building the engine from source
 
 Solara runs on SolaraCore: Chrome's own framework (`//chrome:chrome_framework`) built from our Chromium tree, with our
-layers linked in (`docs/solaracore-spike.md`). The tree is **Chromium 159.0.8154.58** (`CHROMIUM_VERSION` in
-`env.sh`), plus **Helium** 0.23.1 (helium-chromium) and 0.23.1.1 (helium-macos) minus a short skip list, then our
+layers linked in (`docs/solaracore-spike.md`). The tree is **Chromium 159.0.8154.112** (`CHROMIUM_VERSION` in
+`env.sh`), plus **Helium** 0.23.4 (helium-chromium) and 0.23.4.1 (helium-macos) minus a short skip list, then our
 patch series. Nothing of CEF's is checked out or built. CEF left the tree
 on 2026-10-09: its 117 patches to Chrome are gone, except a few kept as `chromium-cef-carryover.patch`
 ([below](#cefs-117-patches)), and the seams of theirs SolaraCore used are our own hooks H1–H6
@@ -578,9 +578,9 @@ fetched, and the hunks of its patches that edit them are left out.
 | `helium/core/memory-saving-by-default` | Memory Saver would fight Solara's own tab sleeping |
 | `helium/macos/change-keychain-name` | renames the Safe Storage item; every user's passwords and cookies are encrypted with "Solara Safe Storage" (`chromium-safe-storage-name.patch`) |
 | `helium/macos/change-product-dir-name` | moves the fallback product dir to `net.imput.helium` |
-| `rebel/macos/sparkle-integration`, `helium/macos/updater/{fixup-sparkle-glue,sparkle2-integration,disable-default-updater}` | Sparkle inside the framework; the app has its own updater |
+| `helium/macos/updater/{sparkle-glue,sparkle2-integration}` | Sparkle inside the framework; the app has its own updater |
 | `helium/ui/crash-dialog` | a startup infobar asking to upload crashes to `crash.helium.computer` |
-| `helium/core/use-system-python3`, `helium/core/rbe-nativelink-config`, `helium/macos/rbe-linux-clang-wrapper` | Helium's build setup (`.gn`'s `script_executable` would rerun every action; its remote build) |
+| `helium/build/{use-system-python3,rbe-mac-linux-clang-wrapper,rbe-win-linux-workers}`, `helium/core/rbe-nativelink-config` | Helium's build setup (`.gn`'s `script_executable` would rerun every action; its remote build) |
 | `helium/macos/chromium-signing` | Helium's signing flow; `scripts/release.sh` signs Solara |
 | `helium/macos/updater/sparkle-sources` | Sparkle's sources for the framework's updater (helium-macos's only patch since 0.23.1.1) |
 
@@ -654,6 +654,43 @@ applied them before Helium): `0005-disable-default-extensions` (without its `web
 leaves out stay out, as before: `disable-download-quarantine` (Chrome quarantines every download itself, with
 `com.apple.quarantine` and its source URL in `kMDItemWhereFroms`), `prefs-always-prompt-for-download-directory`
 (Chrome's default, save to Downloads without asking, is Solara's) and `enable-extra-locales`.
+
+### 0.23.1 → 0.23.4 (Chromium 159.0.8154.112, 2026-12-24)
+
+Prepared for 0.5.1. Chromium resolves to `320e043c27115e490236803d38a3bac84239eff5`.
+Helium's `chromium_version.txt` names .112 and helium-macos 0.23.4.1 pins that same Helium commit.
+DEPS still names siso `git_revision:59d84e3b054313652b74928f5a9c550f4a951723`.
+
+Chrome's [December 8 release](https://chromereleases.googleblog.com/2026/12/stable-channel-update-for-desktop_01009249016.html)
+already included 273 security fixes in .58. The [December 15 update](https://chromereleases.googleblog.com/2026/12/stable-channel-update-for-desktop_0515809033.html)
+lists 236 more in .107, including 22 critical. The [December 17 update](https://chromereleases.googleblog.com/2026/12/stable-channel-update-for-desktop_01147941507.html)
+lists 16 in .112, including critical FileAPI use-after-free CVE-2026-155242. These counts cover Chrome desktop across platforms.
+
+The guard checks 419 shared and Mac patches and 15 skips with the same four allowances. The Python and Mac remote
+build patches moved under `helium/build`. The Windows remote worker patch moved into the common list and is now
+explicitly skipped. The keychain availability patch changed only a resource line number. Neither Safe Storage patch
+nor `ac_safe_storage.mm` changed. No new patch changes password saving, passkeys, the product directory, Sparkle
+or mDNS policy. The expanded DNS warmup in `ublock-dns-uncloaking` checks Helium's bundled extension ID.
+Solara's blocker has a different ID. Check blocking and extension updates on a fresh profile.
+
+Helium 0.23.4 blanks Chromium's autofill, password and passkey pictures with `stub.png` and `stub_lottie.json`, some
+through `*` patterns. `03-helium.py` leaves those stand-ins out, so Chromium's own pictures stay, and stops on any
+other pattern.
+
+Three Solara patches changed for the move.
+
+- `chromium-helium-branding` follows the internal URL rewrite into autocomplete and URL formatting. It removes the
+  new literal `helium://` prefix, keeps Chrome's built-in destinations, updates onboarding removal and replaces the
+  connectivity and push hosts with disabled placeholders. The build check also scans for the connectivity host.
+- `chromium-noise-stable-tokens` keeps the existing preference format for a regular profile's default storage
+  partition. Other partitions and private sessions keep separate, temporary values. Clearing cookies rotates
+  only the selected partition and sites. Clearing the default partition saves new tokens immediately.
+- `chromium-helium-maps-canvas-noise` keeps Helium's new partition argument in the main-frame hook.
+
+The sparse source check covers the Helium hunks and substitutions on Solara's inputs and both of our layers.
+Run the complete Helium stages on the build Mac. Check the binary and paks, internal URL completion and copying,
+`fingerprint-stable`, `fingerprint-site-exception`, Maps, password and passkey flows, Cast and the blocker.
+Verify a full cookie clear followed by immediate quit and relaunch, and clear one partition while a second stays open.
 
 ### 0.22.6 → 0.23.1 (Chromium 159.0.8154.58, 2026-12-16)
 

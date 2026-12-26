@@ -31,7 +31,7 @@ OMITTED_CODE = {
     'Helium\'s uBlock Origin': [b'\xc2\xb5Block', b'uBlock0'],
     'Helium\'s onboarding page': [b'helium-onboarding', b'Instrument Sans'],
 }
-HOSTS = [b'helium.computer', b'imput.net', b'services.helium']
+HOSTS = [b'helium.computer', b'heliumconnectivitycheck.com', b'imput.net', b'services.helium']
 BRAND = [b'Helium', b'helium://']
 
 

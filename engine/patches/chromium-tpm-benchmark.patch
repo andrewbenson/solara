@@ -1,0 +1,21 @@
+--- a/chrome/browser/metrics/chrome_browser_main_extra_parts_metrics.cc
++++ b/chrome/browser/metrics/chrome_browser_main_extra_parts_metrics.cc
+@@ -139,6 +139,8 @@
+ #endif  // BUILDFLAG(IS_WIN)
+ 
+ namespace {
++
++BASE_FEATURE(kSolaraTpmBenchmark, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // The number of restarts to wait until removing the enable-benchmarking flag.
+ constexpr int kEnableBenchmarkingCountdownDefault = 3;
+@@ -1195,7 +1197,8 @@
+   // Deliberately delayed and sampled to avoid contending with early crypto and
+   // DBSC operations right after startup. The measurement runs slow TPM
+   // operations, which must not block shutdown.
+-  if (base::ShouldRecordSubsampledMetric(
++  if ((!BUILDFLAG(IS_MAC) || base::FeatureList::IsEnabled(kSolaraTpmBenchmark)) &&
++      base::ShouldRecordSubsampledMetric(
+           GetTpmMetricsSamplingProbability(chrome::GetChannel()))) {
+     base::ThreadPool::PostDelayedTask(
+         FROM_HERE,

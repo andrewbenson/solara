@@ -93,9 +93,10 @@ SPDX-License-Identifier: GPL-3.0-only
            /*redirect_params=*/
            std::vector<blink::mojom::NavigationRedirectParamsPtr>(),
            /*post_content_type=*/std::string(), original_url_for_renderer,
-@@ -10396,6 +10411,14 @@ void NavigationRequest::ReadyToCommitNavigation(bool is_error) {
+@@ -10396,7 +10411,15 @@ void NavigationRequest::ReadyToCommitNavigation(bool is_error) {
      noise_tokens_ = HeliumNoiseTokenData::GetTokensForMainFrame(
          frame_tree_node()->navigator().controller().GetBrowserContext(),
+         GetRenderFrameHost()->GetStoragePartition()->GetConfig(),
          origin_to_commit.value());
 +    if (!is_error && IsInOutermostMainFrame() &&
 +        origin_to_commit->IsSameOriginWith(GetURL()) &&

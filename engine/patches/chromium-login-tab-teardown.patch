@@ -1,0 +1,55 @@
+diff --git a/chrome/browser/ui/login/login_tab_helper.cc b/chrome/browser/ui/login/login_tab_helper.cc
+--- a/chrome/browser/ui/login/login_tab_helper.cc
++++ b/chrome/browser/ui/login/login_tab_helper.cc
+@@ -232,7 +232,7 @@
+     const std::optional<net::AuthCredentials>& credentials) {
+   base::WeakPtr<LoginTabHelper> weak_this = weak_ptr_factory_.GetWeakPtr();
+   login_handler_.reset();
+-  if (!weak_this) {
++  if (!weak_this || !web_contents() || web_contents()->IsBeingDestroyed()) {
+     return;
+   }
+ 
+diff --git a/chrome/browser/ui/login/login_handler_browsertest.cc b/chrome/browser/ui/login/login_handler_browsertest.cc
+--- a/chrome/browser/ui/login/login_handler_browsertest.cc
++++ b/chrome/browser/ui/login/login_handler_browsertest.cc
+@@ -173,6 +173,8 @@
+                      BrowserClientFake* browser_client)
+       : LoginTabHelper(web_contents), browser_client_(browser_client) {}
+ 
++  void DetachForTesting() { Observe(nullptr); }
++
+   std::unique_ptr<LoginHandler> CreateLoginHandler(
+       const net::AuthChallengeInfo& auth_info,
+       content::WebContents* web_contents,
+@@ -780,6 +782,30 @@
+ 
+   EXPECT_EQ(expected_title1, title_watcher1.WaitAndGetTitle());
+   EXPECT_EQ(expected_title2, title_watcher2.WaitAndGetTitle());
++}
++
++IN_PROC_BROWSER_TEST_P(LoginPromptBrowserTest, CancelAfterObserverDetach) {
++  ASSERT_TRUE(embedded_test_server()->Start());
++  auto* contents = browser()->GetTabStripModel()->GetActiveWebContents();
++  auto helper =
++      std::make_unique<LoginTabHelperFake>(contents, browser_client_.get());
++  auto* prompt = helper.get();
++  contents->SetUserData(LoginTabHelper::UserDataKey(), std::move(helper));
++
++  auto needed = CreateAuthNeededObserver();
++  browser()->OpenURL(
++      OpenURLParams::CreateBrowserInitiated(
++          embedded_test_server()->GetURL(kAuthBasicPage),
++          ui::mojom::WindowOpenDisposition::kCurrentTab, ui::PAGE_TRANSITION_TYPED),
++      {});
++  needed.Wait();
++  ASSERT_TRUE(prompt->IsShowingPrompt());
++  ASSERT_EQ(1u, LoginHandler::GetAllLoginHandlersForTest().size());
++
++  prompt->DetachForTesting();
++  LoginHandler::GetAllLoginHandlersForTest().front()->CancelAuth(true);
++  EXPECT_FALSE(prompt->IsShowingPrompt());
++  EXPECT_TRUE(LoginHandler::GetAllLoginHandlersForTest().empty());
+ }
+ 
+ // Test manual login prompt cancellation.

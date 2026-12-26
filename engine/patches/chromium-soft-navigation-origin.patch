@@ -1,0 +1,57 @@
+--- a/third_party/blink/renderer/core/timing/soft_navigation_heuristics.cc
++++ b/third_party/blink/renderer/core/timing/soft_navigation_heuristics.cc
+@@ -613,7 +613,7 @@
+   CHECK_EQ(context->GetSoftNavigationHeuristics(), this);
+ 
+   if (LocalFrameClient* frame_client = frame->Client()) {
+-#if BUILDFLAG(IS_FUCHSIA)
++#if BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_MAC)
+     if (context->TimeOrigin() <= loader->GetTiming().ReferenceMonotonicTime()) {
+       LOG(ERROR) << "SoftNavigationHeuristics: TimeOrigin ("
+                  << context->TimeOrigin().since_origin().InMicroseconds()
+--- a/third_party/blink/renderer/core/timing/soft_navigation_heuristics_test.cc
++++ b/third_party/blink/renderer/core/timing/soft_navigation_heuristics_test.cc
+@@ -9,6 +9,7 @@
+ #include "base/notreached.h"
+ #include "base/test/metrics/histogram_tester.h"
+ #include "base/time/time.h"
++#include "build/build_config.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "third_party/blink/public/common/scheduler/task_attribution_id.h"
+ #include "third_party/blink/public/web/web_frame_load_type.h"
+@@ -210,6 +211,35 @@
+   EXPECT_TRUE(heuristics->IsTrackingSoftNavigationsForTest());
+ }
+ 
++#if BUILDFLAG(IS_MAC)
++TEST_F(SoftNavigationHeuristicsTest, InteractionBeforeDocumentStart) {
++  auto* heuristics = CreateSoftNavigationHeuristicsForTest();
++  auto* tracker = scheduler::TaskAttributionTracker::From(GetIsolate());
++  ASSERT_TRUE(tracker);
++  Node* node = CreateNodeForTest();
++  SoftNavigationContext* context = nullptr;
++  {
++    auto* entry = CreatePerformanceEventTimingForTest(
++        event_type_names::kClick, base::TimeTicks::Now() - base::Seconds(2),
++        GetDocument().body(), GetDocument().domWindow());
++    auto scope = heuristics->MaybeCreateTaskScopeForEvent(entry);
++    ASSERT_TRUE(tracker->CurrentTaskState());
++    context = tracker->CurrentTaskState()->GetSoftNavigationContext();
++    ASSERT_TRUE(context);
++    heuristics->SameDocumentNavigationCommitted(
++        KURL("http://foo.com/"), KURL("http://foo.com/#foo"),
++        WebFrameLoadType::kStandard, base::UnguessableToken::Create(),
++        context->GetInteractionIdInfo());
++    heuristics->ModifiedDOM(node);
++  }
++  heuristics->SetContextForTest(context, node);
++  auto* record = CreateTextRecordForTest(node, 1000, 1000);
++  record->SetPaintTime(base::TimeTicks::Now(), DOMPaintTimingInfo());
++  heuristics->OnPaintFinished({}, {record});
++  EXPECT_EQ(heuristics->SoftNavigationCount(), 1u);
++}
++#endif
++
+ TEST_F(SoftNavigationHeuristicsTest, SoftNavigationEmittedOnlyOnce) {
+   auto* heuristics = CreateSoftNavigationHeuristicsForTest();
+   EXPECT_EQ(heuristics->SoftNavigationCount(), 0u);

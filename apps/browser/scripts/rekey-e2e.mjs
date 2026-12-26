@@ -425,7 +425,7 @@ async function makeFixture(app, dir) {
   mkdirSync(work, { recursive: true });
   const { server, origin } = await serve();
   const env = { ...rekeyEnv(data), SOLARA_TEST_REAUTH: "granted", SOLARA_TEST_KEYCHAIN: null, SOLARA_TEST_REKEY: null };
-  const opts = (log) => ({ data, onboarded: true, env, log: join(work, log), switches: ["--disable-backgrounding-occluded-windows", legacyKeySwitch] });
+  const opts = (log) => ({ data, keepData: true, onboarded: true, env, log: join(work, log), switches: ["--disable-backgrounding-occluded-windows", legacyKeySwitch] });
   const profiles = [];
   mkdirSync(data, { mode: 0o700 });
   writeFileSync(join(data, ".solara-probe-scratch"), "", { mode: 0o600, flag: "wx" });

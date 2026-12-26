@@ -60,9 +60,10 @@ SKIP = {
     'helium/macos/updater/sparkle-glue.patch': 'Sparkle inside the framework; the app has its own updater',
     'helium/macos/updater/sparkle2-integration.patch': 'Sparkle inside the framework',
     'helium/ui/crash-dialog.patch': 'a startup infobar asking to upload crashes to crash.helium.computer',
-    'helium/core/use-system-python3.patch': 'Helium\'s build setup: .gn script_executable (reruns every action)',
+    'helium/build/use-system-python3.patch': 'Helium\'s build setup: .gn script_executable (reruns every action)',
     'helium/core/rbe-nativelink-config.patch': 'Helium\'s remote build setup',
-    'helium/macos/rbe-linux-clang-wrapper.patch': 'Helium\'s remote build setup',
+    'helium/build/rbe-mac-linux-clang-wrapper.patch': 'Helium\'s remote build setup',
+    'helium/build/rbe-win-linux-workers.patch': 'Helium\'s remote build setup',
     'helium/macos/chromium-signing.patch': 'Helium\'s signing flow; scripts/release.sh signs Solara',
     'helium/macos/updater/sparkle-sources.patch': 'Sparkle\'s sources for the framework\'s updater; the app has its own',
 }
@@ -473,9 +474,18 @@ def generate_icons(ctx):
     return out
 
 
+HELIUM_BLANK_STAND_INS = {'stub.png', 'stub_lottie.json'}
+
+
 def copy_resources(ctx, listing, roots):
     count = 0
+    kept = 0
     for source, dest in resource_lines(listing):
+        if source in HELIUM_BLANK_STAND_INS:
+            kept += 1
+            continue
+        if '*' in dest:
+            raise StageError(f'{listing}: {dest}: a pattern for {source}, which is no blank stand-in')
         found = next((r / source for r in roots if (r / source).is_file()), None)
         if found is None:
             raise StageError(f'{listing}: no {source}')
@@ -484,6 +494,8 @@ def copy_resources(ctx, listing, roots):
             raise StageError(f'{listing}: {dest}: no such directory in the tree')
         shutil.copyfile(found, target)
         count += 1
+    if kept:
+        print(f'{listing.name}: {kept} blank stand-ins left out, Chromium\'s own pictures stay')
     return count
 
 

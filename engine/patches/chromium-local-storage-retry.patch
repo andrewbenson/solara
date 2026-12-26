@@ -1,0 +1,102 @@
+--- a/components/services/storage/dom_storage/local_storage_impl.cc
++++ b/components/services/storage/dom_storage/local_storage_impl.cc
+@@ -14,6 +14,7 @@
+ #include <utility>
+ 
+ #include "base/byte_size.h"
++#include "base/feature_list.h"
+ #include "base/files/file_path.h"
+ #include "base/functional/bind.h"
+ #include "base/memory/raw_ptr.h"
+@@ -21,7 +22,9 @@
+ #include "base/strings/strcat.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/system/sys_info.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "base/task/thread_pool.h"
++#include "base/time/time.h"
+ #include "base/trace_event/memory_dump_manager.h"
+ #include "build/build_config.h"
+ #include "components/services/storage/dom_storage/async_dom_storage_database.h"
+@@ -37,6 +40,8 @@
+ 
+ namespace storage {
+ namespace {
++
++BASE_FEATURE(kSolaraRetryLocalStorageOpen, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ void IgnoreStatus(base::OnceClosure callback, DbStatus status) {
+   std::move(callback).Run();
+@@ -520,6 +525,18 @@
+   }
+ 
+   if (!outcome.open_status.ok()) {
++    if (!in_memory_ && !recovery_state_ && !retried_open_ &&
++        !outcome.open_status.IsCorruption() &&
++        base::FeatureList::IsEnabled(kSolaraRetryLocalStorageOpen)) {
++      retried_open_ = true;
++      database_.reset();
++      base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
++          FROM_HERE,
++          base::BindOnce(&LocalStorageImpl::InitiateConnection,
++                         weak_ptr_factory_.GetWeakPtr(), false, false),
++          base::Milliseconds(200));
++      return;
++    }
+     // If we failed to open the database, try to delete and recreate the
+     // database, or ultimately fallback to an in-memory database.
+     DeleteAndRecreateDatabase(DomStorageRecoveryReason::kOpenFailure);
+--- a/components/services/storage/dom_storage/local_storage_impl.h
++++ b/components/services/storage/dom_storage/local_storage_impl.h
+@@ -180,6 +180,7 @@
+ 
+   // `database_` is null after failing to open repeatedly.
+   std::unique_ptr<AsyncDomStorageDatabase> database_;
++  bool retried_open_ = false;
+   bool tried_to_recreate_during_open_ = false;
+   bool in_memory_ = false;
+ 
+--- a/components/services/storage/dom_storage/local_storage_impl_unittest.cc
++++ b/components/services/storage/dom_storage/local_storage_impl_unittest.cc
+@@ -1552,7 +1552,7 @@
+   // DbStatus::Type::kCorruption error.
+   uint8_t sample = IsSqliteEnabled() ? /*kCorruption=*/2 : /*kIoError=*/5;
+   histograms.ExpectBucketCount("Storage.LocalStorage.OpenDatabase.OnDisk",
+-                               sample, 1);
++                               sample, IsSqliteEnabled() ? 1 : 2);
+ 
+   // Verify recovery histogram was emitted for the open failure.
+   histograms.ExpectUniqueSample(
+@@ -2551,6 +2551,32 @@
+     InitializeTaskEnvironment();
+   }
+ };
++
++TEST_F(LocalStorageImplFakeDbTest, TransientOpenErrorPreservesDatabase) {
++  ShutDownStorage();
++  int attempts = 0;
++  ScopedDomStorageDatabaseFactoryForTesting factory(
++      base::BindLambdaForTesting(
++          [&attempts](
++              StorageType, const base::FilePath& dir_to_open,
++              const std::optional<base::trace_event::MemoryAllocatorDumpGuid>&,
++              const base::FilePath& dir_to_destroy,
++              DomStorageDatabaseFactory::OpenResultCallback callback) {
++            EXPECT_FALSE(dir_to_open.empty());
++            EXPECT_TRUE(dir_to_destroy.empty());
++            DomStorageDatabaseFactory::OpenResult result;
++            result.metrics_type = DatabaseMetricsType::kOnDisk;
++            result.open_status = ++attempts == 1 ? DbStatus::IOError("busy")
++                                                 : DbStatus::OK();
++            result.SetDatabase(GetTaskRunnerForDb(dir_to_open),
++                               std::make_unique<FakeDomStorageDatabase>(
++                                   result.open_status));
++            std::move(callback).Run(std::move(result));
++          }));
++  InitializeStorage(storage_path());
++  WaitForDatabaseOpen();
++  EXPECT_EQ(2, attempts);
++}
+ 
+ // Parametrized over the on-disk metrics type to verify that recovery and
+ // commit-error histograms carry the rollout-experiment suffix

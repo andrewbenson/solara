@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Solara is a macOS browser by Andrew Benson: Arc's sidebar and Dia's polish on Chrome's own framework, built from
-source (Chromium 159.0.8154.58 with Helium's patches and ours), with no account, no AI features and no telemetry. This repo is
+source (Chromium 159.0.8154.112 with Helium's patches and ours), with no account, no AI features and no telemetry. This repo is
 `andrewbenson/solara`; NOTICE credits the code it began from.
 
 `CLAUDE.md` is a symlink to this file: edit this one. It holds the rules every session needs and points to the docs

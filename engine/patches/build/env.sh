@@ -5,11 +5,11 @@ export AC_REPO="${AC_REPO:-$_ac_repo}"
 unset _ac_repo
 export DEPOT_TOOLS_UPDATE=0
 export PATH="$CB/depot_tools:$PATH"
-export CHROMIUM_VERSION=159.0.8154.58
-export CHROMIUM_COMMIT=dddaafb376caed960222ec039fe068737c3bb2db
+export CHROMIUM_VERSION=159.0.8154.112
+export CHROMIUM_COMMIT=320e043c27115e490236803d38a3bac84239eff5
 export SISO_VERSION=git_revision:59d84e3b054313652b74928f5a9c550f4a951723
-export HELIUM_TAG=0.23.1
-export HELIUM_MACOS_TAG=0.23.1.1
+export HELIUM_TAG=0.23.4
+export HELIUM_MACOS_TAG=0.23.4.1
 export HELIUM_DIR="$CB/helium"
 export HELIUM_MACOS_DIR="$CB/helium-macos"
 export GN_OUT_CONFIGS=Release_GN_arm64

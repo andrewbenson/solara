@@ -2236,6 +2236,7 @@ NSMapTable<SolaraCoreProfile *, SolaraCoreWindowController *> *StandaloneWindows
 }
 
 - (void)window:(SolaraCoreWindow *)window tab:(SolaraCoreTab *)tab didChangeFullscreen:(BOOL)fullscreen {
+  [self viewFor:tab].pageFullscreen = fullscreen;
   [FullScreenChanges() setObject:@([FullScreenChanges() objectForKey:tab].unsignedIntegerValue + 1) forKey:tab];
   __weak SolaraCoreWindowController *weakSelf = self;
   __weak SolaraCoreTab *weakTab = tab;

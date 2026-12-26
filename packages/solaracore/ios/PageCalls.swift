@@ -273,6 +273,8 @@ public final class PooledPage {
   public let view: NSView
   private let events: PooledPageEvents
   private var retired = false
+  private var background: NSColor?
+  private var crashed = false
 
   public init(tabId: String, spec: PooledPageSpec, onEvent: @escaping @MainActor (String, [String: Any]) -> Void) {
     self.tabId = tabId
@@ -324,6 +326,37 @@ public final class PooledPage {
 
   public func setHeld(_ held: Bool) {
     (view as? SolaraCoreWebView)?.held = held
+  }
+
+  public func notePresentationEvent(_ name: String, payload: [String: Any]) {
+    guard view is SolaraCoreWebView else { return }
+    switch name {
+    case "onNavigationChange":
+      if payload["themeColorSource"] as? String == "background" {
+        background = (payload["themeColor"] as? String).flatMap(Self.color)
+      }
+    case "onCrashed":
+      crashed = true
+      setFrameFill(nil)
+    case "onDocumentCommitted":
+      crashed = false
+      background = nil
+    default: break
+    }
+  }
+
+  public func setFrameFill(_ fill: NSView?) {
+    guard let web = view as? SolaraCoreWebView else { return }
+    guard let fill, !retired, !crashed else {
+      web.frameFill = nil
+      return
+    }
+    fill.frame = view.bounds
+    fill.autoresizingMask = [.width, .height]
+    fill.wantsLayer = true
+    let color = background ?? web.pageBackgroundColor ?? web.contentsBackgroundColor ?? .windowBackgroundColor
+    fill.layer?.backgroundColor = color.withAlphaComponent(1).cgColor
+    web.frameFill = fill
   }
 
   public func whenDrawn(_ done: @escaping @MainActor (_ drawn: Bool) -> Void) {

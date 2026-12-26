@@ -567,6 +567,7 @@ final class TabPoolHost {
       defer { if making === token { making = nil } }
       let page = PooledPage(tabId: tabId, spec: spec) { [weak self, weak token] name, payload in
         guard let self, let token else { return }
+        token.page?.notePresentationEvent(name, payload: payload)
         _ = self.reportEvent(tabId, token: token, name: name, payload: payload)
       }
       token.page = page
@@ -784,6 +785,8 @@ final class PoolPage: TabPoolPage {
   var holdsUntilDrawn: Bool { page.holdsUntilDrawn }
 
   func hold(_ held: Bool) { page.setHeld(held) }
+
+  func setWaitingForFrame(_ waiting: Bool) { page.setFrameFill(waiting ? TabFrameFill() : nil) }
 
   func prepareToShow() {
     setShown(true)

@@ -4,6 +4,11 @@ import SolaraModel
 #endif
 
 @MainActor
+public final class TabFrameFill: NSView {
+  public override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+@MainActor
 public protocol TabPoolPage: AnyObject {
   var view: NSView { get }
   func setShown(_ shown: Bool)
@@ -12,6 +17,7 @@ public protocol TabPoolPage: AnyObject {
   func retire()
   var holdsUntilDrawn: Bool { get }
   func hold(_ held: Bool)
+  func setWaitingForFrame(_ waiting: Bool)
   func whenDrawn(_ done: @escaping @MainActor (_ drawn: Bool) -> Void)
 }
 
@@ -19,6 +25,7 @@ public extension TabPoolPage {
   func prepareToShow() { setShown(true) }
   var holdsUntilDrawn: Bool { false }
   func hold(_ held: Bool) {}
+  func setWaitingForFrame(_ waiting: Bool) {}
   func whenDrawn(_ done: @escaping @MainActor (_ drawn: Bool) -> Void) { done(true) }
 }
 
@@ -46,11 +53,26 @@ public final class TabViewPool {
   private var shown: [String: Bool] = [:]
   private var identities: [String: String] = [:]
   private var refocus: Set<String> = []
-  private var held: [String: (page: TabPoolPage, generation: Int, over: String, key: TabSlotKey)] = [:]
-  private var holdGeneration = 0
+  private var held: [String: (page: TabPoolPage, over: String, key: TabSlotKey)] = [:]
+  private var previouslyShown: Set<String> = []
   private var drawnSinceShown: Set<String> = []
-  private var showGenerations: [String: Int] = [:]
-  private var showGeneration = 0
+  @MainActor private final class FrameWait {
+    let deadline: TimeInterval
+    let allowsFill: Bool
+    var coverAt: TimeInterval?
+    var retryAt: TimeInterval?
+    var timer: Timer?
+
+    init(start: TimeInterval, grace: Bool, allowsFill: Bool) {
+      self.allowsFill = allowsFill
+      deadline = start + 3
+      coverAt = grace ? start + TabViewPool.holdLimit : nil
+    }
+  }
+  private var waits: [String: FrameWait] = [:]
+  private var inFlight: [String: FrameWait] = [:]
+  var now: () -> TimeInterval = { CACurrentMediaTime() }
+  var scheduleTimer: (Timer, TimeInterval) -> Void = { timer, _ in RunLoop.main.add(timer, forMode: .common) }
   private var inputMonitor: Any?
   static let heldInputEvents: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel, .keyDown, .magnify, .rotate, .swipe,
     .leftMouseDragged, .leftMouseUp, .rightMouseDragged, .rightMouseUp, .otherMouseDragged, .otherMouseUp]
@@ -82,6 +104,10 @@ public final class TabViewPool {
   }
 
   isolated deinit {
+    for (id, wait) in waits {
+      wait.timer?.invalidate()
+      pages[id]?.setWaitingForFrame(false)
+    }
     if let slotObserver { NotificationCenter.default.removeObserver(slotObserver) }
     if let inputMonitor { NSEvent.removeMonitor(inputMonitor) }
     if let droppingObserver { NotificationCenter.default.removeObserver(droppingObserver) }
@@ -164,7 +190,10 @@ public final class TabViewPool {
     let holding = holds(ops).filter { !prepared.contains($0.value.id) }
     for op in ops {
       switch op {
-      case .attach(let id, _, _), .drop(let id): endHold(id, settle: false)
+      case .attach(let id, _, let adopt):
+        if adopt { notShown(id) }
+        endHold(id, settle: false)
+      case .drop(let id): endHold(id, settle: false)
       default: break
       }
     }
@@ -177,6 +206,8 @@ public final class TabViewPool {
     for op in ops {
       switch op {
       case .drop(let id):
+        inFlight[id] = nil
+        previouslyShown.remove(id)
         identities[id] = nil
         notShown(id)
         guard let page = pages.removeValue(forKey: id) else { continue }
@@ -194,7 +225,10 @@ public final class TabViewPool {
       case .visible(let id, let on):
         if on, !prepared.contains(id), let page = pages[id] {
           page.setShown(true)
-          watchFirstFrame(id, page: page)
+          let key = initialKeys[id]
+          let transfer = key.map { ops.contains(.attach(id, $0, adopt: true)) } ?? false
+          let covered = holding.values.contains { $0.id == id } || held.values.contains { $0.over == id }
+          watchFirstFrame(id, replacing: key, heldOver: covered, transfer: transfer)
         }
       }
     }
@@ -208,14 +242,12 @@ public final class TabViewPool {
     places = applied.current
     shown = applied.visible
     endStaleHolds()
-    for op in ops {
-      guard case .attach(let incoming, let key, _) = op else { continue }
-      for (id, entry) in held where entry.over == incoming && entry.key == key {
-        watchHeldFrame(id, over: incoming, in: key, generation: entry.generation)
-      }
-    }
+    for (id, entry) in held where waits[entry.over] == nil { endHold(id, settle: true) }
     for (id, next) in holding.sorted(by: { $0.key < $1.key }) {
       guard let page = pages[id], let key = next.key else { continue }
+      if shown[next.id] == true && !ops.contains(.visible(next.id, true)) {
+        watchFirstFrame(next.id, heldOver: true, transfer: true)
+      }
       startHold(id, page: page, over: next.id, key: key)
     }
     focusReplaced()
@@ -242,7 +274,7 @@ public final class TabViewPool {
         container.window != nil, leaving.view.superview === container else { continue }
       move(page.view, into: container, below: true)
       page.prepareToShow()
-      watchFirstFrame(next, page: page)
+      watchFirstFrame(next)
       prepared.insert(next)
     }
     return prepared
@@ -274,25 +306,90 @@ public final class TabViewPool {
     return profiles[a] == profiles[b]
   }
 
-  private func watchFirstFrame(_ id: String, page: TabPoolPage) {
-    showGeneration += 1
-    let generation = showGeneration
-    showGenerations[id] = generation
-    drawnSinceShown.remove(id)
+  private func watchFirstFrame(_ id: String, replacing key: TabSlotKey? = nil, heldOver: Bool = false, transfer: Bool = false) {
+    notShown(id)
+    guard let page = pages[id], page.holdsUntilDrawn else { return }
+    let returning = !previouslyShown.insert(id).inserted && !transfer && shown[id] != true
+    let immediate = returning && !heldOver && key.map { places.values.contains(.slot($0)) } == true
+    let wait = FrameWait(start: now(), grace: heldOver || (returning && !immediate), allowsFill: !transfer)
+    waits[id] = wait
+    if immediate { page.setWaitingForFrame(true) }
+    arm(id, wait)
+    askForFrame(id, wait)
+  }
+
+  private func arm(_ id: String, _ wait: FrameWait) {
+    wait.timer?.invalidate()
+    let next = min(wait.deadline, wait.coverAt ?? .infinity, wait.retryAt ?? .infinity)
+    let delay = max(0, next - now())
+    let timer = Timer(fire: Date(timeIntervalSinceNow: delay), interval: 0, repeats: false) { [weak self, weak wait] _ in
+      MainActor.assumeIsolated {
+        guard let self, let wait, self.waits[id] === wait else { return }
+        let time = self.now()
+        if time >= wait.deadline {
+          self.notShown(id)
+          self.releaseHolds(over: id)
+          return
+        }
+        if let cover = wait.coverAt, time >= cover {
+          self.coverIfPending(id)
+          self.releaseHolds(over: id)
+        }
+        let retry = wait.retryAt.map { time >= $0 } ?? false
+        if retry { wait.retryAt = nil }
+        self.arm(id, wait)
+        if retry { self.askForFrame(id, wait) }
+      }
+    }
+    wait.timer = timer
+    scheduleTimer(timer, delay)
+  }
+
+  private func askForFrame(_ id: String, _ wait: FrameWait) {
+    guard let page = pages[id], inFlight[id] == nil else { return }
+    inFlight[id] = wait
     #if DEBUG || SOLARA_PERF_TRACE
     let trace = LayoutTrace.begin("firstDraw", id)
     #endif
-    page.whenDrawn { [weak self] drawn in
+    let container = page.view.superview
+    let window = page.view.window
+    page.whenDrawn { [weak self, weak wait, weak container, weak window] drawn in
       #if DEBUG || SOLARA_PERF_TRACE
       LayoutTrace.end(trace)
       #endif
-      guard drawn, let self, self.showGenerations[id] == generation else { return }
-      self.drawnSinceShown.insert(id)
+      guard let self, let wait, self.inFlight[id] === wait else { return }
+      self.inFlight[id] = nil
+      guard let pending = self.waits[id] else { return }
+      guard pending === wait else { return self.askForFrame(id, pending) }
+      let view = self.pages[id]?.view
+      let current = drawn && view?.superview === container && view?.window === window
+      if !current && self.now() < wait.deadline {
+        wait.retryAt = self.now() + 0.1
+        self.arm(id, wait)
+        return
+      }
+      self.notShown(id)
+      if current { self.drawnSinceShown.insert(id) }
+      self.releaseHolds(over: id)
     }
   }
 
+  private func releaseHolds(over next: String) {
+    for (id, entry) in held where entry.over == next { endHold(id, settle: true) }
+  }
+
+  private func coverIfPending(_ id: String) {
+    guard let wait = waits[id], wait.coverAt != nil, now() < wait.deadline else { return }
+    wait.coverAt = nil
+    if wait.allowsFill { pages[id]?.setWaitingForFrame(true) }
+  }
+
   private func notShown(_ id: String) {
-    showGenerations[id] = nil
+    if let wait = waits.removeValue(forKey: id) {
+      wait.timer?.invalidate()
+      wait.timer = nil
+    }
+    pages[id]?.setWaitingForFrame(false)
     drawnSinceShown.remove(id)
   }
 
@@ -308,11 +405,9 @@ public final class TabViewPool {
   }
 
   private func startHold(_ id: String, page: TabPoolPage, over next: String, key: TabSlotKey) {
-    guard let incoming = pages[next], let container = incoming.view.superview, incoming.view.window != nil else { return settle(id) }
+    guard waits[next] != nil, let incoming = pages[next], let container = incoming.view.superview, incoming.view.window != nil else { return settle(id) }
     for (other, entry) in held.sorted(by: { $0.key < $1.key }) where entry.page.view.superview === container { endHold(other, settle: true) }
-    holdGeneration += 1
-    let generation = holdGeneration
-    held[id] = (page, generation, next, key)
+    held[id] = (page, next, key)
     let window = page.view.window
     let responder = window?.firstResponder as? NSView
     let hadFocus = responder.map { $0 === page.view || $0.isDescendant(of: page.view) } ?? false
@@ -326,20 +421,7 @@ public final class TabViewPool {
         self.focusShownPage(in: key, window: window)
       }
     }
-    watchHeldFrame(id, over: next, in: key, generation: generation)
-    after(Self.holdLimit) { [weak self] in self?.release(id, generation: generation) }
     watchInput()
-  }
-
-  private func watchHeldFrame(_ id: String, over next: String, in key: TabSlotKey, generation: Int) {
-    guard let incoming = pages[next], let container = slots.container(for: key), let window = container.window,
-      incoming.view.superview === container else { return }
-    incoming.whenDrawn { [weak self, weak incoming, weak container, weak window] drawn in
-      guard drawn, let self, let incoming, let container, let window, self.pages[next]?.view === incoming.view,
-        self.slots.container(for: key) === container, incoming.view.superview === container,
-        incoming.view.window === window, self.held[id]?.page.view.superview === container else { return }
-      self.release(id, generation: generation)
-    }
   }
 
   private func watchInput() {
@@ -385,6 +467,7 @@ public final class TabViewPool {
         let hit = content.hitTest(content.superview?.convert(point, from: nil) ?? point), hit.isDescendant(of: container) {
         swallow = true
       }
+      coverIfPending(entry.over)
       endHold(id, settle: true)
     }
     if swallow, type == .scrollWheel, !phase.isEmpty {
@@ -426,11 +509,6 @@ public final class TabViewPool {
     watchInput()
   }
 
-  private func release(_ id: String, generation: Int) {
-    guard held[id]?.generation == generation else { return }
-    endHold(id, settle: true)
-  }
-
   private func endHold(_ id: String, settle shouldSettle: Bool) {
     guard let entry = held.removeValue(forKey: id) else { return }
     entry.page.hold(false)
@@ -464,11 +542,14 @@ public final class TabViewPool {
         identities[entry.tabId] = entry.identity
         continue
       }
-      guard had != entry.identity, let page = pages.removeValue(forKey: entry.tabId) else { continue }
+      guard had != entry.identity, let page = pages[entry.tabId] else { continue }
       endHold(entry.tabId, settle: false)
       notShown(entry.tabId)
+      pages[entry.tabId] = nil
       let responder = page.view.window?.firstResponder as? NSView
       if let responder, responder === page.view || responder.isDescendant(of: page.view) { refocus.insert(entry.tabId) }
+      inFlight[entry.tabId] = nil
+      previouslyShown.remove(entry.tabId)
       identities[entry.tabId] = nil
       places[entry.tabId] = nil
       shown[entry.tabId] = nil

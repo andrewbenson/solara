@@ -33,6 +33,8 @@ extern NSNotificationName const SolaraCorePictureInPictureDidChangeNotification;
 @property (nonatomic) BOOL warm;
 @property (nonatomic) BOOL neighbour;
 @property (nonatomic) BOOL held;
+@property (nonatomic, strong, nullable) NSView *frameFill;
+@property (nonatomic) BOOL pageFullscreen;
 + (void)drainPainting;
 - (void)flushPainting;
 - (void)whenDrawn:(void (^)(BOOL drawn))done;

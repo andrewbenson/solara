@@ -337,6 +337,52 @@ try {
     assert.ok(found.length <= 4, `${found.length} frames match neither tab: ${JSON.stringify(found)}`);
   });
 
+  await check("a stalled tab shows its dark background until the new visit draws", async () => {
+    if (noScreen) return rep.log("stalled visit needs window pixels");
+    await drive("activate", "b1");
+    await sleep(500);
+    const target = (await app.targets()).find(t => t.type === "page" && t.url === base + "/blue");
+    assert.ok(target);
+    const cdp = await devtools(target);
+    try {
+      await cdp.eval(`{
+        const marker = document.createElement("div");
+        marker.id = "visit";
+        marker.style = "position:fixed;inset:0;background:#888";
+        document.body.append(marker);
+        document.onvisibilitychange = () => {
+          if (document.hidden) return;
+          document.onvisibilitychange = null;
+          const end = performance.now() + 500;
+          while (performance.now() < end) {}
+          marker.style.background = "#444";
+        };
+      }`);
+      await sleep(400);
+      const { frame, number } = await actual("w1");
+      const frames = await record(2.6, async () => {
+        await drive("activate", "g1");
+        await sleep(850);
+        await drive("activate", "b1");
+      }, number);
+      assert.ok(frames, "recorded the stalled return");
+      const region = regionOf(frame, frames, { left: 260, top: 100, right: 50, bottom: 50 });
+      const levels = frames.map(f => Math.round(mean(crop(f, region))));
+      const away = levels.findIndex(v => v > 180);
+      assert.ok(away > 0 && Math.abs(levels[0] - 136) < 5, "captured the first visit and the switch away");
+      const back = levels.findIndex((v, i) => i > away && v <= 180);
+      assert.ok(back > away, "captured the switch back");
+      const returned = levels.slice(back);
+      rep.log(`stalled return grey levels: ${returned.join(",")}`);
+      assert.ok(returned.some(v => v < 60), "dark loading background");
+      assert.ok(returned.every(v => v < 80), "no pixels from the previous visit");
+      assert.ok(Math.abs(levels.at(-1) - 68) < 5, "fresh visit replaces the background");
+    } finally {
+      await cdp.eval("document.onvisibilitychange = null; document.getElementById('visit')?.remove()");
+      cdp.close();
+    }
+  });
+
   await check("a new window shows up with its content", async () => {
     const ids = Object.keys((await workspace(app)).windows);
     try {

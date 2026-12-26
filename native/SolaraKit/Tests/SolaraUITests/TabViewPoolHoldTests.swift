@@ -10,6 +10,17 @@ final class HoldFocusView: NSView {
 @MainActor
 final class HoldingPage: TabPoolPage {
   let view: NSView = HoldFocusView(frame: NSRect(x: 0, y: 0, width: 10, height: 10))
+  var waiting = false
+  let fill = TabFrameFill()
+  func setWaitingForFrame(_ waiting: Bool) {
+    self.waiting = waiting
+    if waiting {
+      fill.frame = view.bounds
+      view.addSubview(fill)
+    } else {
+      fill.removeFromSuperview()
+    }
+  }
   var focused = 0
   var shownLog: [Bool] = []
   var holdLog: [Bool] = []
@@ -37,7 +48,9 @@ struct TabViewPoolHoldTests {
     let slots = TabSlots()
     var made: [String: HoldingPage] = [:]
     var pending: [@MainActor () -> Void] = []
-    var timers: [(TimeInterval, @MainActor () -> Void)] = []
+    var time: TimeInterval = 0
+    var scheduled: [(TimeInterval, Timer)] = []
+    var timers: [(TimeInterval, Timer)] { scheduled.filter { $0.1.isValid } }
     var pool: TabViewPool!
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: true)
     let card = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
@@ -52,7 +65,12 @@ struct TabViewPoolHoldTests {
         let page = HoldingPage()
         self.made[id] = page
         return page
-      }, schedule: { [unowned self] work in self.pending.append(work) }, after: { [unowned self] delay, work in self.timers.append((delay, work)) })
+      }, schedule: { [unowned self] work in self.pending.append(work) }, after: { [unowned self] delay, work in
+        let timer = Timer(timeInterval: delay, repeats: false) { _ in MainActor.assumeIsolated(work) }
+        self.scheduled.append((self.time + delay, timer))
+      })
+      pool.now = { [unowned self] in self.time }
+      pool.scheduleTimer = { [unowned self] timer, delay in self.scheduled.append((self.time + delay, timer)) }
       pool.hiddenContainer = { [unowned self] w in w == "w1" ? self.hiddenBox : nil }
       slots.set(.card("w1"), container: card)
     }
@@ -64,9 +82,17 @@ struct TabViewPoolHoldTests {
     }
 
     func fireTimers() {
-      let fired = timers
-      timers = []
-      fired.forEach { $0.1() }
+      advance(TabViewPool.holdLimit)
+    }
+
+    func advance(_ interval: TimeInterval) {
+      let end = time + interval
+      while let (date, timer) = timers.min(by: { $0.0 < $1.0 }), date <= end {
+        time = date
+        timer.fire()
+        timer.invalidate()
+      }
+      time = end
     }
 
     var profiles: [String: String] = [:]
@@ -141,6 +167,9 @@ struct TabViewPoolHoldTests {
     #expect(rig.top(rig.card) === outgoing.view)
     rig.fireTimers()
     #expect(rig.top(rig.card) === incoming.view)
+    #expect(incoming.waiting)
+    incoming.draw()
+    #expect(!incoming.waiting)
   }
 
   @Test(arguments: [true, false])
@@ -232,6 +261,173 @@ struct TabViewPoolHoldTests {
     #expect(rig.pool.heldTabIds.isEmpty)
     #expect(a.view.superview === rig.hiddenBox)
     #expect(a.holdLog == [true, false])
+  }
+
+  @Test(arguments: [false, true])
+  func aStalledReturnHidesThePreviousVisitUntilThisShowDraws(split: Bool) throws {
+    let rig = Rig()
+    rig.slots.set(.pane("w1", "b"), container: rig.pane)
+    let b = try rig.showDrawn("b", others: ["a"])
+    _ = try rig.showDrawn("a", others: ["b"])
+    rig.fireTimers()
+    rig.show("b", others: ["a"], split ? .pane : .card)
+    let stale = b.drawn
+    #expect(!b.waiting)
+    rig.fireTimers()
+    #expect(b.waiting)
+    #expect(rig.pool.heldTabIds.isEmpty)
+    _ = try rig.showDrawn("a", others: ["b"])
+    #expect(!b.waiting)
+    rig.show("b", others: ["a"], split ? .pane : .card)
+    rig.fireTimers()
+    stale.forEach { $0(true) }
+    #expect(b.waiting)
+    b.draw()
+    #expect(!b.waiting)
+  }
+
+  @Test func returningBeforeTheOldReplyKeepsOneQuestion() throws {
+    let rig = Rig()
+    rig.show("b", others: ["a"])
+    let b = try #require(rig.made["b"])
+    _ = try rig.showDrawn("a", others: ["b"])
+    rig.show("b", others: ["a"])
+    rig.fireTimers()
+    #expect(b.drawn.count == 1)
+    b.draw()
+    #expect(b.waiting)
+    #expect(b.drawn.count == 1)
+    b.draw()
+    #expect(!b.waiting)
+  }
+
+  @Test(arguments: [false, true])
+  func destinationHoldsUntilTransferDrawsButNeverFills(draws: Bool) throws {
+    let rig = Rig()
+    let window = NSWindow(contentRect: rig.card.bounds, styleMask: [.titled], backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    rig.slots.set(.card("w2"), container: try #require(window.contentView))
+    rig.pool.update([rig.wanted("a", .card), TabViewWanted(tabId: "b", windowId: "w2", shown: .card, profileId: "p1")])
+    rig.turn()
+    let a = try #require(rig.made["a"])
+    let b = try #require(rig.made["b"])
+    a.draw()
+    b.draw()
+    rig.show("b", others: ["a"])
+    #expect(rig.top(rig.card) === a.view)
+    #expect(!b.waiting)
+    if draws { b.draw() } else { rig.fireTimers() }
+    #expect(rig.top(rig.card) === b.view)
+    #expect(!b.waiting)
+  }
+
+  @Test func aWindowTransferClearsTheFillAndCancelsItsTimer() throws {
+    let rig = Rig()
+    _ = try rig.showDrawn("a", others: ["b"])
+    rig.show("b", others: ["a"])
+    let b = try #require(rig.made["b"])
+    rig.fireTimers()
+    try #require(b.waiting)
+    let window = NSWindow(contentRect: rig.card.bounds, styleMask: [.titled], backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    rig.slots.set(.card("w2"), container: try #require(window.contentView))
+    rig.pool.update([rig.wanted("a", .none), TabViewWanted(tabId: "b", windowId: "w2", shown: .card, profileId: "p1")])
+    rig.turn()
+    #expect(b.view.window === window)
+    #expect(!b.waiting)
+    #expect(rig.timers.isEmpty)
+    b.draw(false)
+    rig.fireTimers()
+    #expect(b.drawn.isEmpty)
+  }
+
+  @Test func failedDrawsRetryUntilSuccess() throws {
+    let rig = Rig()
+    _ = try rig.showDrawn("a", others: ["b"])
+    rig.show("b", others: ["a"])
+    let b = try #require(rig.made["b"])
+    #expect(b.drawn.count == 1)
+    rig.fireTimers()
+    for _ in 0..<3 {
+      #expect(b.waiting)
+      b.draw(false)
+      #expect(b.drawn.isEmpty)
+      rig.fireTimers()
+      #expect(b.drawn.count == 1)
+    }
+    b.draw()
+    #expect(!b.waiting)
+  }
+
+  @Test(arguments: [false, true])
+  func silenceAndRepeatedFailuresBothUncoverAtThreeSeconds(fails: Bool) throws {
+    let rig = Rig()
+    _ = try rig.showDrawn("a", others: ["b"])
+    rig.show("b", others: ["a"])
+    let b = try #require(rig.made["b"])
+    rig.fireTimers()
+    #expect(b.waiting)
+    for _ in 0..<27 {
+      if fails { b.draw(false) }
+      rig.advance(0.1)
+      #expect(b.waiting)
+      #expect(rig.timers.count == 1)
+    }
+    rig.advance(3 - rig.time)
+    #expect(!b.waiting)
+    #expect(rig.timers.isEmpty)
+  }
+
+  @Test(arguments: [false, true])
+  func hidingOrClosingCancelsRetry(close: Bool) throws {
+    let rig = Rig()
+    _ = try rig.showDrawn("a", others: ["b"])
+    rig.show("b", others: ["a"])
+    let b = try #require(rig.made["b"])
+    rig.fireTimers()
+    b.draw(false)
+    rig.show("a", others: close ? [] : ["b"])
+    rig.fireTimers()
+    #expect(!b.waiting)
+    #expect(b.drawn.isEmpty)
+  }
+
+  @Test func inputHitsThePageThroughTheFill() throws {
+    let rig = Rig()
+    _ = try rig.showDrawn("a", others: ["b"])
+    rig.show("b", others: ["a"])
+    let b = try #require(rig.made["b"])
+    #expect(rig.window.makeFirstResponder(b.view))
+    rig.fireTimers()
+    try #require(b.fill.superview === b.view)
+    let point = NSPoint(x: 250, y: 50)
+    #expect(rig.card.hitTest(point) === b.view)
+    for event in [NSEvent.EventType.leftMouseDown, .scrollWheel, .keyDown] {
+      #expect(!rig.pool.inputArrived(event, window: rig.window, at: point))
+    }
+    #expect(rig.window.firstResponder === b.view)
+  }
+
+  @Test func returningFromAnEmptyCardGivesAReadyPageTimeToDraw() throws {
+    let rig = Rig()
+    let b = try rig.showDrawn("b", others: [])
+    rig.pool.update([rig.wanted("b", .none)])
+    rig.turn()
+    rig.show("b", others: [])
+    #expect(!b.waiting)
+    b.draw()
+    rig.fireTimers()
+    #expect(!b.waiting)
+  }
+
+  @Test func replacingAnUndrawnCardDoesNotRevealAnOlderVisit() throws {
+    let rig = Rig()
+    let b = try rig.showDrawn("b", others: ["a"])
+    rig.show("a", others: ["b"])
+    rig.show("b", others: ["a"])
+    #expect(b.waiting)
+    b.draw()
+    #expect(!b.waiting)
   }
 
   @Test func aPageThatHasNotDrawnSinceItWasShownIsNeverHeld() throws {
@@ -358,6 +554,10 @@ struct TabViewPoolHoldTests {
     #expect(rig.pool.inputArrived(.leftMouseDown, window: rig.window, at: NSPoint(x: 250, y: 50)))
     #expect(rig.pool.heldTabIds.isEmpty)
     #expect(a.view.superview === rig.hiddenBox)
+    let b = try #require(rig.made["b"])
+    #expect(b.waiting)
+    b.draw()
+    #expect(!b.waiting)
     #expect(!rig.pool.inputArrived(.leftMouseDown, window: rig.window, at: NSPoint(x: 250, y: 50)))
   }
 
@@ -472,7 +672,7 @@ struct TabViewPoolHoldTests {
     #expect(rig.pool.inputArrived(.leftMouseDown, window: rig.window, at: NSPoint(x: 250, y: 50)))
     #expect(rig.pool.isDroppingAGesture)
     #expect(rig.timers.contains { $0.0 == TabViewPool.droppingLimit })
-    rig.fireTimers()
+    rig.advance(TabViewPool.droppingLimit)
     #expect(!rig.pool.isDroppingAGesture)
     #expect(!rig.pool.inputArrived(.leftMouseUp, window: rig.window, at: NSPoint(x: 250, y: 50)))
   }

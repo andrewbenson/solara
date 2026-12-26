@@ -1009,6 +1009,7 @@ static NSString *ProgressLoadID(SolaraCoreTab *tab, BOOL replace = NO) {
 
 - (BOOL)prepareHostTransfer {
   if (!_tab || _tab.closed || !_transferKey.length) return NO;
+  self.frameFill = nil;
   _handingOff = YES;
   return YES;
 }
@@ -1018,7 +1019,7 @@ static NSString *ProgressLoadID(SolaraCoreTab *tab, BOOL replace = NO) {
   NSString *key = [transferKey copy];
   void (^prepare)(void) = ^{
     for (SolaraCoreWebView *view in LiveViews().allObjects)
-      if (view->_tab && !view.owned && [view->_transferKey isEqualToString:key]) view->_handingOff = YES;
+      if (view->_tab && !view.owned && [view->_transferKey isEqualToString:key]) [view prepareHostTransfer];
   };
   if (NSThread.isMainThread) prepare();
   else dispatch_async(dispatch_get_main_queue(), prepare);
@@ -1188,6 +1189,7 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
 
 - (void)viewDidMoveToWindow {
   [super viewDidMoveToWindow];
+  self.frameFill = nil;
   if (TraceVisibility()) NSLog(@"[solaracore-vis] %@ window=%ld tab=%d", _transferKey, (long)self.window.windowNumber, _tab ? (int)_tab.tabId : -1);
   if (_sightObserver) [NSNotificationCenter.defaultCenter removeObserver:_sightObserver];
   _sightObserver = nil;
@@ -1597,6 +1599,7 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
 - (void)detach {
   if (!_tab) return;
   if (TraceVisibility()) NSLog(@"[solaracore-vis] %@ detach tab=%d", _transferKey, (int)_tab.tabId);
+  self.frameFill = nil;
   [self revealLittlePage:NO];
   if (_tab.delegate == self) _tab.delegate = nil;
   [SolaraCoreTabs setView:nil forTab:_tab];
@@ -1934,9 +1937,30 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
           (long)self.window.windowNumber, _tab.view.isHiddenOrHasHiddenAncestor);
 }
 
+- (void)setPageFullscreen:(BOOL)fullscreen {
+  _pageFullscreen = fullscreen;
+  if (fullscreen) self.frameFill = nil;
+}
+
+- (void)setFrameFill:(NSView *)fill {
+  [_frameFill removeFromSuperview];
+  _frameFill = nil;
+  if (!fill || !_visible || !_tab || _tab.closed || _tab.view.superview != self || !self.window ||
+      _handingOff || _inPictureInPicture || _pageFullscreen || _revealed || _coveringReveal || [self coveredForReveal] ||
+      [self.window.identifier isEqualToString:@"solara.window.small"]) return;
+  for (NSDictionary *report in _nowPlaying.allValues)
+    if ([report[@"anyPlaying"] boolValue]) return;
+  _frameFill = fill;
+  [self addSubview:fill];
+}
+
 - (void)setHeld:(BOOL)held {
   if (_held == held) return;
   _held = held;
+  if (!held && !_visible && !_revealed && !_coveringReveal && self.window) {
+    [self applyPainting];
+    [CATransaction flush];
+  }
   [self schedulePainting];
 }
 
@@ -2329,6 +2353,7 @@ static NSView *SharedAncestor(NSView *a, NSView *b) {
   _frontTarget = [target copy];
   _frontCurrent = [current copy];
   _frontSlot = self.superview;
+  self.frameFill = nil;
   _coveringReveal = YES;
   if ([tab respondsToSelector:@selector(suppressInput)]) _frontInputSuppression = [tab suppressInput];
   WatchOfferedDocument(tab);
@@ -2350,6 +2375,7 @@ static NSView *SharedAncestor(NSView *a, NSView *b) {
     if (source == self || source.window != self.window || source->_frontedPage != page) continue;
     if (source->_frontTarget && ![source->_frontTarget isEqualToString:_transferKey]) continue;
     source->_offerArrival = self;
+    self.frameFill = nil;
     _offerCover = source;
     if (!source->_frontInputSuppression && [tab respondsToSelector:@selector(suppressInput)])
       source->_frontInputSuppression = [tab suppressInput];
@@ -2470,12 +2496,14 @@ static NSView *SharedAncestor(NSView *a, NSView *b) {
   NSView *shownPane = PaneUnder(shown, shared);
   if (!shared || !pane || !shownPane || !shownPane.layer || pane == shownPane || pane.isHiddenOrHasHiddenAncestor || pane.alphaValue < 1) return;
   if (TraceVisibility()) NSLog(@"[solaracore-vis] %@ revealed over %@", _transferKey, shown->_transferKey);
+  self.frameFill = nil;
   _revealed = YES;
   _revealPainted = NO;
   if ([_tab respondsToSelector:@selector(suppressInput)]) _revealInputSuppression = [_tab suppressInput];
   NSView *responder = [window.firstResponder isKindOfClass:NSView.class] ? (NSView *)window.firstResponder : nil;
   if ([responder isDescendantOf:self]) [window makeFirstResponder:nil];
   _revealSource = shown;
+  shown.frameFill = nil;
   shown->_coveringReveal = YES;
   _loweredPane = shownPane;
   _loweredPaneZ = shownPane.layer.zPosition;
@@ -3823,6 +3851,7 @@ static NSString *LinkKeyAction(NSString *key) {
   BOOL anyPlaying = NO;
   for (NSDictionary *report in frames.allValues)
     if ([report[@"anyPlaying"] boolValue]) anyPlaying = YES;
+  if (anyPlaying) self.frameFill = nil;
   [self emit:@"nowPlaying" payload:@{@"state" : state ?: NSNull.null, @"anyPlaying" : @(anyPlaying)}];
 }
 
@@ -4242,6 +4271,7 @@ static NSString *LinkKeyAction(NSString *key) {
 }
 
 - (void)postPictureInPictureChange:(BOOL)active {
+  if (active) self.frameFill = nil;
   [NSNotificationCenter.defaultCenter postNotificationName:SolaraCorePictureInPictureDidChangeNotification
                                                     object:self
                                                   userInfo:@{@"tabID" : _transferKey ?: @"", @"active" : @(active)}];

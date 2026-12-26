@@ -1,0 +1,23 @@
+name: Chromium updates
+
+on:
+  schedule:
+    - cron: "17 15 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - run: python3 .github/scripts/chromium-updates.py --issue
+        env:
+          GH_TOKEN: ${{ github.token }}

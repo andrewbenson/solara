@@ -120,6 +120,7 @@ scripts/agent/ac quit "$data"
 ## Documentation
 
 - [User guide](https://andrewbenson.github.io/solara/docs/) for imports, shortcuts, sync and settings
+- [Reporting a security problem](SECURITY.md)
 - [Contributing](CONTRIBUTING.md) and [architecture](docs/agent-brief.md)
 - [Testing](docs/testing.md), including the Bun setup for tests and type checks
 

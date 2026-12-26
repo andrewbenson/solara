@@ -95,12 +95,12 @@ test('version changes invalidate redirect resources and only upgrades rebuild fi
     }
     assert.equal(result.status, 0, result.stderr);
   }
-  const run = new Function('thisVersionInt', 'redirectEngine', 'io', 'µb', await readFile(path, 'utf8') + 'return onVersionReady;');
+  const run = new Function('thisVersionInt', 'redirectEngine', 'io', 'µb', 'cacheStorage', await readFile(path, 'utf8') + 'return onVersionReady;');
   for (const previous of [0, 1, 2]) {
     let redirects = 0;
     let destroyed = 0;
     const ublock = { compiledFormatChanged: false, selfieManager: { destroy() { destroyed++; } } };
-    run(2, { invalidateResourcesSelfie() { redirects++; } }, {}, ublock)(previous);
+    run(2, { invalidateResourcesSelfie() { redirects++; } }, {}, ublock, { remove() {} })(previous);
     assert.equal(redirects, previous === 2 ? 0 : 1);
     assert.equal(ublock.compiledFormatChanged, previous === 1);
     assert.equal(destroyed, previous === 1 ? 1 : 0);
@@ -331,13 +331,16 @@ test('the IndexedDB filter cache writes one record and rejects saves invalidated
         if ( Object.keys(µb.availableFilterLists).length === 0 ) { return; }
         fallback();
     };
-    const destroy = function(options = {}) {};
     const load = async function() {
+            const current = generation;
             let r;
             r = await Promise.all([
                 loadMain(),
             ]);
+            return r.every(v => v);
     };
+    const destroy = function(options = {}) {};
+    const createTimer = { off() {} };
     return { create, destroy, load };
   `);
   execFileSync('python3', ['-I', '-', directory], {
@@ -347,12 +350,14 @@ test('the IndexedDB filter cache writes one record and rejects saves invalidated
   const set = new Function('fastCache', 'idbStorage', 'serialized', 'ubolog', await readFile(cache, 'utf8') + 'return set;');
   const store = backend => set(backend, { set: bin => writes.push(structuredClone(bin)) }, serialized, () => {});
   const io = {
+    isUpdating: () => false,
     toCache: (key, value) => store('indexedDB')({ ['cache/' + key]: value }),
     fromCache: key => writes.at(-1)?.['cache/' + key],
     remove: key => { delete writes.at(-1)['cache/' + key]; },
   };
   const u = {
-    availableFilterLists: { a: {} }, systemSettings: { selfieMagic: 72 }, supportStats: { cacheBackend: 'indexedDB' },
+    readyToFilter: true, loadFilterLists() {}, inMemoryFilters: [],
+    selectedFilterLists: ['a'], availableFilterLists: { a: {} }, systemSettings: { selfieMagic: 72 }, supportStats: { cacheBackend: 'indexedDB' },
     staticNetFilteringEngine: { toSelfie: async () => ({ rules: 2 }), fromSelfie: data => data?.rules === 2 },
   };
   const ext = {
@@ -365,7 +370,7 @@ test('the IndexedDB filter cache writes one record and rejects saves invalidated
   assert.equal(writes.length, 1);
   assert.equal(serialized.length, 0);
   assert.equal(await manager.load(), true);
-  const key = 'cache/selfie/staticIndexedDB';
+  const key = 'cache/selfie/staticSnapshot';
   const value = writes[0][key];
   for (const invalid of [{}, { ...value, magic: 71 }, { ...value, net: null }, { ...value, extended: {} }]) {
     writes[0][key] = invalid;
@@ -404,4 +409,13 @@ test('the bundled filter archive preserves views, capacity, and the rest of the 
   for (const damaged of [bytes.slice(0, 3), bytes.slice(0, -1), new Uint8Array([...bytes, 1])]) {
     assert.throws(() => unpackSnapshot(damaged, JSON.parse));
   }
+});
+
+test('differential updates reject redirects at fetch time', async () => {
+  const call = script.match(/await fetch\(patchURL, (\{[^}]+\})\)/)[1];
+  const controller = new AbortController();
+  const options = new Function('controller', 'return ' + call)(controller);
+  assert.equal(options.redirect, 'error');
+  assert.equal(options.signal, controller.signal);
+  assert.ok(Number(patch) >= 26);
 });

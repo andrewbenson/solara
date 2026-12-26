@@ -91,7 +91,11 @@ try {
   writeFileSync(ledgerPath, malformed);
 
   await start();
-  await until("strict admission rejects malformed legacy ledger", async () => (await driver().state()).passwordsError?.includes("can't read") === true);
+  await until("malformed legacy ledger pauses local recovery", async () => {
+    const state = await driver().state();
+    return state.enabled === true && state.status === "unavailable" &&
+      state.error === "Solara couldn’t read this Mac’s saved sync data. Sync is paused and the original data is still on this Mac.";
+  });
   assert.ok(readFileSync(ledgerPath, "utf8") === malformed, "malformed legacy bytes are preserved");
   assert.equal(await localCount(), count);
   await quit();

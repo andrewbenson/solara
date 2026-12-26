@@ -11,10 +11,9 @@ const HELP = `sealed-e2e: password sync across the SOLARA_SYNC_REDESIGN switch, 
 
   node packages/sync/scripts/sealed-e2e.mjs [<Debug app> [work dir]]
 
-A Mac launched with SOLARA_SYNC_REDESIGN=1 seals passwords; one launched without it stands in for an older build,
-since the folder format is the same. Cases: an older and a newer Mac converge; a realm saved with a trailing slash
-syncs and settles; a password that reads "s1.abc" arrives as written; going back to the older build changes no
-password; a deletion made before the upgrade and never published goes out after it; a held mass change stays held
+Fresh instances start with sealing off and on. They converge and exchange edits, including a trailing slash
+realm and the literal "s1.abc". Relaunching without the switch recovers sealing from local data and keeps all
+passwords. A deletion made before enabling sealing goes out after relaunch; a held mass change stays held
 across a relaunch; Stop Syncing in the middle of a cycle shows no fault and changes no password.`;
 if (process.argv.includes("-h") || process.argv.includes("--help")) {
   console.log(HELP);
@@ -38,16 +37,19 @@ async function quit(name) {
   await apps[name]?.quit();
   delete apps[name];
 }
-async function start(name, sealed) {
+async function start(name, redesign, { recoverSealing = false } = {}) {
   if (apps[name]) await quit(name);
   apps[name] = await launch(APP, {
     data: `${WORK}/${name}`, probe: true, ready: false,
-    env: { SOLARA_SYNC_DEFAULT_FOLDER: FOLDER, SOLARA_TEST_REAUTH: "granted", SOLARA_SYNC_REDESIGN: sealed ? "1" : null },
+    env: { SOLARA_SYNC_DEFAULT_FOLDER: FOLDER, SOLARA_TEST_REAUTH: "granted", SOLARA_SYNC_REDESIGN: redesign ? "1" : null },
   });
-  note(`${name}: pid ${apps[name].pid}, sealed ${sealed}, log ${apps[name].log}`);
+  note(`${name}: pid ${apps[name].pid}, redesign ${redesign}, log ${apps[name].log}`);
   await syncReady(apps[name], async (sync) => Number.isInteger((await sync.ownership()).cycles));
+  if (recoverSealing) {
+    return syncReady(apps[name], async (sync) => (await sync.run("sealed")).sealed === true);
+  }
   const sealing = (await driver(name).run("sealed")).sealed;
-  if (sealing !== sealed) throw new Error(`${name}: launched with the switch ${sealed ? "on" : "off"}, but sealing is ${sealing}`);
+  if (sealing !== redesign) throw new Error(`${name}: expected sealing ${redesign}, got ${sealing}`);
 }
 
 const driver = (name) => syncProbe(apps[name]);
@@ -91,21 +93,21 @@ const heldCount = async (name) => Math.max(0, ...((await status(name)).heldPassw
 try {
   await start("A", false);
   await start("B", true);
-  check("A, the older build, turns on sync", (await driver("A").create()).ok);
+  check("A, with sealing off, turns on sync", (await driver("A").create()).ok);
   const phrase = (await driver("A").words()).join(" ");
   await sync("A");
-  check("B, the newer build, joins", (await driver("B").recover(phrase)).ok);
+  check("B, with sealing on, joins", (await driver("B").recover(phrase)).ok);
 
   await save("A", BANK, "alice", "from-old-A");
   await save("B", MAIL, "bob", "from-new-B");
   await until("both logins on both Macs", async () => (await passwords("A")).length === 2 && (await passwords("B")).length === 2, ["A", "B"]);
   let [a, b] = [await passwords("A"), await passwords("B")];
-  check("an older and a newer Mac converge", text(a) === text(b) && a.some(({ digest }) => digest === fixtureFingerprint(`${BANK} alice=from-old-A`)) && a.some(({ digest }) => digest === fixtureFingerprint(`${MAIL} bob=from-new-B`)), text({ a, b }));
+  check("unsealed and sealed Macs converge", text(a) === text(b) && a.some(({ digest }) => digest === fixtureFingerprint(`${BANK} alice=from-old-A`)) && a.some(({ digest }) => digest === fixtureFingerprint(`${MAIL} bob=from-new-B`)), text({ a, b }));
   await save("B", BANK, "alice", "changed-on-new-B");
   await until("B's change reaches A", () => has("A", `${BANK} alice=changed-on-new-B`), ["B", "A"]);
   await save("A", MAIL, "bob", "changed-on-old-A");
   await until("A's change reaches B", () => has("B", `${MAIL} bob=changed-on-old-A`), ["A", "B"]);
-  check("edits go both ways between the builds", true);
+  check("edits go both ways between the Macs", true);
 
   await save("B", "https://nne2e-slash.example/", "carol", "slash-realm");
   await save("B", "https://nne2e-literal.example", "dave", "s1.abc");
@@ -119,16 +121,16 @@ try {
   check("and B settles: nothing pending, no fault, no files written while nothing changes", fileCount() === settled && quiet.pending === 0 && !quiet.error && !quiet.passwordsError, text({ settled, now: fileCount(), quiet }));
 
   b = await passwords("B");
-  await start("B", false);
+  await start("B", false, { recoverSealing: true });
   await sync("B", "A", "B");
   const back = await passwords("B");
-  check("going back to the older build changes no password", text(back) === text(b), text({ b, back }));
+  check("B recovers sealing without the switch and keeps every password", text(back) === text(b), text({ b, back }));
   check("and its sync isn't stalled", (await status("B")).status !== "stalled", text(await status("B")));
 
   await remove("A", MAIL, "bob");
   await start("A", true);
-  await until("A's deletion, made before the upgrade, reaches B", async () => !(await passwords("B")).some(({ origin, username }) => origin === MAIL && username === "bob"), ["A", "B"]);
-  check("a deletion made before the upgrade and never published goes out after it", !(await passwords("A")).some(({ origin, username }) => origin === MAIL && username === "bob"));
+  await until("A's deletion, made before enabling sealing, reaches B", async () => !(await passwords("B")).some(({ origin, username }) => origin === MAIL && username === "bob"), ["A", "B"]);
+  check("a deletion made before enabling sealing and never published goes out after it", !(await passwords("A")).some(({ origin, username }) => origin === MAIL && username === "bob"));
 
   await start("B", true);
   for (let i = 0; i < 8; i++) await save("B", `https://nne2e-mass${i}.example`, "m", `mass-${i}`);

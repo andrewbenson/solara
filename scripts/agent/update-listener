@@ -109,6 +109,7 @@ def update(*args, status=0):
 
 run("swiftc", "-j", "4", scripts / "ed25519.swift", "-o", signer)
 public = run(signer, "generate", key)
+tools = Path(run(repo / "scripts/lib/sparkle-tools.sh", work / "tools"))
 run("ditto", source, app)
 plist = app / "Contents/Info.plist"
 info = plistlib.loads(plist.read_bytes())
@@ -147,6 +148,8 @@ def publish(build, sig):
 - **Less memory with one tab open** on launch.]]></description>
     <enclosure url="{base}/next.zip" length="{archive.stat().st_size}" type="application/octet-stream" sparkle:edSignature="{sig}"/>
     </item></channel></rss>""")
+    run(tools / "sign_update", "-p", "--ed-key-file", key, feed / "appcast.xml")
+    run(signer, "verify-feed", feed / "appcast.xml", public)
 
 
 def inspect_app(name, action, **args):

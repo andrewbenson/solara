@@ -44,10 +44,10 @@ if [ "${SOLARA_RELEASE_UNSIGNED:-0}" = 1 ]; then
     || { echo "error: input archive EdDSA signature does not match AC_PUBLIC_ED_KEY (CHANNEL_TEST_ARCHIVE, CHANNEL_TEST_APPCAST)" >&2; exit 1; }
   identity=-
 else
-  identity="$(security find-identity -v -p codesigning | awk '/"Apple Development/ { print $2; exit }')"
-  [ -n "$identity" ] || { echo "error: no Apple Development identity to sign the test copies with" >&2; exit 1; }
+  release_select_test_identity || { echo "error: no usable test signing identity" >&2; exit 1; }
 fi
 ditto "$old/Contents/Frameworks/Sparkle.framework" "$work/fw/Sparkle.framework"
+codesign --force --deep --timestamp=none --sign "$identity" ${test_keychain:+--keychain "$test_keychain"} "$work/fw/Sparkle.framework" 2>/dev/null
 frameworks="$work/fw"
 if [ ! -d "$frameworks/Sparkle.framework/Modules" ] || [ ! -d "$frameworks/Sparkle.framework/Headers" ]; then
   frameworks="${SPARKLE_FRAMEWORK_DIR:?set SPARKLE_FRAMEWORK_DIR to matching Sparkle development frameworks for a stripped archive}"
@@ -59,7 +59,7 @@ swiftc -O "$here/sparkle-host.swift" -F "$frameworks" -framework Sparkle -Xlinke
   -o "$work/sparkle-host" 2>"$work/swiftc.log" || { cat "$work/swiftc.log" >&2; exit 1; }
 swiftc -O "$here/version-order.swift" -F "$frameworks" -framework Sparkle -Xlinker -rpath -Xlinker "$work/fw" \
   -o "$work/version-order" 2>"$work/swiftc.log" || { cat "$work/swiftc.log" >&2; exit 1; }
-codesign --force --timestamp=none --sign "$identity" "$work/sparkle-host" "$work/version-order" 2>/dev/null
+codesign --force --timestamp=none --sign "$identity" ${test_keychain:+--keychain "$test_keychain"} "$work/sparkle-host" "$work/version-order" 2>/dev/null
 
 from="$(info "$old" CFBundleShortVersionString)" build="$(info "$old" CFBundleVersion)"
 case "$from" in *-nightly.*) echo "error: start from a stable build ($old is $from)" >&2; exit 1 ;; esac
@@ -79,7 +79,7 @@ installed_name="$(basename "$old")"
 mkdir -p "$work/installed" "$work/home"
 ditto "$old" "$work/installed/$installed_name"
 plist -c "Set :CFBundleIdentifier $test_id" -c "Set :SUPublicEDKey $public_key" "$work/installed/$installed_name/Contents/Info.plist"
-release_sign_test_copy "$work/installed/$installed_name"
+release_sign_test_copy "$work/installed/$installed_name" "${test_keychain:-}"
 
 candidate() {
   local short="$1" number="$2" channel="$3" dir="$work/candidates/$1"
@@ -90,7 +90,7 @@ candidate() {
     -c "Set :CFBundleShortVersionString $short" -c "Set :CFBundleVersion $number" "$info_plist"
   plist -c "Delete :ACUpdateChannel" "$info_plist" >/dev/null 2>&1 || true
   [ "$channel" = stable ] || plist -c "Add :ACUpdateChannel string $channel" "$info_plist"
-  release_sign_test_copy "$dir/$zip_name"
+  release_sign_test_copy "$dir/$zip_name" "${test_keychain:-}"
   (cd "$dir" && ditto -c -k --keepParent "$zip_name" "$work/candidates/Solara-$short.zip")
   rm -rf "$dir"
 }
@@ -112,6 +112,8 @@ publish() {
     mv "$feed/archives/Solara-$short.zip" "$feed/"
     rm -rf "$feed/archives/old_updates"
   done
+  "$tools/sign_update" -p --ed-key-file "$work/key" "$feed/archives/appcast.xml"
+  "$work/ed25519" verify-feed "$feed/archives/appcast.xml" "$public_key"
   mv "$feed/archives/appcast.xml" "$feed/appcast.xml"
   for short in "$@"; do
     release_verify_archive "$feed/Solara-$short.zip" "$feed/appcast.xml" "$short" "$public_key" "$work/ed25519" \

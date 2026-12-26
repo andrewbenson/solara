@@ -16,6 +16,7 @@ done
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(git -C "$here" rev-parse --show-toplevel)"
 . "$root/scripts/identity.sh"
+. "$here/verify-release.sh"
 repo="$(ac_identity AC_RELEASE_REPO)"
 [ -n "$repo" ] || { echo "error: the app's identity has no AC_RELEASE_REPO" >&2; exit 1; }
 die() { echo "error: $*" >&2; exit 1; }
@@ -33,6 +34,7 @@ published="$(gh release view "$stable_tag" -R "$repo" --json assets -q '.assets[
 grep -qx appcast.xml <<<"$published" || die "$stable_tag has no appcast.xml"
 mkdir -p "$work/live" "$work/new"
 gh release download "$stable_tag" -R "$repo" -p appcast.xml -D "$work/live"
+release_verify_feed "$work/live/appcast.xml" published
 python3 -I - "$work/live/appcast.xml" "$work/new/appcast.xml" "$version" <<'PY'
 import re, sys
 source, out, version = sys.argv[1:]
@@ -58,6 +60,7 @@ if cmp -s "$work/live/appcast.xml" "$work/new/appcast.xml"; then
   echo "nothing to change: $version goes to everyone already"
   exit 0
 fi
+release_sign_feed "$work/new/appcast.xml"
 diff -u "$work/live/appcast.xml" "$work/new/appcast.xml" || true
 if [ "$dry" = 1 ]; then
   echo "+ gh release upload $stable_tag -R $repo --clobber $work/new/appcast.xml"
@@ -66,5 +69,6 @@ if [ "$dry" = 1 ]; then
 fi
 gh release upload "$stable_tag" -R "$repo" --clobber "$work/new/appcast.xml"
 gh release download "$stable_tag" -R "$repo" -p appcast.xml -O "$work/check-appcast.xml"
+release_verify_feed "$work/check-appcast.xml"
 cmp -s "$work/new/appcast.xml" "$work/check-appcast.xml" && echo "PASS  $stable_tag's appcast.xml offers $version to everyone" \
   || die "$stable_tag's appcast.xml isn't what was uploaded"

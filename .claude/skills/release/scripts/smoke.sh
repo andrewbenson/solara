@@ -97,6 +97,8 @@ if [ -z "${SMOKE_APP:-}" ]; then
   for f in "$zip" "$dmg" "$dist/appcast.xml"; do [ -f "$f" ] || check "the release has $(basename "$f")" 0; done
   if [ -f "$zip" ] && [ -f "$dist/appcast.xml" ]; then
     swiftc -O "$here/ed25519.swift" -o "$work/ed25519" 2>/dev/null
+    "$work/ed25519" verify-feed "$dist/appcast.xml" "$(release_public_ed_key)" && ok=1 || ok=0
+    check "the built feed verifies against AC_PUBLIC_ED_KEY" $ok
     item="$(awk -v v="$version" '/<item>/ { buf = "" } { buf = buf $0 "\n" } /<\/item>/ && buf ~ ("shortVersionString>" v "<") { print buf; exit }' "$dist/appcast.xml")"
     length="$(printf '%s' "$item" | grep -o 'length="[0-9]*"' | head -1 | tr -dc 0-9)"
     ok=0

@@ -6,6 +6,28 @@ old="${1:?usage: rollback.sh <previous app> <new app>}"
 new="${2:?usage: rollback.sh <previous app> <new app>}"
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(git -C "$here" rev-parse --show-toplevel)"
+if [ "$old" = --feed ]; then
+  [ "$#" = 4 ] || { echo "usage: rollback.sh --feed <version> <published.xml> <output.xml>" >&2; exit 1; }
+  . "$here/verify-release.sh"
+  . "$root/scripts/identity.sh"
+  stage="$(mktemp -d "$(dirname "$4")/.rollback.XXXXXX")"
+  trap 'rm -rf "$stage"' EXIT
+  cp "$3" "$stage/live.xml"
+  release_verify_feed "$stage/live.xml" published
+  python3 -I - "$new" "$stage/live.xml" "$stage/appcast.xml" <<'PYTHON'
+import re, sys
+version, source, output = sys.argv[1:]
+feed = open(source).read()
+items = re.findall(r"<item>.*?</item>", feed, re.S)
+remove = [i for i in items if f"<sparkle:shortVersionString>{version}<" in i]
+if len(remove) != 1 or not any(i != remove[0] and "<sparkle:channel>" not in i for i in items):
+    sys.exit("Rollback must remove exactly one version and keep a stable update")
+open(output, "w").write(feed.replace(remove[0], "", 1))
+PYTHON
+  release_sign_feed "$stage/appcast.xml"
+  mv "$stage/appcast.xml" "$4"
+  exit 0
+fi
 test_id="network.benson.solara.rollback"
 cdp="${ROLLBACK_CDP_PORT:-9391}"
 pages_port="${ROLLBACK_PAGES_PORT:-8793}"

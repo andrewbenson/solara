@@ -100,6 +100,8 @@ s = 'http://www.andymatuschak.org/xml-namespaces/sparkle'; E.register_namespace(
 tree = E.parse(path + '/appcast.unsigned.xml'); tree.find('./channel/item/enclosure').set('{'+s+'}edSignature', signature)
 tree.write(path + '/appcast.xml', encoding='utf-8', xml_declaration=True)
 PY
+    "$sign_update" -p "${key_args[@]}" "$feed_dir/appcast.xml" 2>/dev/null
+    swift "$here/ed25519.swift" verify-feed "$feed_dir/appcast.xml" "$public_key"
     echo "Signed and verified $feed_dir/appcast.xml; return it with the exact unchanged ZIP."
     ;;
   run)
@@ -110,6 +112,7 @@ PY
     build="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["build"])' "$work/proof.json")"
     cdp_port="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["cdpPort"])' "$work/proof.json")"
     installed="$work/installed/Solara.app"
+    swift "$here/ed25519.swift" verify-feed "$work/feed/appcast.xml" "$public_key"
     signature="$(python3 -c 'import sys,xml.etree.ElementTree as E; print(E.parse(sys.argv[1]).find("./channel/item/enclosure").get("{http://www.andymatuschak.org/xml-namespaces/sparkle}edSignature", ""))' "$work/feed/appcast.xml")"
     swift "$here/ed25519.swift" verify "$work/feed/Solara-0.0.2-test.zip" "$signature" "$public_key" || fail 'archive signature is invalid for AC_PUBLIC_ED_KEY'
     [ "$(info "$installed" CFBundleShortVersionString)" = 0.0.1 ] || fail 'prepare a fresh 0.0.1 fixture for each run'

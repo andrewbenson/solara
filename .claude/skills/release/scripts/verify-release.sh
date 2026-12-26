@@ -65,3 +65,37 @@ release_sign_test_copy() {
       && codesign --verify --deep --strict "$1"
   fi
 }
+
+release_verify_feed() {
+  if [ "${2:-}" = published ] && [ "${SOLARA_BOOTSTRAP_FEED:-0}" = 1 ] &&
+      [ "$(shasum -a 256 "$1" | awk '{print $1}')" = 8da5ba778475fcbdef350bdf2c6400702d45e60976cb665bc4f375d241fc243b ]; then
+    echo "Bootstrap: exact unsigned 0.5.1 feed through build 155" >&2
+    return 0
+  fi
+  swift "$root/.claude/skills/release/scripts/ed25519.swift" verify-feed "$1" "$(release_public_ed_key)"
+}
+
+release_sign_feed() (
+  set -euo pipefail
+  local scratch tools account
+  scratch="$(mktemp -d "$(dirname "$1")/.sign-feed.XXXXXX")"
+  trap 'rm -rf "$scratch"' EXIT
+  tools="${2:-}"
+  if [ -z "$tools" ]; then
+    tools=$("$root/scripts/lib/sparkle-tools.sh" "$scratch")
+  fi
+  if [ -n "${SPARKLE_KEY_FILE:-}" ]; then
+    [ -s "$SPARKLE_KEY_FILE" ] || { echo "Missing SPARKLE_KEY_FILE" >&2; exit 1; }
+    args=(--ed-key-file "$SPARKLE_KEY_FILE")
+  else
+    account="${SPARKLE_ACCOUNT:-$(ac_identity AC_SPARKLE_ACCOUNT)}"
+    [ -n "$account" ] || { echo "Missing Sparkle account" >&2; exit 1; }
+    (umask 077; "$tools/generate_keys" --account "$account" -x "$scratch/key" >/dev/null 2>&1) || { echo "Could not export the Sparkle key" >&2; exit 1; }
+    args=(--ed-key-file "$scratch/key")
+  fi
+  cp "$1" "$scratch/appcast.xml"
+  "$tools/sign_update" -p "${args[@]}" "$scratch/appcast.xml" 2>/dev/null || { echo "Feed signing failed" >&2; exit 1; }
+  release_verify_feed "$scratch/appcast.xml" || exit 1
+  python3 -I -c 'import sys, xml.etree.ElementTree as ET; ET.parse(sys.argv[1])' "$scratch/appcast.xml" || exit 1
+  mv "$scratch/appcast.xml" "$1"
+)

@@ -54,6 +54,7 @@ app_dir="$root/apps/browser"
 macos="$app_dir/macos"
 solaracore="$root/packages/solaracore"
 . "$root/scripts/identity.sh"
+. "$root/.claude/skills/release/scripts/verify-release.sh"
 product_name="$(ac_identity AC_PRODUCT_NAME)"
 team_id="$(ac_identity AC_TEAM_ID)"
 bundle_id="$(ac_identity AC_BUNDLE_ID)"
@@ -327,6 +328,7 @@ esac
 if [ ! -s "$base_feed" ] && [ "$rc" = 0 ] && [ "$feed_base" != none ]; then
   die "couldn't read the published appcast ($feed_base): every release builds on it, or earlier versions and the other channel drop out of the feed"
 fi
+[ ! -s "$base_feed" ] || release_verify_feed "$base_feed" published
 newest_listed="$(grep -o '<sparkle:version>[0-9]*<' "$base_feed" | tr -dc '0-9\n' | sort -n | tail -1 || true)"
 [ -z "$newest_listed" ] || [ "$release_build" -gt "$newest_listed" ] \
   || die "the build number ($release_build) must be above every build in the feed, nightly or stable (newest: $newest_listed): bump CURRENT_PROJECT_VERSION"
@@ -675,6 +677,7 @@ phased_args=()
   --embed-release-notes --full-release-notes-url "$notes_page" \
   --link "https://github.com/$repo" -o "$updates/appcast.xml" "$updates" >/dev/null 2>&1 \
   || die "Sparkle appcast generation failed (key unreadable or invalid)"
+SPARKLE_KEY_FILE="$key" release_sign_feed "$updates/appcast.xml" "$sparkle"
 mv "$updates/appcast.xml" "$dist/appcast.xml"
 zip_signature="$(python3 - "$dist/appcast.xml" "$release_build" <<'PY'
 import sys

@@ -335,6 +335,10 @@ minutes). `--only` is for focused checks; the stable gate requires the full run.
 
 ## 5. Publish
 
+Use the same Sparkle key for release, merge, publish and rollout edits, including dry runs.
+Read the one-time bootstrap instructions in `docs/releasing.md` under Signing the feed before the first signed publish.
+Keep the exported app and DMG signature sidecar with the archives for both release modes.
+
 Both channels publish with `publish.sh` (`docs/releasing.md` › Cutting a release, step 4), to the identity's
 `AC_RELEASE_REPO`. It merges the appcast onto the published feed, creates the release (a stable as latest) with the
 DMG, zip, appcast and CLI tarball, and checks `releases/latest/download/appcast.xml` lists the version. It holds the
@@ -388,8 +392,7 @@ the final RC and said ship).
    ```
    It holds the publish lock (`release-lock`, the same one `publish.sh` takes), so a nightly published meanwhile can't
    be overwritten. It edits the feed on the latest stable release as it is at that moment (`appcast.xml`), drops the
-   interval from `<version>`'s item only, uploads it and checks what GitHub serves. (The appcast isn't signed as a whole, only its zip's `edSignature`, so editing the line keeps it
-   valid.) The next release's `release.sh` starts from this published appcast, so it doesn't bring the interval back.
+   interval from `<version>`'s item only, signs and verifies the new feed, uploads it and checks what GitHub serves. The next release's `release.sh` starts from this published appcast, so it doesn't bring the interval back.
 
 A release without `--phased` goes to everyone at once, as before.
 

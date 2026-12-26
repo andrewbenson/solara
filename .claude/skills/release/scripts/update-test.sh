@@ -90,6 +90,10 @@ item = re.sub(r'sparkle:edSignature="[^"]*"', f'sparkle:edSignature="{signature}
 item = re.sub(r"\s*<sparkle:phasedRolloutInterval>.*?</sparkle:phasedRolloutInterval>", "", item)
 print(xml[: xml.index("<item>")] + item + "\n    </channel>\n</rss>")
 PY
+tools=$("$root/scripts/lib/sparkle-tools.sh" "$work/tools")
+cp "$work/feed/appcast.xml" "$work/feed/unsigned.xml"
+"$tools/sign_update" -p --disable-signing-warning --ed-key-file "$work/key" "$work/feed/appcast.xml"
+"$work/ed25519" verify-feed "$work/feed/appcast.xml" "$public_key"
 if nc -z -G 2 127.0.0.1 "$port" 2>/dev/null; then
   echo "error: port $port is taken (UPDATE_TEST_PORT)" >&2
   exit 1
@@ -101,6 +105,23 @@ sleep 1
 installed="$work/installed/$installed_name"
 from="$(plist -c "Print :CFBundleShortVersionString" "$installed/Contents/Info.plist")"
 channel="$(sed -n 's/.*<sparkle:channel>\([^<]*\)<.*/\1/p' "$work/feed/appcast.xml" | head -1)"
+if [ "$(plist -c 'Print :SURequireSignedFeed' "$installed/Contents/Info.plist" 2>/dev/null || true)" = true ]; then
+  sed 's|</channel>| </channel>|' "$work/feed/appcast.xml" > "$work/feed/changed.xml"
+  "$work/ed25519" generate "$work/other-key" > "$work/other-public"
+  cp "$work/feed/appcast.xml" "$work/feed/other.xml"
+  "$tools/sign_update" -p --disable-signing-warning --ed-key-file "$work/other-key" "$work/feed/other.xml"
+  "$work/ed25519" verify-feed "$work/feed/other.xml" "$(cat "$work/other-public")"
+  for bad in unsigned changed other; do
+    if HOME="$work/home" CFFIXED_USER_HOME="$work/home" timeout 60 "$work/sparkle-host" "$installed" \
+        "http://127.0.0.1:$port/$bad.xml" "$version" $channel > "$work/$bad.log" 2>&1; then
+      fail "accepted $bad feed"
+    fi
+    cat "$work/$bad.log"
+    grep -q 'Code=1000' "$work/$bad.log" && grep -q 'Code=3002' "$work/$bad.log" \
+      && ! grep -q 'sparkle: found' "$work/$bad.log" || fail "expected feed validation error for $bad"
+    echo "PASS  rejected $bad feed before download"
+  done
+fi
 if [ -n "$channel" ]; then
   HOME="$work/home" CFFIXED_USER_HOME="$work/home" timeout 300 "$work/sparkle-host" "$installed" \
     "http://127.0.0.1:$port/appcast.xml" none > "$work/sparkle-default.log" 2>&1 \

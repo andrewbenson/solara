@@ -4,8 +4,11 @@ set -euo pipefail
 version="${1:?usage: appcast-merge.sh <version> [published feed URL, file or none]}"
 root="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 dist="${RELEASE_DIST:-$root/dist/$version}"
-if [ -z "${2:-}" ]; then
+. "$root/.claude/skills/release/scripts/verify-release.sh"
+if [ -z "${2:-}" ] || [ -z "${SPARKLE_KEY_FILE:-}${SPARKLE_ACCOUNT:-}" ]; then
   . "$root/scripts/identity.sh"
+fi
+if [ -z "${2:-}" ]; then
   repo="$(ac_identity AC_RELEASE_REPO)"
   [ -n "$repo" ] || { echo "error: the app's identity has no AC_RELEASE_REPO" >&2; exit 1; }
 fi
@@ -13,18 +16,22 @@ source="${2:-https://github.com/$repo/releases/latest/download/appcast.xml}"
 built="$dist/appcast.xml"
 [ -f "$built" ] || { echo "error: no $built (scripts/release.sh $version first)" >&2; exit 1; }
 built_copy="$dist/appcast.built.xml"
+release_verify_feed "$built"
 [ -f "$built_copy" ] || cp "$built" "$built_copy"
+release_verify_feed "$built_copy"
 if [ "$source" = none ]; then
   echo "PASS  appcast for $version is appcast.xml as built (no published feed to merge onto)"
   exit 0
 fi
 live="$(mktemp "${TMPDIR:-/tmp}/ac-feed.XXXXXX")"
-trap 'rm -f "$live"' EXIT
+stage="$(mktemp -d "$dist/.merge.XXXXXX")"
+trap 'rm -f "$live"; rm -rf "$stage"' EXIT
 case "$source" in
   http://* | https://*) curl -fsSL --max-time 30 --retry 2 "$source" -o "$live" ;;
   *) cp "$source" "$live" ;;
 esac
-python3 -I - "$live" "$built_copy" "$version" "$built" <<'PY'
+release_verify_feed "$live" published
+python3 -I - "$live" "$built_copy" "$version" "$stage/appcast.xml" <<'PY'
 import re, sys
 live_path, built_path, version, out_path = sys.argv[1:]
 item_pattern = re.compile(r"[ \t]*<item>.*?</item>\n?", re.S)
@@ -60,5 +67,8 @@ counts = {}
 for i in [item] + kept:
     counts[channel_of(i)] = counts.get(channel_of(i), 0) + 1
 summary = ", ".join(f"{n} {c}" for c, n in sorted(counts.items()))
-print(f"PASS  appcast for {version} (build {build}, {channel_of(item)}) merged onto the published feed ({summary})")
+print(f"Prepared appcast for {version} (build {build}, {channel_of(item)}) merged onto the published feed ({summary})")
 PY
+release_sign_feed "$stage/appcast.xml"
+mv "$stage/appcast.xml" "$built"
+echo "PASS  signed and verified merged feed for $version"

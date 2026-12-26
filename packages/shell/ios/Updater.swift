@@ -553,6 +553,18 @@ public final class AppUpdater: NSObject {
 extension AppUpdater: SPUUpdaterDelegate {
   public func feedURLString(for updater: SPUUpdater) -> String? { Self.feedOverride ?? Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String }
 
+  public func bestValidUpdate(in appcast: SUAppcast, for updater: SPUUpdater) -> SUAppcastItem? {
+    let candidates = appcast.items.filter { item in
+      guard !item.isInformationOnlyUpdate, item.fileURL != nil,
+            let enclosure = item.propertiesDictionary["enclosure"] as? [String: Any],
+            let signature = enclosure["sparkle:edSignature"] as? String else { return false }
+      return Data(base64Encoded: signature)?.count == 64
+    }
+    return candidates.max {
+      SUStandardVersionComparator.default.compareVersion($0.versionString, toVersion: $1.versionString) == .orderedAscending
+    } ?? SUAppcastItem.empty()
+  }
+
   public func allowedChannels(for updater: SPUUpdater) -> Set<String> {
     allowedChannels
   }

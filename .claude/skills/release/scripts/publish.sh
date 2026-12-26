@@ -68,20 +68,26 @@ for archive in "$dist"/SolaraCore-*.tar.xz; do [ -f "$archive" ] && assets+=("$a
 work="$(mktemp -d "${TMPDIR:-/tmp}/ac-publish.XXXXXX")"
 trap 'release_lock; rm -rf "$work"' EXIT
 trap 'exit 130' INT TERM HUP
+app="$dist/export/$product.app"
 if [ "${SOLARA_RELEASE_UNSIGNED:-0}" = 1 ]; then
-  app="$dist/export/$product.app"
   release_verify_ad_hoc "$app" && release_verify_ad_hoc "$dmg" || die "unsigned app and DMG must have valid strict ad hoc signatures"
-  [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$version" ] || die "unsigned exported app version differs from $version"
   [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")" -gt 81 ] || die "unsigned build number must be above 81"
-  swiftc -O "$here/ed25519.swift" -o "$work/ed25519" 2>/dev/null
-  trusted_key="$(release_public_ed_key)"
+fi
+[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$version" ] || die "exported app version differs from $version"
+build_number="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")"
+[[ "$build_number" =~ ^[0-9]+$ ]] || die "invalid exported build number"
+swiftc -O "$here/ed25519.swift" -o "$work/ed25519"
+trusted_key="$(release_public_ed_key)"
+verify_assets() {
+  release_verify_feed "$1"
   [ "$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$app/Contents/Info.plist")" = "$trusted_key" ] \
-    && release_verify_archive "$zip" "$feed" "$version" "$trusted_key" "$work/ed25519" "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")" \
+    && release_verify_archive "$zip" "$1" "$version" "$trusted_key" "$work/ed25519" "$build_number" \
     || die "archive EdDSA signature does not match AC_PUBLIC_ED_KEY"
   [ -s "$dmg.edSignature" ] && "$work/ed25519" verify "$dmg" "$(cat "$dmg.edSignature")" "$trusted_key" \
     || die "DMG EdDSA signature does not match AC_PUBLIC_ED_KEY"
-fi
-[ ! -s "$dmg.edSignature" ] || assets+=("$dmg.edSignature")
+}
+verify_assets "$feed"
+assets+=("$dmg.edSignature")
 if ! git -C "$root" ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null 2>&1; then
   [ "$dry" = 1 ] && echo "note: v$version isn't on origin yet (git tag v$version && git push origin main v$version)" \
     || die "push the tag first: git tag v$version && git push origin main v$version"
@@ -105,7 +111,7 @@ if grep -qx appcast.xml <<<"$published"; then
   gh release download "$stable_tag" -R "$repo" -p appcast.xml -D "$work/live"
   source="$work/live/appcast.xml"
 else
-  echo "note: ${stable_tag:-no release} has no appcast.xml yet: $version starts it"
+  [ -z "$stable_tag" ] || die "missing published appcast on $stable_tag"
   source=none
 fi
 merge_dist="$dist"
@@ -116,6 +122,7 @@ if [ "$dry" = 1 ]; then
   merge_dist="$work/dist"
 fi
 RELEASE_DIST="$merge_dist" "$here/appcast-merge.sh" "$version" "$source"
+verify_assets "$merge_dist/appcast.xml"
 python3 -I - "$merge_dist/appcast.xml" "$version" <<'PY'
 import re, sys
 path, version = sys.argv[1:]
@@ -165,12 +172,11 @@ fi
 status=0
 url="$latest_url/appcast.xml"
 for _ in $(seq 1 18); do
-  xml="$(curl -fsSL --max-time 20 "$url" 2>/dev/null || true)"
-  grep -q "<sparkle:shortVersionString>$version<" <<<"$xml" && break
+  curl -fsSL --max-time 20 "$url" > "$work/served.xml" && cmp -s "$feed" "$work/served.xml" && break
   sleep 10
 done
-grep -q "<sparkle:shortVersionString>$version<" <<<"$xml" && echo "PASS  $url lists $version" \
-  || { echo "FAIL  $url lists $version"; status=1; }
+cmp -s "$feed" "$work/served.xml" && release_verify_feed "$work/served.xml" && echo "PASS  $url serves signed $version" \
+  || { echo "FAIL  $url differs from signed $version"; status=1; }
 if [ "$channel" = nightly ]; then
   url="$nightly_url/$nightly_dmg"
   size="$(curl -fsSLI --max-time 30 "$url" | awk 'tolower($1) == "content-length:" { n = $2 } END { print n + 0 }')"

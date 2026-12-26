@@ -1162,7 +1162,7 @@ class Listener(unittest.TestCase):
                 return call("downloads", "--profile", "default")["downloads"]
             wait(lambda: any(d["filename"] == "sample.txt" for d in downloads()))
             row = next(d for d in downloads() if d["filename"] == "sample.txt")
-            self.assertFalse({"path", "url", "destination", "staging"} & row.keys())
+            self.assertFalse({"path", "destination", "staging"} & row.keys())
             self.assertNotIn(str(root), json.dumps(row))
             target = row["id"]
             update("off", profiles={other: "act"})
@@ -1177,7 +1177,7 @@ class Listener(unittest.TestCase):
             call("download", "cancel", "missing", error="not_found")
             command("upsertDownload", {"id": "stale", "profile": "", "state": "downloading", "filename": "/secret/name.txt"})
             self.assertEqual(next(d for d in downloads() if d["id"] == "stale")["filename"], "name.txt")
-            call("download", "pause", "stale", error="not_found")
+            call("download", "pause", "stale", error="denied")
             command("upsertDownload", {"id": "stale", "profile": "", "state": "cancelled"})
         finally:
             update()

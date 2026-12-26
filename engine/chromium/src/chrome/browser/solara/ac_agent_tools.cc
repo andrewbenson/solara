@@ -243,13 +243,12 @@ class Work final : public content::DevToolsAgentHostClient,
         return Stop(false);
       auto& history = web_contents()->GetController();
       bool back = command_ == "back_tab";
-      if (back ? !history.CanGoBack() : !history.CanGoForward())
+      const int offset = back ? -1 : 1;
+      if (!history.CanGoToOffset(offset))
         return Fail(back ? "no_back" : "no_forward");
       acted_ = true;
-      if (back)
-        history.GoBack();
-      else
-        history.GoForward();
+      left_ = true;
+      history.GoToOffset(offset);
       return Stop(true);
     }
     if (command_ == "protected_viewport") {

@@ -820,7 +820,7 @@ enum NativeSidebarMaintenance {
   private static func cleanInactiveTabs() {
     guard let store = WorkspaceWrites.store else { return }
     let state = store.state
-    guard let hours = state.settings.number("cleanUpInactiveTabsAfterHours") else { return }
+    guard let hours = state.settings.number("cleanUpInactiveTabsAfterHours"), hours >= 1 else { return }
     for id in state.windowOrder {
       _ = dispatch([Command("cleanUpTabs", [.string(id), ["inactiveForMs": JSONValue(hours * 3_600_000)]])], store: store)
     }

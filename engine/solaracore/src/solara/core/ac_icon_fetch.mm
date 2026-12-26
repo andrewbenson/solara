@@ -75,7 +75,7 @@ bool IsIconBody(std::string_view body, const std::string& mime_type) {
     return false;
   }
   if (mime_type == "image/svg+xml") {
-    return true;
+    return body.substr(0, 4096).find("<svg") != std::string_view::npos;
   }
   if (IsAvif(body)) {
     return blink::IsSupportedImageMimeType("image/avif");

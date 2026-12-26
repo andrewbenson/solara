@@ -15,6 +15,8 @@ public protocol AgentSettings: AnyObject {
 @MainActor
 @Observable
 public final class AgentsPaneModel: SettingsPaneProvider {
+  static let accessDescription = "Off blocks access.\nRead lets agents see tabs, page content, console previews and network summaries.\nAct also lets them change tabs and interact with pages.\nDeveloper also lets them read network headers and bodies, emulate viewports and run JavaScript on pages.\nEach level limits what Solara offers an app, but an app that can run commands on this Mac can access more."
+
   enum Target {
     case profile(Profile)
     case client(String)
@@ -246,7 +248,7 @@ private struct AgentsPane: View {
         }
       }
 
-      SettingsSection("Profile access", description: "Off blocks access.\nRead lets agents see tabs, page content, console previews and network summaries.\nAct also lets them change tabs and interact with pages.\nDeveloper also lets them read network headers and bodies, emulate viewports and run JavaScript on pages.", anchor: "agents.profiles") {
+      SettingsSection("Profile access", description: AgentsPaneModel.accessDescription, anchor: "agents.profiles") {
         ForEach(profiles, id: \.id) { profile in
           SettingRow(title: profile.name) {
             picker(.profile(profile), policy)

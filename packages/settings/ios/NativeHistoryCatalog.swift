@@ -203,7 +203,7 @@ final class SolaraHistoryClient: EngineClient {
     return Data(base64Encoded: png)
   }
 
-  func fetchFavicon(source: String, engineProfile: String) async -> Data? {
+  func fetchFavicon(page: String, source: String, engineProfile: String) async -> Data? {
     if source.hasPrefix("data:"), let comma = source.firstIndex(of: ",") {
       return validImageData(Data(base64Encoded: String(source[source.index(after: comma)...])))
     }
@@ -211,7 +211,7 @@ final class SolaraHistoryClient: EngineClient {
     if source.hasPrefix("/") { return validImageData(try? Data(contentsOf: URL(fileURLWithPath: source))) }
     guard NativeProfileLoading.isLoaded(engineProfile), source.hasPrefix("https://") || source.hasPrefix("http://") else { return nil }
     return await withCheckedContinuation { continuation in
-      SolaraCoreFavicons.fetch(source, profile: engineProfile, name: nil) { result in
+      SolaraCoreFavicons.fetch(source, page: page, profile: engineProfile, name: nil) { result in
         guard let uri = result?["uri"] as? String, let comma = uri.firstIndex(of: ",") else {
           continuation.resume(returning: nil)
           return

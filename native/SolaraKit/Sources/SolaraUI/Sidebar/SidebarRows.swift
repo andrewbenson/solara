@@ -1,5 +1,6 @@
 import AppKit
 import SolaraModel
+import SolaraOmnibox
 import SolaraStore
 
 public struct SidebarClickMods: Equatable, Sendable {
@@ -123,6 +124,7 @@ final class SidebarContext {
   func title(_ tab: Tab) -> String {
     if let custom = tab.customTitle, !custom.isEmpty { return custom }
     if !tab.title.isEmpty { return tab.title }
+    if let address = compactAddress(tab.url) { return address }
     guard !tab.url.isEmpty else { return "New Tab" }
     var label = tab.url.replacingOccurrences(of: #"^[a-zA-Z][\w+.-]*://"#, with: "", options: .regularExpression)
     if label.hasPrefix("www.") { label.removeFirst(4) }

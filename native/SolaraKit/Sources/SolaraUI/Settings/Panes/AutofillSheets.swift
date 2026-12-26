@@ -199,7 +199,7 @@ struct AutofillCardSheet: View {
               .frame(width: saved == nil ? 250 : 222)
               .focused($numberFocused)
               if saved != nil {
-                PasswordsIconButton(icon: "doc.on.doc", tooltip: "Copy Card Number") { model.services.copy(digits) }
+                PasswordsIconButton(icon: "doc.on.doc", tooltip: "Copy Card Number") { model.services.copySecret(digits) }
               }
             }
           } else {

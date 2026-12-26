@@ -13,6 +13,18 @@ final class SolaraWKWebView: WKWebView {
   var progressLoadID = UUID()
   weak var progressNavigation: WKNavigation?
   var onFocus: (() -> Void)?
+  var onPageInput: (() -> Void)?
+
+  override func mouseDown(with event: NSEvent) {
+    onPageInput?()
+    super.mouseDown(with: event)
+  }
+
+  override func keyDown(with event: NSEvent) {
+    onPageInput?()
+    super.keyDown(with: event)
+  }
+
   var mediaFrames: [String: WKFrameInfo] = [:]
   var playingFrames = Set<String>()
   var pageMuted = false
@@ -66,6 +78,69 @@ final class SolaraWKWebView: WKWebView {
   }
 }
 
+@MainActor
+final class WebKitDialogs {
+  typealias Answer = (Bool) -> Void
+  typealias Present = (NSAlert, @escaping (Bool) -> Void) -> Void
+  private var pending: [(NSAlert, Answer)] = []
+  private var active: UUID?
+  private var count = 0
+  private var stopped = false
+  private var presenter: Present?
+
+  isolated deinit { reset() }
+
+  func enqueue(_ alert: NSAlert, answer: @escaping Answer) {
+    guard !stopped else { return answer(false) }
+    pending.append((alert, answer))
+    showNext()
+  }
+
+  func pageInput() { count = 0 }
+
+  func show(using present: Present?) {
+    presenter = present
+    if present == nil { dismiss() }
+    showNext()
+  }
+
+  private func dismiss() {
+    guard active != nil, let alert = pending.first?.0 else { return }
+    active = nil
+    let sheet = alert.window
+    sheet.sheetParent?.endSheet(sheet, returnCode: .cancel)
+  }
+
+  func reset() {
+    dismiss()
+    let retired = pending
+    pending.removeAll()
+    stopped = false
+    count = 0
+    for (_, answer) in retired { answer(false) }
+  }
+
+  private func showNext() {
+    guard active == nil, let present = presenter, let (alert, _) = pending.first else { return }
+    let token = UUID()
+    active = token
+    alert.showsSuppressionButton = count >= 2
+    if count >= 2 { alert.suppressionButton?.title = "Stop further dialogs from this page" }
+    present(alert) { [weak self] accepted in
+      guard let self, active == token else { return }
+      active = nil
+      let (shown, answer) = pending.removeFirst()
+      count += 1
+      stopped = shown.showsSuppressionButton && shown.suppressionButton?.state == .on
+      let skipped = stopped ? pending : []
+      if stopped { pending.removeAll() }
+      answer(accepted)
+      for (_, reply) in skipped { reply(false) }
+      showNext()
+    }
+  }
+}
+
 final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
   static let zoomLevels: [Double] = [0.25, 0.333, 0.5, 0.667, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5]
 
@@ -83,6 +158,7 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
   private var observations: [NSKeyValueObservation] = []
   private var started = false
   private var closed = false
+  private let dialogs = WebKitDialogs()
   private var navigationQueued = false
   private var constructorNavigation = false
   private var mediaFrames: [String: WKFrameInfo] {
@@ -115,7 +191,18 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
     webView?.frame = bounds
   }
 
+  override func viewDidHide() {
+    super.viewDidHide()
+    dialogs.show(using: nil)
+  }
+
+  override func viewDidUnhide() {
+    super.viewDidUnhide()
+    userSightChanged()
+  }
+
   override func viewDidMoveToWindow() {
+    dialogs.show(using: nil)
     super.viewDidMoveToWindow()
     if let sightObserver { NotificationCenter.default.removeObserver(sightObserver) }
     sightObserver = window.map {
@@ -128,6 +215,14 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
 
   private func userSightChanged() {
     let seen = visible && SolaraCoreHost.userSees(window)
+    if seen, !closed, !isHiddenOrHasHiddenAncestor, let window {
+      dialogs.show { [weak window] alert, reply in
+        guard let window else { return reply(false) }
+        alert.beginSheetModal(for: window) { reply($0 == .alertFirstButtonReturn) }
+      }
+    } else {
+      dialogs.show(using: nil)
+    }
     guard seen != seenByUser else { return }
     seenByUser = seen
     if seen && inPictureInPicture { setPictureInPicture(false) { _ in } }
@@ -208,11 +303,14 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
   func relinquish() -> SolaraWKWebView? {
     guard !closed, let view = webView else { return nil }
     closed = true
+    dialogs.show(using: nil)
+    dialogs.reset()
     retireExternalAppRequest()
     observations = []
     WebKitHub.shared.dropPermissions(browserId: browserId)
     if let key = transferKey { WebKitHub.shared.forgetLive(self, key: key) }
     webView = nil
+    view.onPageInput = nil
     view.onFocus = nil
     WebKitHub.shared.unregister(view)
     view.navigationDelegate = nil
@@ -244,6 +342,7 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
     view.allowsMagnification = true
     view.isInspectable = WebKitHub.inspectable && !WebKitHub.isPrivate(profile)
     if let color = pageBackgroundColor { view.underPageBackgroundColor = color }
+    view.onPageInput = { [weak self] in self?.dialogs.pageInput() }
     view.onFocus = { [weak self] in self?.emit("focus") }
     view.frame = bounds
     view.autoresizingMask = [.width, .height]
@@ -291,12 +390,15 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
     }
     guard !closed else { return }
     closed = true
+    dialogs.show(using: nil)
+    dialogs.reset()
     retireExternalAppRequest()
     observations = []
     WebKitHub.shared.dropPermissions(browserId: browserId)
     if let key = transferKey { WebKitHub.shared.forgetLive(self, key: key) }
     guard let view = webView else { return }
     webView = nil
+    view.onPageInput = nil
     view.onFocus = nil
     if parking, let key = transferKey, WebKitHub.shared.isPrepared(key) {
       WebKitHub.shared.unregister(view)
@@ -358,6 +460,7 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
 
   private func loadURL(_ url: String, retry: Bool) {
     guard let view = webView, let target = URL(string: url) else { return }
+    dialogs.reset()
     showingError = false
     if !constructorNavigation && !retry { emit("requestAccepted", ["url": url]) }
     view.progressLoadID = UUID()
@@ -369,21 +472,31 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
     }
   }
 
-  func goBack() { webView?.goBack() }
-  func goForward() { webView?.goForward() }
+  func goBack() {
+    if webView?.canGoBack == true { dialogs.reset() }
+    webView?.goBack()
+  }
+
+  func goForward() {
+    if webView?.canGoForward == true { dialogs.reset() }
+    webView?.goForward()
+  }
 
   func go(toHistoryOffset offset: Int) {
     guard let view = webView, let item = view.backForwardList.item(at: offset) else { return }
+    dialogs.reset()
     view.go(to: item)
   }
 
   func reload() {
     if showingError, let url = errorURL { return loadURL(url.absoluteString, retry: true) }
+    dialogs.reset()
     webView?.reload()
   }
 
   func reloadIgnoringCache() {
     if showingError, let url = errorURL { return loadURL(url.absoluteString, retry: true) }
+    dialogs.reset()
     webView?.reloadFromOrigin()
   }
 
@@ -531,7 +644,7 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
   }
 
   func downloadFavicon(_ url: String, completion: @escaping ([String: Any]?) -> Void) {
-    SolaraCoreFavicons.fetch(url, profile: profile, name: nil) { completion($0) }
+    SolaraCoreFavicons.fetch(url, page: webView?.backForwardList.currentItem?.url.absoluteString ?? "", profile: profile, name: nil) { completion($0) }
   }
 
   func mediaCommand(_ action: String, seconds: Double) {
@@ -649,7 +762,10 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
     }
   }
 
+  private var downloadNavigation: (url: URL, type: WKNavigationType)?
+
   func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+    if action.targetFrame?.isMainFrame == true { downloadNavigation = nil }
     guard let url = action.request.url else { return decisionHandler(.allow) }
     let scheme = url.scheme?.lowercased() ?? ""
     let webSchemes: Set<String> = ["http", "https", "file", "about", "data", "blob", "javascript", "webkit-pdfjs-viewer"]
@@ -682,6 +798,9 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
         self.emit("loadError", ["url": url.absoluteString, "code": NSURLErrorCannotLoadFromNetwork, "text": error.localizedDescription])
         return
       }
+      if action.targetFrame?.isMainFrame == true && !action.shouldPerformDownload {
+        self.downloadNavigation = (url, action.navigationType)
+      }
       decisionHandler(action.shouldPerformDownload ? .download : .allow)
     }
   }
@@ -690,26 +809,32 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
     let disposition = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")?.lowercased() ?? ""
     let attachment = disposition.hasPrefix("attachment")
     let download = !response.canShowMIMEType || (attachment && response.isForMainFrame)
+    if response.isForMainFrame && !download { downloadNavigation = nil }
     if response.isForMainFrame { WebKitHub.shared.contentBlocker.sync(webView, url: download ? webView.backForwardList.currentItem?.url : response.response.url) }
     decisionHandler(download ? .download : .allow)
   }
 
   func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
-    adoptDownload(download, from: webView)
+    adoptDownload(download, from: webView, type: navigationAction.navigationType)
   }
 
   func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
-    adoptDownload(download, from: webView)
+    let start = navigationResponse.isForMainFrame ? downloadNavigation : nil
+    if navigationResponse.isForMainFrame { downloadNavigation = nil }
+    let type = start?.url == download.originalRequest?.url ? start?.type : nil
+    adoptDownload(download, from: webView, type: type ?? .other)
   }
 
-  private func adoptDownload(_ download: WKDownload, from webView: WKWebView) {
-    WebKitHub.shared.downloads.adopt(download, profile: profile, webView: webView)
+  private func adoptDownload(_ download: WKDownload, from webView: WKWebView, type: WKNavigationType) {
+    let gesture = WebKitDownloads.gesture(type, initiated: download.isUserInitiated)
+    WebKitHub.shared.downloads.adopt(download, profile: profile, webView: webView, gesture: gesture)
     let url = download.originalRequest?.url?.absoluteString ?? ""
     emit("downloadNavigation", ["url": url, "committedUrl": webView.backForwardList.currentItem?.url.absoluteString ?? "", "skipped": false])
   }
 
   func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
     guard self.webView === webView else { return }
+    dialogs.reset()
     retireExternalAppRequest()
     let committedURL = webView.backForwardList.currentItem?.url ?? webView.url
     emit("documentCommitted", ["url": showingError ? "" : (committedURL?.absoluteString ?? "")])
@@ -737,6 +862,7 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
 
   func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
     guard let view = webView as? SolaraWKWebView, view === self.webView else { return }
+    dialogs.reset()
     if showingError && view.url != errorURL { showingError = false }
     if !showingError {
       if view.progressNavigation !== navigation {
@@ -785,6 +911,7 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
 
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
     guard self.webView === webView else { return }
+    dialogs.reset()
     retireExternalAppRequest()
     emit("crashed", ["status": 0, "reason": "crashed", "code": 0])
   }
@@ -826,28 +953,31 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
 
   func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
                completionHandler: @escaping () -> Void) {
-    guard let window, !WebKitHub.background else { return completionHandler() }
+    guard !closed, self.webView === webView, !WebKitHub.background else { return completionHandler() }
+    userSightChanged()
     let alert = NSAlert()
     alert.messageText = Self.sheetTitle(frame)
     alert.informativeText = message
     alert.addButton(withTitle: "OK")
-    alert.beginSheetModal(for: window) { _ in completionHandler() }
+    dialogs.enqueue(alert) { _ in completionHandler() }
   }
 
   func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
                completionHandler: @escaping (Bool) -> Void) {
-    guard let window, !WebKitHub.background else { return completionHandler(false) }
+    guard !closed, self.webView === webView, !WebKitHub.background else { return completionHandler(false) }
+    userSightChanged()
     let alert = NSAlert()
     alert.messageText = Self.sheetTitle(frame)
     alert.informativeText = message
     alert.addButton(withTitle: "OK")
     alert.addButton(withTitle: "Cancel")
-    alert.beginSheetModal(for: window) { completionHandler($0 == .alertFirstButtonReturn) }
+    dialogs.enqueue(alert, answer: completionHandler)
   }
 
   func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
                initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
-    guard let window, !WebKitHub.background else { return completionHandler(nil) }
+    guard !closed, self.webView === webView, !WebKitHub.background else { return completionHandler(nil) }
+    userSightChanged()
     let alert = NSAlert()
     alert.messageText = Self.sheetTitle(frame)
     alert.informativeText = prompt
@@ -856,7 +986,7 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
     alert.accessoryView = field
     alert.addButton(withTitle: "OK")
     alert.addButton(withTitle: "Cancel")
-    alert.beginSheetModal(for: window) { completionHandler($0 == .alertFirstButtonReturn ? field.stringValue : nil) }
+    dialogs.enqueue(alert) { completionHandler($0 ? field.stringValue : nil) }
   }
 
   static func sheetTitle(_ frame: WKFrameInfo) -> String {

@@ -1,6 +1,7 @@
 // Copyright 2026 Solara. Apache-2.0.
 
 #include "chrome/browser/solara/pip/ac_document_pip_bar.h"
+#include "chrome/browser/solara/pip/ac_document_pip_widths.h"
 
 #include <algorithm>
 #include <memory>
@@ -49,6 +50,12 @@ SolaraDocumentPipTitle::SolaraDocumentPipTitle(PressedCallback callback,
   label_->SetAutoColorReadabilityEnabled(false);
   label_->SetSubpixelRenderingEnabled(false);
   label_->SetCanProcessEventsWithinSubtree(false);
+  site_ = AddChildView(std::make_unique<views::Label>());
+  site_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  site_->SetDirectionalityMode(gfx::DirectionalityMode::DIRECTIONALITY_AS_URL);
+  site_->SetAutoColorReadabilityEnabled(false);
+  site_->SetSubpixelRenderingEnabled(false);
+  site_->SetCanProcessEventsWithinSubtree(false);
 }
 
 SolaraDocumentPipTitle::~SolaraDocumentPipTitle() = default;
@@ -73,12 +80,14 @@ void SolaraDocumentPipTitle::Show(content::WebContents* opener,
 
 void SolaraDocumentPipTitle::SetForegroundColor(SkColor color) {
   label_->SetEnabledColor(color);
+  site_->SetEnabledColor(color);
 }
 
 gfx::Size SolaraDocumentPipTitle::CalculatePreferredSize(
     const views::SizeBounds& available_size) const {
   return gfx::Size(kPadding + kFaviconSize + kFaviconGap +
-                       label_->GetPreferredSize().width() + kPadding,
+                       label_->GetPreferredSize().width() + site_->GetPreferredSize().width() +
+                       (label_->GetText().empty() || origin_.empty() ? 0 : 8) + kPadding,
                    kSolaraPipButtonSize);
 }
 
@@ -87,8 +96,11 @@ void SolaraDocumentPipTitle::Layout(PassKey) {
   favicon_->SetBounds(kPadding, (height - kFaviconSize) / 2, kFaviconSize,
                       kFaviconSize);
   const int label_x = kPadding + kFaviconSize + kFaviconGap;
-  label_->SetBounds(label_x, 0, std::max(0, width() - label_x - kPadding),
-                    height);
+  const auto widths = SolaraPipTextWidths(width() - label_x - kPadding,
+                                          label_->GetPreferredSize().width(),
+                                          site_->GetPreferredSize().width());
+  label_->SetBounds(label_x, 0, widths.title, height);
+  site_->SetBounds(label_x + widths.title + widths.gap, 0, widths.origin, height);
   LayoutSuperclass<views::Button>(this);
 }
 
@@ -133,15 +145,10 @@ void SolaraDocumentPipTitle::Refresh() {
       opener ? opener->GetController().GetLastCommittedEntry() : nullptr;
   const std::u16string page_title =
       entry ? entry->GetTitle() : std::u16string();
-  const bool shows_page_title =
-      kSolaraDocumentPipTitleSource ==
-          SolaraDocumentPipTitleSource::kPageTitle &&
-      !page_title.empty();
-  label_->SetDirectionalityMode(
-      shows_page_title ? gfx::DirectionalityMode::DIRECTIONALITY_FROM_TEXT
-                       : gfx::DirectionalityMode::DIRECTIONALITY_AS_URL);
-  label_->SetElideBehavior(shows_page_title ? gfx::ELIDE_TAIL : origin_elide_);
-  label_->SetText(shows_page_title ? page_title : origin_);
+  const bool shows_page_title = !page_title.empty() && page_title != origin_;
+  label_->SetText(shows_page_title ? page_title : std::u16string());
+  site_->SetElideBehavior(origin_elide_);
+  site_->SetText(origin_);
 
   gfx::Image icon;
   if (opener) {

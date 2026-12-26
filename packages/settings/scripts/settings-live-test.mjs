@@ -98,10 +98,18 @@ try {
     const { folderId } = await app.probe("live.fixture", {
       seed: {
         profileId, kind: "documents", sources: [], collapsed: true,
-        items: [{ id: "fixture", source: "notion", url: base + "/live-item", title: "Fixture", subtitle: "", updatedAt: Date.now() }],
+        items: [
+          { id: "fixture", source: "notion", url: "https://live.invalid/live-item", title: "Fixture", subtitle: "", updatedAt: Date.now() },
+          { id: "other", source: "notion", url: base + "/live-item", title: "Other", subtitle: "", updatedAt: Date.now() },
+        ],
       },
     });
     await until("fixture Live folder did not collapse", async () => (await live()).folders.some((f) => f.id === folderId && f.collapsed));
+    const before = Object.keys((await native()).tabs).sort();
+    await assert.rejects(app.probe("live.fixture", {
+      open: { windowId, folderId, itemId: "other", background: false },
+    }));
+    assert.deepEqual(Object.keys((await native()).tabs).sort(), before);
     const { tabId: first } = await app.probe("live.fixture", {
       open: { windowId, folderId, itemId: "fixture", background: false },
     });

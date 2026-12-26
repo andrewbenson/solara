@@ -445,7 +445,7 @@ public final class ControlSocket {
             try serveTool(page, request, c, level: pageLevel, permitted: permitted)
           }
         } else {
-          serve(page, request, c)
+          serve(page, request, c, owner: plan.owner)
         }
       case .listing(let ids, let blocked):
         let result = try plan.listing(ids, blocked: blocked, history: history)
@@ -731,10 +731,11 @@ public final class ControlSocket {
     }
   }
 
-  private func serve(_ page: ControlPage, _ request: ControlWire.Request, _ c: Connection) {
-    guard page.url.unicodeScalars.count <= 8192 else { reply(request.id, c, error: .too_large); return }
+  private func serve(_ page: ControlPage, _ request: ControlWire.Request, _ c: Connection, owner: Bool) {
+    let address = controlAddress(page.url, owner: owner)
+    guard address.unicodeScalars.count <= 8192 else { reply(request.id, c, error: .too_large); return }
     switch request.command {
-    case "current_url": reply(request.id, c, result: ["url": .string(page.url)])
+    case "current_url": reply(request.id, c, result: ["url": .string(address)])
     case "screenshot_tab":
       let lease = c.beginWork(tabId: page.id)
       developerPicture(page.id) { [weak self, weak c] data in
@@ -758,7 +759,7 @@ public final class ControlSocket {
         let text = String(decoding: value.utf8[..<end], as: UTF8.self)
         var result: JSONObject = ["text": .string(text), "truncated": .bool(end != value.endIndex)]
         if request.command == "read_tab" {
-          result["url"] = .string(page.url)
+          result["url"] = .string(address)
           result["title"] = .string(String((self.state()?.tabs[page.id]?.title ?? "").unicodeScalars.prefix(4096)))
         }
         self.reply(request.id, c, result: .object(result))

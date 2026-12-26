@@ -1,7 +1,26 @@
 import Foundation
 import SolaraModel
+import SolaraOmnibox
 
 extension Store {
+  @MainActor public static func notificationSubtitle(
+    directory: String, origin: String, extensionName: @MainActor (String, String) async -> String?
+  ) async -> String {
+    guard let url = URL(string: origin), let scheme = url.scheme?.lowercased(),
+      let host = url.host, !host.isEmpty, url.user == nil, url.password == nil else { return "" }
+    if scheme == "chrome-extension" {
+      guard let profile = engineProfileName(directory: directory) else { return "" }
+      return await extensionName(profile, host) ?? ""
+    }
+    guard scheme == "https" || scheme == "http" else { return "" }
+    let shown = breadcrumb(url.absoluteString).host
+    guard shown.count > 32, let domain = PinnedLinkPolicy.registrableDomain(url.absoluteString) else { return shown }
+    let labels = shown.split(separator: ".")
+    let count = domain.split(separator: ".").count
+    guard labels.count > count else { return shown }
+    return "…." + labels.suffix(count).joined(separator: ".")
+  }
+
   public func silencesNotifications(profileDirectory: String, origin: String) -> Bool {
     guard let engine = Self.engineProfileName(directory: profileDirectory) else { return false }
     let host = Self.siteHost(origin, env)

@@ -85,10 +85,11 @@ NS_ASSUME_NONNULL_BEGIN
 @interface SolaraCoreFavicons : NSObject
 + (void)forgetPrivateProfiles:(NSArray<NSString *> *)profiles;
 + (void)fetch:(NSString *)url
+          page:(NSString *)page
        profile:(NSString *)profile
           name:(nullable NSString *)name
     completion:(void (^)(NSDictionary<NSString *, id> *_Nullable result))completion
-    NS_SWIFT_NAME(fetch(_:profile:name:completion:));
+    NS_SWIFT_NAME(fetch(_:page:profile:name:completion:));
 @end
 
 #if DEBUG

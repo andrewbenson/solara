@@ -344,12 +344,7 @@ public final class SyncDriver {
 
   fileprivate static func copyPhrase(complete: @escaping (Result<Bool?, Error>) -> Void) {
     Self.disclose(on: .main, complete: complete) { words -> Bool in
-      let pasteboard = NSPasteboard.general
-      pasteboard.clearContents()
-      pasteboard.declareTypes([.string, NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")], owner: nil)
-      pasteboard.setString(words.joined(separator: " "), forType: .string)
-      pasteboard.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
-      return true
+      MainActor.assumeIsolated { SecretClipboard.copySecret(words.joined(separator: " ")) }
     }
   }
 

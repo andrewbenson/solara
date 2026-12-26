@@ -62,6 +62,7 @@ public protocol PasswordsServices: AnyObject {
   func importPasswordsCSV(path: String) async throws -> [ImportedCredential]
   var inApplicationsFolder: Bool? { get }
   func copy(_ text: String)
+  func copySecret(_ text: String)
   func hostLabel(_ url: String) -> String
   func searchText(_ fields: [String]) -> String
 }

@@ -74,10 +74,10 @@ NSData *PNG(NSImage *image, int pixels, int *width, int *height) {
   return [bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
 }
 
-void Download(NSString *url, NSString *profileName, void (^done)(NSData *_Nullable data)) {
+void Download(NSString *url, NSString *page, NSString *profileName, void (^done)(NSData *_Nullable data)) {
   void (^fetch)(SolaraCoreProfile *) = ^(SolaraCoreProfile *profile) {
-    if (!profile || profile.destroyed || ![profile respondsToSelector:@selector(fetchIcon:maxBytes:completion:)]) return done(nil);
-    [profile fetchIcon:url maxBytes:kMaxBytes completion:done];
+    if (!profile || profile.destroyed || ![profile respondsToSelector:@selector(fetchIcon:page:maxBytes:completion:)]) return done(nil);
+    [profile fetchIcon:url page:page maxBytes:kMaxBytes completion:done];
   };
   fetch(!SolaraCoreHost.isStarted || solaracore_host::IsDeletedProfile(profileName) ? nil : solaracore_host::LoadedProfile(profileName));
 }
@@ -97,6 +97,7 @@ void Download(NSString *url, NSString *profileName, void (^done)(NSData *_Nullab
 }
 
 + (void)fetch:(NSString *)url
+          page:(NSString *)page
        profile:(NSString *)profile
           name:(NSString *)name
     completion:(void (^)(NSDictionary<NSString *, id> *))completion {
@@ -115,7 +116,7 @@ void Download(NSString *url, NSString *profileName, void (^done)(NSData *_Nullab
   }
   NSString *scheme = [NSURL URLWithString:url].scheme.lowercaseString;
   if (!([scheme isEqualToString:@"https"] || [scheme isEqualToString:@"http"])) return completion(nil);
-  Download(url, profile, ^(NSData *body) {
+  Download(url, page, profile, ^(NSData *body) {
     if (![privateCache isCurrent:profile generation:generation]) return completion(nil);
     int w = 0, h = 0;
     NSImage *image = body ? [[NSImage alloc] initWithData:body] : nil;

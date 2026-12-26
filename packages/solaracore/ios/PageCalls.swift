@@ -627,7 +627,7 @@ enum AcceptanceEngine {
       let url: String = try arg(0)
       let profile: String = try arg(1)
       return await withCheckedContinuation { reply in
-        SolaraCoreFavicons.fetch(url, profile: profile, name: nil) { reply.resume(returning: boxed($0)) }
+        SolaraCoreFavicons.fetch(url, page: optional(2) ?? "", profile: profile, name: nil) { reply.resume(returning: boxed($0)) }
       }
     case "getAutofillSettings":
       let profile: String = try arg(0)

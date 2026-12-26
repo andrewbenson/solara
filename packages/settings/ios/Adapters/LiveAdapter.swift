@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import SolaraShell
 import SolaraLive
+import SolaraStore
 import SolaraUI
 
 @MainActor
@@ -81,7 +82,7 @@ final class LiveAdapter: LiveFoldersServices, CalendarServices {
     _ = try await connect(.connectGoogleDrive(.object(["clientId": .string(clientId), "clientSecret": .string(clientSecret)])))
   }
 
-  func copyText(_ text: String) { SettingsAdapters.copyText(text) }
+  func copySecret(_ text: String) { SecretClipboard.copySecret(text) }
 
   func openInBrowser(_ url: String) {
     SettingsDirectWrites.opening?.openInBrowser(url)

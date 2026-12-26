@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import SolaraModel
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -81,11 +82,12 @@ struct DownloadCard: View {
           .onTapGesture { if done { onEvent(.open(d.id)) } }
           .accessibilityAddTraits(done ? .isButton : [])
           .accessibilityAction { if done { onEvent(.open(d.id)) } }
-        OnboardingText(PageFormat.hostLabel(d.url ?? ""), size: 12, color: theme.textTertiary, lines: 1)
-          .contentShape(Rectangle())
-          .onTapGesture { onEvent(.source(d.id)) }
-          .accessibilityAddTraits(.isButton)
-          .accessibilityAction { onEvent(.source(d.id)) }
+        if let source = d.url, Download.canOpenSource(source) {
+          Button { onEvent(.source(d.id)) } label: {
+            OnboardingText(PageFormat.hostLabel(source), size: 12, color: theme.textTertiary, lines: 1)
+          }
+          .buttonStyle(.plain)
+        }
         if d.state == "downloading" && !blocked {
           GeometryReader { proxy in
             ZStack(alignment: .leading) {

@@ -49,6 +49,20 @@ public final class LiveBrowserAuth: LiveAuthPresenter {
     self.timeout = timeout
   }
 
+  private func signInDestination(_ raw: String) -> String? {
+    if let url = LiveDestination.checked(raw) { return url.absoluteString }
+    #if DEBUG
+    let environment = ProcessInfo.processInfo.environment
+    if environment["SOLARA_DATA_DIR"] != nil, let base = environment["SOLARA_LIVE_MOCK"],
+      let url = URL(string: raw), url.user == nil, url.password == nil,
+      !raw.contains("\\"), raw.rangeOfCharacter(from: .controlCharacters) == nil {
+      let fixture = LiveEnvironment(mockBase: base, isolatedDataDirectory: true)
+      if (try? fixture.checkRequest(url.absoluteString)) != nil { return url.absoluteString }
+    }
+    #endif
+    return nil
+  }
+
   public func authorize(url: String, redirectPrefix: String) async throws -> String {
     try Task.checkCancellation()
     guard let source = store() else {
@@ -59,6 +73,7 @@ public final class LiveBrowserAuth: LiveAuthPresenter {
       .first(where: { !$0.incognito && !$0.isSmall }) else {
       throw LiveAuthError("Open a browser window first")
     }
+    guard let url = signInDestination(url) else { throw LiveAuthError("Invalid sign-in URL") }
     guard let tabId = try source.dispatch(Command("newTab", [
       .string(window.id), ["url": .string(url), "profileId": .string(window.profileId)],
     ])).result?.string, !tabId.isEmpty else {

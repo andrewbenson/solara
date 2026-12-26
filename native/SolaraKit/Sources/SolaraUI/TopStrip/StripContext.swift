@@ -1,5 +1,6 @@
 import AppKit
 import SolaraModel
+import SolaraOmnibox
 import SolaraStore
 
 public enum StripAction: Sendable {
@@ -51,12 +52,13 @@ final class StripContext {
   func title(_ tab: Tab) -> String {
     if let custom = tab.customTitle, !custom.isEmpty { return custom }
     if !tab.title.isEmpty { return tab.title }
+    if let address = compactAddress(tab.url) { return address }
     return tab.url.isEmpty ? "New Tab" : tab.url
   }
 
   func tooltip(_ tab: Tab) -> String {
     let title = title(tab)
-    return tab.url.isEmpty ? title : "\(title)\n\(tab.url)"
+    return tab.url.isEmpty ? title : "\(title)\n\(compactAddress(tab.url) ?? tab.url)"
   }
 
   func band(_ tabId: String) -> StripBandPalette? {

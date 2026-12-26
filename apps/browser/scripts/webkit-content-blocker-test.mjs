@@ -65,7 +65,8 @@ const server = createServer((req, res) => {
     return res.end();
   }
   if (req.url.startsWith('/download')) {
-    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="fixture.bin"' });
+    const name = ['keep', 'discard'].includes(query.get('tag')) ? query.get('tag') + '.dmg' : 'fixture.bin';
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="' + name + '"' });
     return res.end('fixture');
   }
   if (req.url.startsWith('/frame')) {
@@ -240,6 +241,9 @@ try {
   const physical = await poll('physical WebKit page', async () => (await live()).find((page) => page.tabId === 'fixture'), 10000);
   assert.equal(physical?.engine, 'webkit', 'fixture is not backed by the WebKit page pool');
   record('physical-engine', { page: physical });
+  const defaults = await page('evaluate', "window.alert('Fixture alert'); post('result', JSON.stringify([window.confirm('Fixture confirm'), window.prompt('Fixture prompt', 'initial')]))");
+  assert.deepEqual(typeof defaults === 'string' ? JSON.parse(defaults) : defaults, [false, null]);
+  record('dialog-defaults', {});
   await expectBlocked('first-after-compile');
   assert.ok((await status()).compilations.some((row) => row.cached === false), 'fresh scratch did not compile any rules');
   record('first-launch', { compiledDiskBytes: folderBytes(join(data, 'WebKitContentRules')), launchMs: Date.now() - firstLaunch.started, nativeReadyMs: firstLaunch.nativeReadyMs, processFamilyRSS: rss(), webKitRSS: webKitRSS(), blocker: await status(), firstDocumentAt: requests.find((r) => r.url.startsWith('/page?tag=first'))?.time });
@@ -327,6 +331,33 @@ try {
   assert.equal(await lazyAd('history-forward-lazy'), false, 'going forward to the untrusted page left it unblocked');
   record('back-forward', {});
 
+  for (const choice of ['Keep', 'Discard']) {
+    const tag = choice.toLowerCase();
+    const url = otherOrigin + '/download?tag=' + tag;
+    const row = async () => (await pageProbe(app).downloads()).find((d) => d.url === url);
+    await page('loadUrl', url);
+    const held = await poll('held WebKit file', async () => {
+      const d = await row();
+      return d?.state === 'downloading' && d.id.startsWith('wk-download-') && existsSync(d.path) ? d : null;
+    }, 30000);
+    const target = join(downloads, tag + '.dmg');
+    assert.equal(existsSync(target), false);
+    const [x, y, w, h] = await poll(choice, async () => {
+      const panel = await app.probe('page.inspect', { action: 'downloads', windowId: 'w1' });
+      return panel?.opacity === 1 && panel.controls.Keep && panel.controls.Discard ? panel.controls[choice] : null;
+    }, 10000);
+    await app.probe('input.click', { windowId: 'w1', x: Math.round(x + w / 2), y: Math.round(y + h / 2), asKey: true });
+    const result = await poll('WebKit ' + choice, async () => {
+      const d = await row();
+      return d?.state === (choice === 'Keep' ? 'finished' : 'cancelled') && !existsSync(held.path) ? d : null;
+    }, 15000);
+    if (choice === 'Keep') {
+      assert.ok(execFileSync('/usr/bin/xattr', ['-p', 'com.apple.quarantine', result.path], { timeout: 5000 }).length);
+    } else {
+      assert.equal(existsSync(target), false);
+    }
+    record('download-' + tag, {});
+  }
   await page('loadUrl', `${otherOrigin}/download?tag=dl`);
   await poll('download request', async () => requests.some((r) => r.url === '/download?tag=dl') || null, 30000);
   await settle();

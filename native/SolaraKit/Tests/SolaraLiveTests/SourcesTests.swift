@@ -21,6 +21,7 @@ import Testing
     let expected = LiveEngine.order(GitHub.mapGithub(fixture, filters: LiveFilters()))
     #expect(await rig.engine.state.items[id] == expected)
     #expect(await rig.engine.state.status[id] == FolderStatus(state: .idle, lastFetch: rig.clock.now(), error: nil))
+    #expect(rig.http.log.current.allSatisfy { !$0.followsRedirects })
     let detailCalls = rig.http.log.current.filter { ($0.bodyText ?? "").contains("LiveFolderDetails") }
     #expect(detailCalls.count == (GitHub.detailIds(fixture, filters: LiveFilters()).count + 9) / 10)
   }
@@ -89,6 +90,7 @@ import Testing
     await engine.refreshFolder(id).value
     let items = await engine.state.items[id]!
     #expect(Set(items.map(\.source)) == [.notion, .gdrive])
+    #expect(rig.http.log.current.allSatisfy { !$0.followsRedirects })
     #expect(items.map(\.updatedAt) == items.map(\.updatedAt).sorted(by: >))
     #expect(await engine.state.unread[id] == [], "the first fetch marks nothing unread")
     #expect(await engine.liveFolderIcon(engine.state.folders[id]!).icon == "symbol:doc.text")
@@ -227,6 +229,7 @@ import Testing
     mock.model.with { $0.approved = true }
     await rig.clock.advance(by: 6000)
     try await flow.done.value
+    #expect(rig.http.log.current.allSatisfy { !$0.followsRedirects })
     #expect(await rig.engine.state.accounts[.github]?.login == "octo-dev")
     #expect(await rig.secrets.secret(account: "mock:github") == "mock-token")
   }

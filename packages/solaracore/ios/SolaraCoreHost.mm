@@ -2,6 +2,7 @@
 #import <CoreFoundation/CFUserNotification.h>
 #import <objc/runtime.h>
 
+#include "MediaCaptureSwitch.h"
 #import "SolaraCoreEarlyWindow.h"
 #import "SolaraCoreEngineBridge.h"
 #import "SolaraCoreInternal.h"
@@ -1033,10 +1034,6 @@ static void StartEarlyWindow() {
   if (getenv("SOLARA_BACKGROUND") && !getenv("SOLARA_ALLOW_AUDIO")) extra.push_back("--mute-audio");
   if (getenv("SOLARA_BACKGROUND")) extra.push_back("--use-fake-device-for-media-stream");
   if (getenv("SOLARA_BACKGROUND")) extra.push_back("--disable-modal-animations");
-  auto autoAccepts = [](const char *sw) {
-    return getenv("SOLARA_BACKGROUND") && (!strncmp(sw, "--use-fake-ui-for-media-stream", 30) ||
-                                              !strncmp(sw, "--auto-accept-camera-and-microphone-capture", 43));
-  };
   auto refusedTestHook = [](const char *sw) {
     while (*sw == ' ' || (*sw >= '\t' && *sw <= '\r')) sw++;
     while (*sw == '-') sw++;
@@ -1051,7 +1048,7 @@ static void StartEarlyWindow() {
     for (NSString *item in [all componentsSeparatedByString:@" --"]) {
       NSString *sw = [item stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
       std::string full = std::string("--") + sw.UTF8String;
-      if (sw.length && !autoAccepts(full.c_str()) && !refusedTestHook(full.c_str())) extra.push_back(full);
+      if (sw.length && !AutoAcceptsMedia(full.c_str()) && !refusedTestHook(full.c_str())) extra.push_back(full);
     }
   }
   std::vector<const char *> args = {argc > 0 && argv[0] ? argv[0] : "Solara"};
@@ -1065,7 +1062,7 @@ static void StartEarlyWindow() {
       i++;
       continue;
     }
-    if (autoAccepts(arg) || refusedTestHook(arg)) continue;
+    if (AutoAcceptsMedia(arg) || refusedTestHook(arg)) continue;
     args.push_back(arg);
   }
   static std::vector<std::string> merged;

@@ -1,5 +1,6 @@
 import AppKit
 import AuthenticationServices
+import CoreServices
 import CryptoKit
 import WebKit
 
@@ -728,7 +729,7 @@ protocol WebKitDownloadSource: AnyObject {
 extension WKDownload: WebKitDownloadSource {}
 
 final class WebKitDownloads: NSObject, WKDownloadDelegate {
-  private enum Phase { case running, pausing, paused, resuming, done }
+  private enum Phase { case running, pausing, paused, resuming, held, done }
 
   private struct FileIdentity: Equatable {
     let device: dev_t
@@ -742,6 +743,11 @@ final class WebKitDownloads: NSObject, WKDownloadDelegate {
     weak var webView: WKWebView?
     var panel: NSSavePanel?
     var phase = Phase.running
+    var page: URL?
+    var source: URL?
+    var dangerous = false
+    var classified = false
+    var gesture = false
     var replaces: FileIdentity?
     var staging: URL?
     var state = "downloading"
@@ -757,6 +763,24 @@ final class WebKitDownloads: NSObject, WKDownloadDelegate {
   }
 
   private unowned let hub: WebKitHub
+  static func shouldHold(_ policy: String?, gesture: Bool) -> Bool {
+    policy != "allow" && !(policy == "gesture" && gesture)
+  }
+
+  static func gesture(_ type: WKNavigationType, initiated: Bool) -> Bool {
+    initiated && (type == .linkActivated || type == .formSubmitted)
+  }
+
+  var classify: @MainActor (String, String, @escaping @MainActor (String?) -> Void) -> Void = { profile, filename, reply in
+    guard SolaraCoreEngineBridge.exports("ac_downloads_settings"),
+      let data = try? JSONSerialization.data(withJSONObject: ["filename": filename]),
+      let args = String(data: data, encoding: .utf8) else { return reply(nil) }
+    SolaraCoreEngineBridge.call("ac_downloads_settings", profile: WebKitHub.regularProfile(profile), args: args) { json in
+      let result = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]
+      let policy = result?["policy"] as? String
+      DispatchQueue.main.async { reply(policy) }
+    }
+  }
   var destinationSettings: ((String, @escaping (URL, Bool) -> Void) -> Void)?
   var restartDownload: ((WKWebView?, String, Data?, URLRequest?, @escaping (any WebKitDownloadSource) -> Void) -> Void)?
   var retainedDownloadCount: Int { items.count }
@@ -786,7 +810,7 @@ final class WebKitDownloads: NSObject, WKDownloadDelegate {
   }
 
   @discardableResult
-  func adopt(_ download: any WebKitDownloadSource, profile: String, webView: WKWebView?) -> String? {
+  func adopt(_ download: any WebKitDownloadSource, profile: String, webView: WKWebView?, gesture: Bool = false) -> String? {
     let generation = hub.privateGeneration(profile: profile, store: webView?.configuration.websiteDataStore)
     guard !WebKitHub.isPrivate(profile) || generation != nil else {
       download.cancel(nil)
@@ -794,6 +818,8 @@ final class WebKitDownloads: NSObject, WKDownloadDelegate {
     }
     let item = Item(url: download.originalRequest?.url?.absoluteString ?? "", profile: profile)
     item.webView = webView
+    item.gesture = gesture
+    item.page = webView?.backForwardList.currentItem?.url ?? webView?.url ?? download.originalRequest?.mainDocumentURL
     item.request = download.originalRequest
     attach(download, to: item)
     items.insert(item, id: item.id, generation: generation)
@@ -807,7 +833,7 @@ final class WebKitDownloads: NSObject, WKDownloadDelegate {
     let id = item.id
     item.progress = download.progress.observe(\.completedUnitCount, options: [.new]) { [weak self] progress, _ in
       DispatchQueue.main.async {
-        guard let self, let item = self.items[id], item.phase == .running else { return }
+        guard let self, let item = self.items[id], item.phase == .running, item.classified else { return }
         item.received = progress.completedUnitCount
         item.total = max(0, progress.totalUnitCount)
         let now = Date()
@@ -835,13 +861,14 @@ final class WebKitDownloads: NSObject, WKDownloadDelegate {
 
   private func report(_ item: Item) {
     guard items[item.id] === item else { return }
-    let payload: [String: Any] = [
+    var payload: [String: Any] = [
       "id": item.id, "url": item.url, "filename": item.filename, "path": item.path, "state": item.state,
       "paused": item.phase == .pausing || item.phase == .paused || item.phase == .resuming,
       "received": Double(item.received), "total": Double(item.total), "speed": item.speed, "mimeType": item.mimeType,
       "profile": item.profile, "offTheRecord": false, "staging": item.staging?.path ?? NSNull(),
       "destination": item.final?.path ?? NSNull(),
     ]
+    if item.dangerous && item.state == "downloading" { payload["dangerous"] = true }
     hub.downloadReceiver?(payload)
     hub.events?("onWebKitDownload", payload)
   }
@@ -910,16 +937,20 @@ final class WebKitDownloads: NSObject, WKDownloadDelegate {
       return completionHandler(file)
     }
     let name = Self.safeName(suggestedFilename.isEmpty ? (response.suggestedFilename ?? "download") : suggestedFilename)
+    item.source = response.url ?? item.request?.url
     item.mimeType = response.mimeType ?? ""
     item.total = max(0, response.expectedContentLength)
     item.destination = completionHandler
     let accept = { [weak self, weak item] (target: URL?, replacing: Bool) in
       guard let self, let item, self.items[item.id] === item, let completion = item.destination else { return }
-      item.destination = nil
       item.panel = nil
-      guard item.phase != .done else { return completion(nil) }
+      guard item.phase != .done else {
+        item.destination = nil
+        return completion(nil)
+      }
       guard let target, let staging = Self.makeStaging(in: target.deletingLastPathComponent(), uuid: item.uuid) else {
         item.phase = .done
+        item.destination = nil
         item.state = target == nil ? "cancelled" : "failed"
         self.report(item)
         completion(nil)
@@ -931,8 +962,15 @@ final class WebKitDownloads: NSObject, WKDownloadDelegate {
       item.filename = target.lastPathComponent
       let file = staging.appendingPathComponent(item.filename)
       item.path = file.path
-      self.report(item)
-      completion(file)
+      self.classify(item.profile, item.filename) { [weak self, weak item] policy in
+        guard let self, let item, self.items[item.id] === item, let destination = item.destination else { return }
+        item.destination = nil
+        guard item.phase == .running else { return destination(nil) }
+        item.classified = true
+        item.dangerous = Self.shouldHold(policy, gesture: item.gesture)
+        self.report(item)
+        destination(file)
+      }
     }
     resolveDestination(for: item.profile) { [weak self, weak item] folder, ask in
       guard let self, let item, self.items[item.id] === item, item.destination != nil, item.phase != .done else { return }
@@ -949,9 +987,39 @@ final class WebKitDownloads: NSObject, WKDownloadDelegate {
 
   func finish(_ download: any WebKitDownloadSource) {
     guard let item = item(for: download) else { return }
-    item.phase = .done
     detach(item)
-    if let file = item.stagingFile, let final = item.final, let placed = Self.place(file, at: final, replacing: item.replaces) {
+    if item.dangerous {
+      item.phase = .held
+      report(item)
+      return
+    }
+    publish(item)
+  }
+
+  static func quarantine(_ file: URL, source: URL?, page: URL?) -> Bool {
+    func present() -> Bool {
+      getxattr(file.path, "com.apple.quarantine", nil, 0, 0, XATTR_NOFOLLOW) > 0
+    }
+    if present() { return true }
+    var properties: [String: Any] = [
+      kLSQuarantineAgentNameKey as String: "Solara",
+      kLSQuarantineTypeKey as String: kLSQuarantineTypeWebDownload as String,
+      kLSQuarantineTimeStampKey as String: Date(),
+    ]
+    if let source { properties[kLSQuarantineDataURLKey as String] = source }
+    if let page { properties[kLSQuarantineOriginURLKey as String] = page }
+    do {
+      try (file as NSURL).setResourceValue(properties, forKey: .quarantinePropertiesKey)
+      return present()
+    } catch { return false }
+  }
+
+  private func publish(_ item: Item) {
+    item.phase = .done
+    if let file = item.stagingFile, let final = item.final,
+      Self.quarantine(file, source: item.source, page: item.page),
+      let placed = Self.place(file, at: final, replacing: item.replaces),
+      Self.quarantine(placed, source: item.source, page: item.page) {
       item.path = placed.path
       item.filename = placed.lastPathComponent
       item.state = "finished"
@@ -974,11 +1042,14 @@ final class WebKitDownloads: NSObject, WKDownloadDelegate {
   func fail(_ download: any WebKitDownloadSource, error: Error, resumeData: Data?) {
     guard let item = item(for: download) else { return }
     detach(item)
+    let pending = item.destination
+    item.destination = nil
+    pending?(nil)
     switch item.phase {
     case .pausing, .paused:
       if let resumeData { item.resumeData = resumeData }
       item.phase = .paused
-    case .done:
+    case .done, .held:
       break
     case .running, .resuming:
       item.phase = .done
@@ -1012,6 +1083,10 @@ final class WebKitDownloads: NSObject, WKDownloadDelegate {
   func command(_ action: String, id: String) {
     guard let item = items[id] else { return }
     switch action {
+    case "keep":
+      guard item.dangerous, item.phase == .held || item.phase == .running else { return }
+      item.dangerous = false
+      if item.phase == .held { publish(item) } else { report(item) }
     case "cancel":
       guard item.phase != .done else { return }
       let download = item.download
@@ -1036,7 +1111,7 @@ final class WebKitDownloads: NSObject, WKDownloadDelegate {
         Self.dropStaging(item)
       }
     case "pause":
-      guard item.phase == .running, let download = item.download else { return }
+      guard item.phase == .running, !item.dangerous, let download = item.download else { return }
       item.phase = .pausing
       report(item)
       let downloadIdentity = ObjectIdentifier(download)

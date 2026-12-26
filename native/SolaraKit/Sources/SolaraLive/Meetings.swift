@@ -1,4 +1,5 @@
 import Foundation
+import SolaraModel
 
 public struct CalendarParticipant: Codable, Sendable, Equatable {
   public enum Status: String, Codable, Sendable { case accepted, declined, tentative, pending }
@@ -73,7 +74,7 @@ public struct CalendarEvent: Codable, Sendable, Equatable {
     self.attendees = attendees
   }
 
-  public func encode(to encoder: Encoder) throws {
+  public func encode(to encoder: Swift.Encoder) throws {
     var c = encoder.container(keyedBy: CodingKeys.self)
     try c.encode(id, forKey: .id)
     try c.encode(occurrence, forKey: .occurrence)
@@ -122,10 +123,10 @@ public enum Meetings {
   }
 
   static func parse(_ url: String) -> Parsed? {
-    guard let c = URLComponents(string: url), let scheme = c.scheme, !scheme.isEmpty else { return nil }
+    guard let checked = LiveDestination.checked(url), let c = URLComponents(url: checked, resolvingAgainstBaseURL: false) else { return nil }
     let host = (c.percentEncodedHost ?? "").lowercased()
     var path = c.percentEncodedPath
-    if path.isEmpty, ["http", "https", "ws", "wss", "ftp", "file"].contains(scheme.lowercased()) { path = "/" }
+    if path.isEmpty { path = "/" }
     return Parsed(host: host, path: path)
   }
 
@@ -153,7 +154,7 @@ public enum Meetings {
   static let zoomId = regex(#"^/(?:j|s|w|wc(?:/join)?|my)/([A-Za-z0-9_.-]+)"#)
   static let zoomWebJoin = regex(#"^/wc/([0-9]+)/join"#)
   static let webexPath = regex(#"^/(meet|join|[A-Za-z0-9_-]+/j\.php)"#)
-  static let urlPattern = regex(#"https?://[^\s<>"'`)\]]+"#)
+  static let urlPattern = regex(#"(?i)https://[^\s<>"'`)\]]+"#)
   static let trailingPunctuation = regex(#"[.,;:]+$"#)
   static let noise: [NSRegularExpression] = [
     #"(^|\.)support\.google\.com$"#, #"(^|\.)accounts\.google\.com$"#, #"^tel\."#, #"(^|\.)aka\.ms$"#, #"(^|\.)go\.microsoft\.com$"#,
@@ -204,11 +205,12 @@ public enum Meetings {
         let fns = found as NSString
         return trailingPunctuation.stringByReplacingMatches(in: found, range: NSRange(location: 0, length: fns.length), withTemplate: "")
       }
+      .compactMap { LiveDestination.checked($0)?.absoluteString }
       .uniqued()
   }
 
   public static func joinLink(url: String?, location: String?, notes: String?) -> JoinLink? {
-    for text in [url, location, notes] {
+    for text in [url.flatMap { LiveDestination.checked($0)?.absoluteString }, location, notes] {
       for link in links(text ?? "") {
         if let m = meetingOf(link) { return JoinLink(url: link, provider: m.provider) }
       }
@@ -222,7 +224,8 @@ public enum Meetings {
 
   public static func relatedLinks(url: String?, location: String?, notes: String?) -> [String] {
     let join = joinLink(url: url, location: location, notes: notes)?.url
-    return links("\(url ?? "") \(location ?? "") \(notes ?? "")").filter { u in
+    let checked = url.flatMap { LiveDestination.checked($0)?.absoluteString }
+    return links("\(checked ?? "") \(location ?? "") \(notes ?? "")").filter { u in
       if u == join || isMeetingUrl(u) { return false }
       let h = host(u)
       return !h.isEmpty && !noise.contains { matches($0, h) }

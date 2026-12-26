@@ -20,10 +20,6 @@ class ImageView;
 class Label;
 }
 
-enum class SolaraDocumentPipTitleSource { kPageTitle, kOrigin };
-
-inline constexpr SolaraDocumentPipTitleSource kSolaraDocumentPipTitleSource =
-    SolaraDocumentPipTitleSource::kPageTitle;
 inline constexpr int kSolaraDocumentPipBarHeight = 40;
 inline constexpr SkColor kSolaraDocumentPipBarColor =
     SkColorSetRGB(0x21, 0x21, 0x23);
@@ -71,6 +67,7 @@ class SolaraDocumentPipTitle : public views::Button,
   std::u16string origin_;
   gfx::ElideBehavior origin_elide_ = gfx::ELIDE_HEAD;
   raw_ptr<views::ImageView> favicon_ = nullptr;
+  raw_ptr<views::Label> site_ = nullptr;
   raw_ptr<views::Label> label_ = nullptr;
   base::ScopedObservation<favicon::FaviconDriver,
                           favicon::FaviconDriverObserver>

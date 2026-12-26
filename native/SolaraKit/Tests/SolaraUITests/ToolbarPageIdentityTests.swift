@@ -10,6 +10,17 @@ import Testing
     return state
   }
 
+  @Test func onlyOriginsCanLoseLeadingCharacters() throws {
+    for (url, expected, parsed) in [("data:,hidden://text", "data:", false), ("about:blank#label", "about:blank", false),
+      ("blob:https://www.example.org/object", "example.org", true)] {
+      let identity = try #require(ToolbarPageIdentity.resolve(windowId: "w", tabId: "a", state: state(url)))
+      #expect(identity.parsedHost == parsed)
+      let address = ToolbarPresenter.address(url, title: "Title", fullURL: true, insecure: "warning")
+      #expect(address.host == expected)
+      #expect(address.rest.isEmpty && address.hover.isEmpty)
+    }
+  }
+
   @Test func blankHasNoPageOrHost() throws {
     let identity = try #require(ToolbarPageIdentity.resolve(windowId: "w", tabId: "a", state: state("")))
     #expect(!identity.hasPage)

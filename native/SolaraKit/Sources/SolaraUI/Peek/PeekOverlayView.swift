@@ -13,6 +13,7 @@ public struct PeekState: Decodable, Equatable, Sendable {
   public var tabId: String
   public var dark: Bool
   public var host: String
+  public var parsedHost: Bool? = nil
   public var title: String
   public var favicon: String?
   public var insecure: Bool
@@ -40,7 +41,7 @@ extension PeekState {
     let pressed = tokens["toolbarPressed"] ?? (dark ? "#FFFFFF2E" : "#0000001A")
     let host = tab.url.hasPrefix("file:") ? "File" : breadcrumb(tab.url).host
     let title = tab.customTitle.flatMap { $0.isEmpty ? nil : $0 } ?? tab.title
-    return PeekState(tabId: peek.tabId, dark: dark, host: host, title: title,
+    return PeekState(tabId: peek.tabId, dark: dark, host: host, parsedHost: hasAddressHost(tab.url), title: title,
       favicon: tab.favicon, insecure: insecure ?? tab.url.lowercased().hasPrefix("http:"),
       loading: state.live[tab.id]?.isLoading == true ? max(progress ?? 0, 0.08) : nil,
       splitFull: (Splits.splitOf(state, peek.sourceId)?.tabIds.count ?? 0) >= Splits.maxPanes, fullscreen: fullscreen,
@@ -462,7 +463,6 @@ final class PeekBarView: NSView {
       f.maximumNumberOfLines = 1
       addSubview(f)
     }
-    host.lineBreakMode = .byTruncatingHead
     host.font = .systemFont(ofSize: 13, weight: .medium)
     title.font = .systemFont(ofSize: 13)
     addSubview(icon)
@@ -476,6 +476,7 @@ final class PeekBarView: NSView {
   func apply(_ next: PeekState) {
     state = next
     let palette = next.palette
+    host.lineBreakMode = next.parsedHost == true ? .byTruncatingHead : .byTruncatingTail
     host.stringValue = next.host
     host.textColor = toolbarColor(palette.text)
     title.stringValue = next.title.isEmpty || next.title == next.host ? "" : "  \(next.title)"

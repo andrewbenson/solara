@@ -2,6 +2,9 @@ import Compression
 import Foundation
 
 struct ZipArchive {
+  static let entryLimit = 128 * 1024 * 1024
+  static let totalLimit = 512 * 1024 * 1024
+
   struct Entry {
     var name: String
     var method: UInt16
@@ -31,6 +34,7 @@ struct ZipArchive {
     if count == 0xFFFF || dirOffset == 0xFFFF_FFFF { throw ImportError.unsupported("ZIP64 archives aren't supported") }
 
     var list: [Entry] = []
+    var remaining = Self.totalLimit
     var offset = Int(dirOffset)
     for _ in 0..<count {
       guard offset + 46 <= data.count else { throw ImportError.unreadable("Damaged zip directory") }
@@ -51,6 +55,14 @@ struct ZipArchive {
       let nameData = data.subdata(in: offset + 46..<offset + 46 + nameLength)
       let name = String(data: nameData, encoding: flags & 0x800 != 0 ? .utf8 : .isoLatin1) ?? ""
       if flags & 0x1 == 0 {
+        guard max(csize, usize) <= Self.entryLimit else {
+          throw ImportError.unreadable("A file in the Safari export exceeds the 128 MiB import limit.")
+        }
+        let cost = max(csize, usize)
+        guard cost <= remaining else {
+          throw ImportError.unreadable("The Safari export exceeds the 512 MiB import limit.")
+        }
+        remaining -= cost
         list.append(Entry(name: name, method: method, compressedSize: csize, size: usize, localHeaderOffset: local))
       }
       offset += 46 + nameLength + extraLength + commentLength
@@ -59,6 +71,9 @@ struct ZipArchive {
   }
 
   func extract(_ entry: Entry) throws -> Data {
+    guard max(entry.size, entry.compressedSize) <= Self.entryLimit else {
+      throw ImportError.unreadable("A file in the Safari export exceeds the 128 MiB import limit.")
+    }
     let o = entry.localHeaderOffset
     guard o + 30 <= data.count else { throw ImportError.unreadable("Damaged zip entry") }
     var h = ByteReader(data.subdata(in: o..<o + 30))
@@ -69,6 +84,7 @@ struct ZipArchive {
     let body = data.subdata(in: start..<start + entry.compressedSize)
     switch entry.method {
     case 0:
+      guard entry.size == body.count else { throw ImportError.unreadable("Damaged stored zip entry") }
       return body
     case 8:
       guard entry.size > 0 else { return Data() }

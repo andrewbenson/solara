@@ -45,7 +45,7 @@ extension ControlPlan {
       let name = item.filename.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? ""
       let actions: [DownloadAction] = [.open, .reveal, .pause, .resume, .cancel]
       let allowed = readOnlyEngines.contains(engine) ? [] : actions.filter { (canOpen || $0 != .open) && item.allowsControl($0) }.map(\.rawValue)
-      let address = (try? validateURL(item.url)) != nil ? item.url : ""
+      let address = owner && (try? validateURL(item.url)) == nil ? "" : controlAddress(item.url, owner: owner)
       return ["actions": JSONValue(allowed), "url": .string(address),
         "received": item.json["received"] ?? 0, "total": item.json["total"] ?? 0,
         "id": .string(item.id), "profileId": .string(profile), "filename": .string(name),
@@ -88,9 +88,9 @@ extension ControlPlan {
             }
             if query != nil { continue }
           } else {
-            row["url"] = node["url"]
+            row["url"] = owner ? node["url"] : node["url"]?.string.map { .string(controlAddress($0, owner: false)) }
             if let query {
-              guard let url = node["url"]?.string, (try? validateURL(url)) != nil,
+              guard let url = row["url"]?.string, (try? validateURL(url)) != nil,
                 query.isEmpty || [node["title"]?.string ?? "", url, folder].contains(where: { $0.localizedCaseInsensitiveContains(query) })
               else { continue }
               row["folder"] = .string(folder)

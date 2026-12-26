@@ -88,7 +88,7 @@ enum NativeTabFocusCommands {
     if let hold {
       let rows = Dictionary(uniqueKeysWithValues: hold.ids.compactMap { key -> (String, TabSwitcherState.Row)? in
         guard let tab = store.state.tabs[key] else { return nil }
-        return (key, .init(id: key, title: tab.customTitle.flatMap { $0.isEmpty ? nil : $0 } ?? (tab.title.isEmpty ? (tab.url.isEmpty ? "New Tab" : tab.url) : tab.title), url: tab.url, display: displayUrl(tab.url), favicon: tab.favicon, icon: tab.customIcon, profileId: tab.profileId))
+        return (key, .init(id: key, title: tab.customTitle.flatMap { $0.isEmpty ? nil : $0 } ?? (tab.title.isEmpty ? (tab.url.isEmpty ? "New Tab" : (compactAddress(tab.url) ?? tab.url)) : tab.title), url: tab.url, display: displayUrl(tab.url), favicon: tab.favicon, icon: tab.customIcon, profileId: tab.profileId))
       })
       NativeTabPickers.showSwitcher(id, TabSwitcherState(ids: hold.ids, index: hold.index, rows: rows, dark: dark, theme: theme))
     } else {

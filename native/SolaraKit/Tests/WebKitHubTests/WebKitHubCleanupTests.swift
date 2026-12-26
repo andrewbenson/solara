@@ -161,6 +161,97 @@ private final class MainQueueDrain: Sendable {
     #expect(events == 0)
   }
 
+  @Test func filePolicyRequiresAnInitiatedLinkOrForm() {
+    for type in [WKNavigationType.linkActivated, .formSubmitted, .other, .reload, .backForward, .formResubmitted] {
+      for initiated in [true, false] {
+        let gesture = WebKitDownloads.gesture(type, initiated: initiated)
+        #expect(WebKitDownloads.shouldHold("gesture", gesture: gesture) == !(initiated && (type == .linkActivated || type == .formSubmitted)))
+        #expect(WebKitDownloads.shouldHold("hold", gesture: gesture))
+        #expect(WebKitDownloads.shouldHold(nil, gesture: gesture))
+        #expect(!WebKitDownloads.shouldHold("allow", gesture: gesture))
+      }
+    }
+  }
+
+  @Test(arguments: [true, false])
+  func diskImagesFollowTheInitiatingGesture(_ initiated: Bool) throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let hub = WebKitHub()
+    let source = DownloadSource("https://example.test/installer")
+    let id = try #require(hub.downloads.adopt(source, profile: "", webView: nil, gesture: initiated))
+    hub.downloads.destinationSettings = { _, reply in reply(folder, false) }
+    hub.downloads.classify = { _, _, reply in reply("gesture") }
+    var destination: URL?
+    let response = URLResponse(url: source.originalRequest!.url!, mimeType: nil, expectedContentLength: 1, textEncodingName: nil)
+    hub.downloads.decideDestination(source, response: response, suggestedFilename: "fixture.dmg") { destination = $0 }
+    let staged = try #require(destination)
+    try Data([1]).write(to: staged)
+    hub.downloads.finish(source)
+    #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("fixture.dmg").path) == initiated)
+    #expect(FileManager.default.fileExists(atPath: staged.path) == !initiated)
+    hub.downloads.command("cancel", id: id)
+  }
+
+  @Test func cancellingBeforeClassificationResolvesTheDestinationOnce() throws {
+    let hub = WebKitHub()
+    let source = DownloadSource("https://example.test/download")
+    let id = try #require(hub.downloads.adopt(source, profile: "", webView: nil))
+    var classify: (@MainActor (String?) -> Void)?
+    hub.downloads.classify = { _, _, reply in classify = reply }
+    hub.downloads.destinationSettings = { _, reply in reply(FileManager.default.temporaryDirectory, false) }
+    var destinations: [URL?] = []
+    let response = URLResponse(url: source.originalRequest!.url!, mimeType: nil, expectedContentLength: 1, textEncodingName: nil)
+    hub.downloads.decideDestination(source, response: response, suggestedFilename: "fixture.command") { destinations.append($0) }
+    #expect(destinations.isEmpty)
+    hub.downloads.command("cancel", id: id)
+    let reply = try #require(classify)
+    reply("hold")
+    #expect(destinations.count == 1 && destinations.first! == nil)
+    if let cancel = source.cancellations.first { cancel?(nil) }
+  }
+
+  @Test(arguments: ["keep", "cancel", "early"])
+  func heldFilesStayInStagingUntilChosen(_ action: String) throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let hub = WebKitHub()
+    let source = DownloadSource("https://example.test/file")
+    let id = try #require(hub.downloads.adopt(source, profile: "", webView: nil))
+    var reported: [String: Any] = [:]
+    hub.downloadReceiver = { reported = $0 }
+    hub.downloads.destinationSettings = { _, reply in reply(folder, false) }
+    hub.downloads.classify = { _, name, reply in
+      #expect(name == "file.command")
+      reply("hold")
+    }
+    var destination: URL?
+    let response = URLResponse(url: source.originalRequest!.url!, mimeType: nil, expectedContentLength: 1, textEncodingName: nil)
+    hub.downloads.decideDestination(source, response: response, suggestedFilename: "file.command") { destination = $0 }
+    let file = try #require(destination)
+    try Data([1]).write(to: file)
+    #expect(reported["dangerous"] as? Bool == true)
+    if action == "early" { hub.downloads.command("keep", id: id) }
+    hub.downloads.finish(source)
+    let final = folder.appendingPathComponent("file.command")
+    if action != "early" {
+      #expect(reported["state"] as? String == "downloading")
+      #expect(!FileManager.default.fileExists(atPath: final.path))
+      hub.downloads.command(action, id: id)
+    }
+    hub.downloads.command("keep", id: id)
+    #expect(!FileManager.default.fileExists(atPath: file.path))
+    if action == "cancel" {
+      #expect(!FileManager.default.fileExists(atPath: final.path))
+      #expect(reported["state"] as? String == "cancelled")
+    } else {
+      #expect(reported["state"] as? String == "finished")
+      #expect(getxattr(final.path, "com.apple.quarantine", nil, 0, 0, XATTR_NOFOLLOW) > 0)
+    }
+  }
+
   @Test func endedHubSessionForgetsFinishedAndCanceledDownloadsButKeepsSavedFile() throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -168,6 +259,7 @@ private final class MainQueueDrain: Sendable {
     let hub = WebKitHub()
     let webView = view(hub, profile: profile)
     hub.downloads.destinationSettings = { _, completion in completion(folder, false) }
+    hub.downloads.classify = { _, _, reply in reply("allow") }
     let finished = DownloadSource("https://private.test/finished")
     let finishedId = try #require(hub.downloads.adopt(finished, profile: profile, webView: webView))
     var destination: URL?

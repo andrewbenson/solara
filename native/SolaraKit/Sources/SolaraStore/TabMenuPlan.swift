@@ -276,7 +276,7 @@ public enum TabMenuPlan {
   }
 
   static func isCalendarUrl(_ text: String) -> Bool {
-    guard let url = WhatwgURL(text) else { return false }
+    guard let checked = LiveDestination.checked(text), let url = WhatwgURL(checked.absoluteString) else { return false }
     let host = url.hostname.lowercased()
     let path = url.pathname
     if ["calendar.google.com", "calendar.notion.so", "calendar.proton.me", "app.fantastical.com"].contains(host) { return true }
@@ -294,6 +294,7 @@ public enum TabMenuPlan {
   static func tabLabel(url rawURL: String, title: String, customTitle: String?) -> String {
     if let customTitle, !customTitle.isEmpty { return customTitle }
     if rawURL.isEmpty { return "New Tab" }
+    if let address = compactAddress(rawURL) { return address }
     if let app = appUrlOrigin(rawURL) { return app }
     guard let url = WhatwgURL(rawURL) else { return title.isEmpty ? rawURL : title }
     if url.protocol == "file:" {

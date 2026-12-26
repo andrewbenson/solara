@@ -188,7 +188,7 @@ extension Session {
       guard state.windows[windowId]?.incognito == false, !memory.closingWindows.contains(windowId) else { break }
       let folderId = try a.requireString(1)
       let itemId = try a.requireString(2)
-      let url = try a.requireString(3)
+      guard let url = LiveDestination.checked(try a.requireString(3))?.absoluteString else { break }
       let background = a.bool(4)
       if let existing = state.sidebarLiveTab(windowId: windowId, folderId: folderId, itemId: itemId) {
         if !background { activate(existing) }

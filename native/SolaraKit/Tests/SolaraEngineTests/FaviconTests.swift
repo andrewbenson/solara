@@ -9,6 +9,7 @@ final class FakeFaviconClient: EngineClient {
   var bundled: [Bool: Data] = [:]
   var reads = 0
   var fetches = 0
+  var requestedPages: [String] = []
   var writes = 0
   var fetchDelay = false
   var fetchOverride: (@MainActor () async -> Data?)?
@@ -21,6 +22,11 @@ final class FakeFaviconClient: EngineClient {
   func storedFavicon(page: String, engineProfile: String) async throws -> Data? {
     reads += 1
     return stored
+  }
+
+  func fetchFavicon(page: String, source: String, engineProfile: String) async -> Data? {
+    requestedPages.append(page)
+    return await fetchFavicon(source: source, engineProfile: engineProfile)
   }
 
   func fetchFavicon(source: String, engineProfile: String) async -> Data? {
@@ -49,6 +55,7 @@ final class FakeFaviconClient: EngineClient {
     client.stored = nil
     library.invalidate(engineProfile: "")
     #expect(await library.favicon(page: page, source: "https://example.test/icon", engineProfile: "", appearance: false)?.data == Data([2]))
+    #expect(client.requestedPages == ["https://example.test/a"])
     #expect(client.writes == 1)
     client.fetched = nil
     library.invalidate(engineProfile: "")

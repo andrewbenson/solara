@@ -3,6 +3,7 @@ import SolaraCore
 import Foundation
 import SolaraImportAdapter
 import SolaraOmnibox
+import SolaraStore
 import SolaraUI
 
 struct PasswordsImportError: LocalizedError {
@@ -112,6 +113,7 @@ final class PasswordsAdapter: PasswordsServices {
   }
 
   func copy(_ text: String) { SettingsAdapters.copyText(text) }
+  func copySecret(_ text: String) { SecretClipboard.copySecret(text) }
 
   func hostLabel(_ url: String) -> String {
     if let app = SolaraOmnibox.appUrlOrigin(url) { return app }

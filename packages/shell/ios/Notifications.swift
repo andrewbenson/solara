@@ -452,19 +452,27 @@ private final class NotificationDelegateCompletion<Value>: @unchecked Sendable {
       if !granted { record(diagnosticRow(row).merging(["kind": "post", "status": "denied", "authorizationStatus": authorizationStatus, "operation": operation]) { _, b in b }) }
       guard granted, allowed(row), operationWatch == watch else { finishAdd(row, operation: operation, expectedWatch: operationWatch, success: false, completion: completion); return }
       if simulated { finishAdd(row, operation: operation, expectedWatch: operationWatch, success: true, completion: completion); return }
-      install()
-      let content = UNMutableNotificationContent()
-      let resources = row["resources"] as? [String: Any] ?? [:]
-      content.title = text(resources, "title")
-      content.body = text(resources, "body")
-      content.threadIdentifier = hash([text(row, "scope"), text(row, "origin")])
-      content.categoryIdentifier = Self.category
-      if makesSound(row) { content.sound = .default }
-      content.userInfo = route(row)
-      if let attachment = attachment(row) { content.attachments = [attachment] }
-      submitted[id] = route(row)
-      submit(id: id, content: content) { [self] success in
-        finishAdd(row, operation: operation, expectedWatch: operationWatch, success: success, completion: completion)
+      Task { @MainActor [self] in
+        let subtitle = await ShellLiveNotifications.subtitle?(text(row, "profile"), text(row, "origin")) ?? ""
+        guard allowed(row), operationWatch == watch else {
+          finishAdd(row, operation: operation, expectedWatch: operationWatch, success: false, completion: completion)
+          return
+        }
+        install()
+        let content = UNMutableNotificationContent()
+        let resources = row["resources"] as? [String: Any] ?? [:]
+        content.subtitle = subtitle
+        content.title = text(resources, "title")
+        content.body = text(resources, "body")
+        content.threadIdentifier = hash([text(row, "scope"), text(row, "origin")])
+        content.categoryIdentifier = Self.category
+        if makesSound(row) { content.sound = .default }
+        content.userInfo = route(row)
+        if let attachment = attachment(row) { content.attachments = [attachment] }
+        submitted[id] = route(row)
+        submit(id: id, content: content) { [self] success in
+          finishAdd(row, operation: operation, expectedWatch: operationWatch, success: success, completion: completion)
+        }
       }
     }
   }
@@ -1149,6 +1157,7 @@ private final class NotificationDelegateCompletion<Value>: @unchecked Sendable {
 }
 
 @MainActor public enum ShellLiveNotifications {
+  public static var subtitle: (@MainActor (String, String) async -> String)?
   public static var silencesSite: ((_ profileDirectory: String, _ origin: String) -> Bool)?
   public static func receiveResponses(_ receive: @escaping (String, String?, String?) -> Void) {
     NotificationHub.shared.install()

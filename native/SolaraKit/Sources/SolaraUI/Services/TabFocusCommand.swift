@@ -54,7 +54,7 @@ public extension TabFocusCommand {
     for t in tabs where !t.pinned { used[family(t)] = max(used[family(t)] ?? 0, t.lastActiveAt) }
     func last(_ t: Tab) -> Double { shared && !t.pinned ? used[family(t)] ?? t.lastActiveAt : t.lastActiveAt }
     func row(_ t: TabSnapshot, kind: String, id: String, detail: String? = nil) -> TabSearchState.Row {
-      TabSearchState.Row(kind: kind, id: id, title: t.customTitle.flatMap { $0.isEmpty ? nil : $0 } ?? (t.title.isEmpty ? (t.url.isEmpty ? "New Tab" : t.url) : t.title), url: t.url, display: displayUrl(t.url), host: URL(string: t.url)?.host ?? "", favicon: t.favicon, icon: t.customIcon, profileId: t.profileId, detail: detail)
+      TabSearchState.Row(kind: kind, id: id, title: t.customTitle.flatMap { $0.isEmpty ? nil : $0 } ?? (t.title.isEmpty ? (t.url.isEmpty ? "New Tab" : (compactAddress(t.url) ?? t.url)) : t.title), url: t.url, display: displayUrl(t.url), host: URL(string: t.url)?.host ?? "", favicon: t.favicon, icon: t.customIcon, profileId: t.profileId, detail: detail)
     }
     let open = tabs.filter {
       $0.profileId == window.profileId && state.windows[$0.windowId] != nil && state.peeks[$0.windowId]?.tabId != $0.id

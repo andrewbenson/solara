@@ -36,15 +36,17 @@ public struct AutoHideStripStyle: Equatable, Sendable {
   public var divider: CSSColor
   public var secondary: CSSColor
   public var host: String
+  public var parsedHost: Bool
   public var hasPage: Bool
   public var stripes: String?
 
-  public init(card: CSSColor, band: CSSColor?, divider: CSSColor, secondary: CSSColor, host: String, hasPage: Bool, stripes: String? = nil) {
+  public init(card: CSSColor, band: CSSColor?, divider: CSSColor, secondary: CSSColor, host: String, hasPage: Bool, parsedHost: Bool = false, stripes: String? = nil) {
     self.card = card
     self.band = band
     self.divider = divider
     self.secondary = secondary
     self.host = host
+    self.parsedHost = parsedHost
     self.hasPage = hasPage
     self.stripes = stripes
   }
@@ -116,7 +118,6 @@ public final class AutoHideStripView: NSView {
     layer?.addSublayer(divider)
     label.font = .systemFont(ofSize: ToolbarAutoHideMetrics.labelSize, weight: .medium)
     label.alignment = .center
-    label.lineBreakMode = .byTruncatingHead
     label.alphaValue = 0
     label.setAccessibilityRole(.button)
     label.setAccessibilityLabel("Show Toolbar")
@@ -152,6 +153,7 @@ public final class AutoHideStripView: NSView {
     let topChanged = shownTop != top
     shownTop = top
     applySurface(animated: !first)
+    label.lineBreakMode = next.parsedHost ? .byTruncatingHead : .byTruncatingTail
     label.stringValue = next.host
     label.textColor = next.secondary.ns.withAlphaComponent(1)
     labelInk = next.secondary.ns.alphaComponent

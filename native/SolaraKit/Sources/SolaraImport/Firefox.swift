@@ -196,7 +196,11 @@ public enum Firefox {
     let magic = Data("mozLz40\0".utf8)
     guard data.count > 12, data.prefix(8) == magic else { throw ImportError.unreadable("Not a mozlz4 file") }
     var sizeReader = ByteReader(data.subdata(in: 8..<12))
-    guard let size = sizeReader.u32(), size > 0, size < 1 << 30 else { throw ImportError.unreadable("Bad mozlz4 size") }
+    guard let size = sizeReader.u32(), size > 0 else { throw ImportError.unreadable("Bad mozlz4 size") }
+    let limit = 64 * 1024 * 1024
+    guard Int(size) <= limit, data.count - 12 <= limit else {
+      throw ImportError.unreadable("The browser session exceeds the 64 MiB import limit.")
+    }
     let src = data.subdata(in: 12..<data.count)
     var out = Data(count: Int(size))
     let written = out.withUnsafeMutableBytes { dst in
@@ -244,6 +248,6 @@ public enum Firefox {
 
   public static func loadSession(profile: URL) throws -> OpenTabs {
     guard let file = sessionFile(profile: profile) else { throw ImportError.notFound("No session store in this profile") }
-    return try session(decompressMozLz4(Data(contentsOf: file)))
+    return try session(decompressMozLz4(Data(contentsOf: file, options: .mappedIfSafe)))
   }
 }

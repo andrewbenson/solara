@@ -79,6 +79,7 @@ final class FakePasswordsServices: PasswordsServices {
   func importPasswordsCSV(path: String) async throws -> [ImportedCredential] { try csv.get() }
   var inApplicationsFolder: Bool? { applicationsFolder }
   func copy(_ text: String) { copied.append(text) }
+  func copySecret(_ text: String) { copied.append(text) }
 }
 
 final class TestClock: @unchecked Sendable {

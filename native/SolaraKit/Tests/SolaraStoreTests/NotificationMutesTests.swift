@@ -5,6 +5,20 @@ import Testing
 @Suite struct NotificationMutesTests {
   let root = "/Users/me/Library/Application Support/Solara/Chromium"
 
+  @MainActor @Test func subtitlesUseTheSenderAndItsOwnProfile() async {
+    @MainActor func subtitle(_ origin: String) async -> String {
+      await Store.notificationSubtitle(directory: root + "/Profile work", origin: origin) { profile, id in
+        profile == "work" && id == "abcdefghijklmnopabcdefghijklmnop" ? "Inbox" : nil
+      }
+    }
+    #expect(await subtitle("https://www.example.org:443/path?query") == "example.org")
+    #expect(await subtitle("http://www.example.org:8080/") == "example.org:8080")
+    #expect(await subtitle("https://a.very.long.subdomain.of.example.co.uk:9443/") == "….example.co.uk:9443")
+    #expect(await subtitle("chrome-extension://abcdefghijklmnopabcdefghijklmnop/") == "Inbox")
+    #expect(await subtitle("data:text/plain,example.org") == "")
+    #expect(await subtitle("solara://settings/") == "")
+  }
+
   func twoProfiles() throws -> (store: Store, work: String, window: String) {
     let store = makeStore()
     let work = try store.dispatch(Command("createProfile", [["name": "Work"]])).result!.string!

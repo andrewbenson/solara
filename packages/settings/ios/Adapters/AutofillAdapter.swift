@@ -1,6 +1,7 @@
 import AppKit
 import SolaraCore
 import Foundation
+import SolaraStore
 import SolaraUI
 
 @MainActor
@@ -91,5 +92,5 @@ final class AutofillAdapter: AutofillServices {
     }
   }
 
-  func copy(_ text: String) { SettingsAdapters.copyText(text) }
+  func copySecret(_ text: String) { SecretClipboard.copySecret(text) }
 }

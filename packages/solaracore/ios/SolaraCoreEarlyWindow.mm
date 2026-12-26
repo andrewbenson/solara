@@ -936,6 +936,11 @@ void Reconcile(SolaraCoreTab *tab) {
   if ([host isKindOfClass:SolaraCoreWebView.class]) [SolaraCoreEarlyWindow page:tab shownURL:((SolaraCoreWebView *)host).shownURL];
 }
 
+NSString *VeilLogScheme(NSString *address) {
+  if (!address.length) return @"(none)";
+  return [NSURLComponents componentsWithString:address].scheme ?: @"(none)";
+}
+
 void WatchVeil(SolaraCoreTab *tab, ACEarlyVeil *veil, double after) {
   __weak SolaraCoreTab *weakTab = tab;
   __weak ACEarlyVeil *weakVeil = veil;
@@ -948,7 +953,7 @@ void WatchVeil(SolaraCoreTab *tab, ACEarlyVeil *veil, double after) {
     if (left > 0.05) return WatchVeil(page, still, left);
     BOOL answered = NO;
     NSLog(@"[solaracore] page veil lifted %.1f s after the bar showed a URL the engine never sent: shown %@, committed %@, visible %@", kVeilFailSafeSeconds,
-          still.lastShown ?: @"(none)", TabCall(page, @"committedOrigin", &answered) ?: @"(none)", page.url ?: @"(none)");
+          VeilLogScheme(still.lastShown), VeilLogScheme(TabCall(page, @"committedOrigin", &answered)), VeilLogScheme(page.url));
     Unveil(page);
   });
 }

@@ -7758,7 +7758,7 @@ try {
   await check("images", async () => {
     const image = await driver.page(first.id, "downloadImage", `${base}/icon.png`, 64);
     const favicon = await driver.page(first.id, "downloadFavicon", `${base}/icon.png`);
-    const fetched = await driver.engine("fetchFavicon", `${base}/icon.png`, "");
+    const fetched = await driver.engine("fetchFavicon", `${base}/icon.png`, "", base);
     const isData = (r) => JSON.stringify(r ?? null).includes("data:image/png");
     if (!isData(image) || !isData(favicon) || !isData(fetched)) throw new Error(`not data URLs: ${JSON.stringify({ image, favicon, fetched }).slice(0, 300)}`);
     return { image: true, favicon: true, fetched: true };
@@ -7810,6 +7810,7 @@ try {
       if (url.pathname === "/icon.svg") return send(200, "image/svg+xml", svg);
       if (url.pathname === "/svg-as-text") return send(200, "text/plain", svg);
       if (url.pathname === "/icon.tiff") return send(200, "image/png", tiff);
+      if (url.pathname === "/other-host") return send(302, "text/plain", "", { location: `http://127.0.0.1:${icons.address().port}/icon.png?cross-host` });
       if (url.pathname === "/redirect") return send(302, "text/plain", "", { location: "/icon.png?redirected" });
       if (url.pathname === "/missing") return send(404, "image/png", icon);
       if (url.pathname === "/auth") return send(401, "image/png", icon, { "www-authenticate": 'Basic realm="nnfav"' });
@@ -7819,14 +7820,20 @@ try {
     });
     await new Promise((r) => icons.listen(0, "127.0.0.1", r));
     const favBase = `http://nnfav.localhost:${icons.address().port}`;
-    const fetchIcon = async (url, profile = "") => {
+    const fetchIcon = async (url, profile = "", page = favBase) => {
       const started = Date.now();
-      const r = await driver.engine("fetchFavicon", url, profile);
+      const r = await driver.engine("fetchFavicon", url, profile, page);
       return { uri: typeof r?.uri === "string" ? r.uri.slice(0, 22) : null, width: r?.width ?? null, ms: Date.now() - started };
     };
     const ok = (r) => r.uri === "data:image/png;base64,";
     let privateWindow = null;
     try {
+      for (const page of ["https://example.test/", ""]) {
+        const result = await fetchIcon(`${favBase}/icon.png?public-page`, "", page);
+        if (result.uri || seen.some((s) => s.path === "/icon.png?public-page")) throw new Error("unexpected local icon request");
+      }
+      const crossHost = await fetchIcon(`${favBase}/other-host`);
+      if (crossHost.uri || seen.some((s) => s.path === "/icon.png?cross-host")) throw new Error("cross-host local redirect");
       await drive("beginFavicon", { url: `${favBase}/hang` });
       const cookieTab = await openTab(`${favBase}/set-cookie`, "Favicon Cookie");
       const cookie = (await cdp(await pageFor(cookieTab.id, "/set-cookie"), "Runtime.evaluate", { expression: "document.cookie", returnByValue: true })).result.value;

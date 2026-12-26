@@ -1,5 +1,6 @@
 import AppKit
 import SolaraModel
+import SolaraOmnibox
 import SolaraStore
 
 public struct TileFolderPanelSlot: Equatable, Sendable {
@@ -94,6 +95,7 @@ public enum TileFolderPanel {
   public static func title(_ tab: Tab) -> String {
     if let custom = tab.customTitle, !custom.isEmpty { return custom }
     if !tab.title.isEmpty { return tab.title }
+    if let address = compactAddress(tab.url) { return address }
     let label = urlLabel(tab.url)
     return label.isEmpty ? "New Tab" : label
   }

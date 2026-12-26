@@ -248,7 +248,7 @@ enum AutoHideHost {
       let style = AutoHideStripStyle(card: toolbarState.autoHideCard.flatMap { CSSColor($0) } ?? CSSColor("#FFFFFF")!,
         band: palette.background.flatMap { CSSColor($0) }, divider: CSSColor(palette.divider) ?? CSSColor("#00000019")!,
         secondary: CSSColor(palette.secondary) ?? CSSColor("#00000080")!, host: identity.host,
-        hasPage: identity.hasPage, stripes: toolbarState.stripes)
+        hasPage: identity.hasPage, parsedHost: identity.parsedHost, stripes: toolbarState.stripes)
       toolbar.setAutoHideBackdrop(true)
       toolbar.placeBackdrop(pane.strip)
       pane.strip.set(style: style, mode: mode, shownTop: top)

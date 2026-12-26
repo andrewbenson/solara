@@ -203,7 +203,8 @@ final class SidebarHoverCardHost {
         let key = SidebarLiveCardState.itemKey(id)
         self.dismiss()
         NativeSidebarLive.action("open", windowId: self.windowId, folderId: key.folderId, id: key.itemId, background: false)
-      case .open(let url):
+      case .open(let raw):
+        guard let url = LiveDestination.checked(raw)?.absoluteString else { return }
         self.dismiss()
         self.dispatch(Command("newTab", [.string(self.windowId), ["url": .string(url)]]))
       }
@@ -572,7 +573,7 @@ final class SidebarHoverCardHost {
       let host = URL(string: tab.url)?.host?.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
       result["tabId"] = tab.id
       result["title"] = TileFolderPanel.title(tab)
-      result["host"] = tab.url.isEmpty ? nil : host ?? displayUrl(tab.url)
+      result["host"] = tab.url.isEmpty ? nil : compactAddress(tab.url) ?? host ?? displayUrl(tab.url)
       result["sleeping"] = state.live[tab.id]?.discarded == true
       result["buttons"] = buttons.map { ["action": $0.action, "icon": $0.icon, "label": $0.label] }
       result["sidebarWidth"] = width

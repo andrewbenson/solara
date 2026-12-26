@@ -61,7 +61,7 @@ final class FakeLiveFoldersServices: LiveFoldersServices {
   func cancelGithubDeviceFlow(_ flow: LiveDeviceFlow) { calls.append("cancel \(flow.id)") }
   func connectNotion(token: String) async throws { calls.append("notion") }
   func connectGoogleDrive(clientId: String, clientSecret: String) async throws { calls.append("gdrive \(clientId)") }
-  func copyText(_ text: String) { calls.append("copy \(text)") }
+  func copySecret(_ text: String) { calls.append("copy \(text)") }
   func openInBrowser(_ url: String) { calls.append("open \(url)") }
 }
 

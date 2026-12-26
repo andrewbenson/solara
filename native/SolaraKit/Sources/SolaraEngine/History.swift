@@ -124,6 +124,7 @@ public protocol EngineClient: AnyObject {
   func watchBookmarks(engineProfile: String) async throws
   func readBookmarks(engineProfile: String) async throws -> EngineBookmarkTree
   func storedFavicon(page: String, engineProfile: String) async throws -> Data?
+  func fetchFavicon(page: String, source: String, engineProfile: String) async -> Data?
   func fetchFavicon(source: String, engineProfile: String) async -> Data?
   func bundledFavicon(page: String, dark: Bool) async -> Data?
   func storeFavicon(page: String, source: String, data: Data, engineProfile: String) async throws

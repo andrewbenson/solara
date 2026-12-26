@@ -22,7 +22,7 @@ enum SolaraCoreEngineBridge {
 
 @MainActor
 enum SolaraCoreFavicons {
-  static func fetch(_ url: String, profile: String, name: String?, completion: @escaping ([String: Any]?) -> Void) {
+  static func fetch(_ url: String, page: String, profile: String, name: String?, completion: @escaping ([String: Any]?) -> Void) {
     Issue.record("Unexpected favicon fetch: \(url)")
   }
 }

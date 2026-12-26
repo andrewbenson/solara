@@ -26,6 +26,8 @@
 #include "chrome/browser/profiles/profile_observer.h"
 #include "chrome/common/pref_names.h"
 #include "components/prefs/pref_service.h"
+#include "base/strings/string_util.h"
+#include "chrome/browser/solara/ac_download_policy.h"
 #include "components/download/content/public/all_download_item_notifier.h"
 #include "components/download/public/common/download_interrupt_reasons.h"
 #include "components/download/public/common/download_item.h"
@@ -330,6 +332,17 @@ base::DictValue DownloadSettings(Profile* profile) {
 AC_ENGINE_CALL(ac_downloads_settings) {
   solara::Call call(profile_dir, args_json, reply, context);
   if (!call) {
+    return;
+  }
+  if (const auto* filename = call.args().FindString("filename")) {
+    const auto name = base::FilePath(*filename).BaseName().value();
+    const auto suffix =
+        base::FilePath(base::TrimString(name, ". ", base::TRIM_TRAILING))
+            .FinalExtension();
+    const auto extension = base::ToLowerASCII(
+        suffix.empty() ? std::string() : suffix.substr(1));
+    call.TakeReply().Send(base::DictValue().Set(
+        "policy", solara::DownloadPolicy(extension)));
     return;
   }
   call.TakeReply().Send(solara::DownloadSettings(call.profile()));

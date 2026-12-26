@@ -1,6 +1,7 @@
 import AppKit
 import QuartzCore
 import SolaraModel
+import SolaraOmnibox
 import SolaraStore
 
 @MainActor
@@ -536,9 +537,9 @@ final class StripPinnedCell: StripHoverView {
       TabBadgesView.attach(&badges, to: self, flags: context.sidebar.flags, tabId: cell, host: context.sidebar.host, palette: context.base)
       active = context.activeId == cell
       renderRing(tab, context)
-      let title = (tab.customTitle?.isEmpty == false ? tab.customTitle! : !tab.title.isEmpty ? tab.title : tab.url)
+      let title = (tab.customTitle?.isEmpty == false ? tab.customTitle! : !tab.title.isEmpty ? tab.title : (compactAddress(tab.url) ?? tab.url))
       self.title = title
-      toolTip = tab.url.isEmpty ? title : "\(title)\n\(tab.url)"
+      toolTip = tab.url.isEmpty ? title : "\(title)\n\(compactAddress(tab.url) ?? tab.url)"
     }
     repaint()
     needsLayout = true
@@ -964,7 +965,7 @@ final class StripSplitPart: StripHoverView, NSViewToolTipOwner {
     label.color = ink.map { focused ? $0.text : $0.secondary } ?? (focused ? base.selectedText : base.textTab)
     divider.isHidden = first
     divider.backgroundColor = (ink?.divider ?? base.textTertiary).cgColor
-    tip = tab.title.isEmpty ? tab.url : tab.title
+    tip = tab.title.isEmpty ? (compactAddress(tab.url) ?? tab.url) : tab.title
     needsLayout = true
   }
 

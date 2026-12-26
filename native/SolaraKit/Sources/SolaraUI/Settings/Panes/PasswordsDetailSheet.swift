@@ -66,7 +66,7 @@ struct PasswordDetailSheet: View {
                 .textSelection(.enabled)
               PasswordsIconButton(icon: revealed ? "eye.slash" : "eye", tooltip: revealed ? "Hide" : "Show") { revealed.toggle() }
               PasswordsIconButton(icon: "doc.on.doc", tooltip: "Copy Password") {
-                if let password, !password.isEmpty { services.copy(password) }
+                if let password, !password.isEmpty { services.copySecret(password) }
               }
             }
           }

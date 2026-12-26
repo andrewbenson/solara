@@ -2,6 +2,46 @@ import XCTest
 @testable import SolaraImport
 
 final class ReviewRegressionTests: XCTestCase {
+  func testZipSizeLimitsBeforeExtraction() throws {
+    func directory(_ compressed: UInt32, _ expanded: UInt32, count: Int = 1) -> Data {
+      var bytes = Data()
+      for _ in 0..<count {
+        var entry = Data(count: 46)
+        entry.replaceSubrange(0..<4, with: [0x50, 0x4b, 1, 2])
+        entry[10] = 8
+        for i in 0..<4 {
+          entry[20 + i] = UInt8(truncatingIfNeeded: compressed >> (i * 8))
+          entry[24 + i] = UInt8(truncatingIfNeeded: expanded >> (i * 8))
+        }
+        bytes.append(entry)
+      }
+      var end = Data(count: 22)
+      end.replaceSubrange(0..<4, with: [0x50, 0x4b, 5, 6])
+      end[10] = UInt8(count)
+      bytes.append(end)
+      return bytes
+    }
+    let limit: UInt32 = 128 * 1024 * 1024
+    XCTAssertEqual(try ZipArchive(directory(1, limit, count: 4)).entries.count, 4)
+    for data in [directory(1, limit + 1), directory(limit + 1, 1), directory(1, .max)] {
+      XCTAssertThrowsError(try ZipArchive(data)) { error in
+        XCTAssertEqual(error as? ImportError, .unreadable("A file in the Safari export exceeds the 128 MiB import limit."))
+      }
+    }
+    XCTAssertThrowsError(try ZipArchive(directory(1, limit, count: 5))) { error in
+      XCTAssertEqual(error as? ImportError, .unreadable("The Safari export exceeds the 512 MiB import limit."))
+    }
+  }
+
+  func testMozLz4SizeLimit() {
+    for header: [UInt8] in [[1, 0, 0, 4], [255, 255, 255, 255]] {
+      let data = Data("mozLz40\0".utf8) + Data(header + [0])
+      XCTAssertThrowsError(try Firefox.decompressMozLz4(data)) { error in
+        XCTAssertEqual(error as? ImportError, .unreadable("The browser session exceeds the 64 MiB import limit."))
+      }
+    }
+  }
+
   func testMalformedFirefoxOriginAttributesDoNotTrap() {
     XCTAssertTrue(Firefox.originAttributes("^=").isolated)
     XCTAssertTrue(Firefox.originAttributes("^=1&userContextId=0").isolated)

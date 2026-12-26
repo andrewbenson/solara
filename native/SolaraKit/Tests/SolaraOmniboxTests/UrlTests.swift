@@ -4,6 +4,20 @@ import Testing
 @testable import SolaraOmnibox
 
 @Suite struct UrlTests {
+  @Test func addressLabelsSeparateOriginsFromPageText() {
+    for (input, label, host) in [
+      ("blob:https://www.example.org:443/id#tail", "example.org", true),
+      ("filesystem:https://www.example.org:8443/temporary/name", "example.org:8443", true),
+      ("blob:null/id", "blob:", false), ("data://example.org/name", "data:", false),
+      ("about:blank?text#tail", "about:blank", false), ("about:other#tail", "about:", false),
+      ("custom:opaque?tail", "Page", false),
+    ] {
+      #expect(breadcrumb(input).host == label)
+      #expect(urlForDisplay(input) == label)
+      #expect(hasAddressHost(input) == host)
+    }
+  }
+
   @Test func resolveInputTurnsTypedTextIntoAURL() {
     #expect(resolveInput("apple.com") == "https://apple.com")
     #expect(resolveInput("localhost:3000") == "http://localhost:3000")

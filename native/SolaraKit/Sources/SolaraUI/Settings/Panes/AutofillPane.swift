@@ -137,7 +137,7 @@ public protocol AutofillServices: AnyObject {
   func saveCard(_ card: CardInput, number: String?, profile: String) async -> String?
   func deleteAutofillEntry(_ id: String, profile: String) async
   func revealCardNumber(_ id: String, profile: String) async -> String?
-  func copy(_ text: String)
+  func copySecret(_ text: String)
 }
 
 enum AutofillText {

@@ -7,6 +7,36 @@ import Testing
 
 @MainActor
 @Suite struct LiveWorkspaceTests {
+  @Test func signInChecksTheTargetBeforeOpening() async throws {
+    let store = fixture()
+    _ = try makeWindow(store)
+    let presenter = LiveBrowserAuth(store: { store }, focus: { _ in Issue.record("Unexpected focus") }, timeout: .zero)
+    await #expect(throws: LiveAuthError("Invalid sign-in URL")) {
+      try await presenter.authorize(url: "https://user@example.org/auth", redirectPrefix: GoogleAuth.redirect)
+    }
+  }
+
+  @Test func onlyCheckedLiveLinksOpen() throws {
+    let store = fixture()
+    let window = try makeWindow(store)
+    let before = store.state.tabs.count
+    for prefix in ["http://", "https://user@", "https://x\\@", "https://x\t@"] {
+      let url = prefix + "meet.google.com/abc-defg-hij"
+      #expect(!Meetings.isMeetingUrl(url))
+      #expect(!Meetings.isCalendarUrl(prefix + "calendar.google.com/"))
+      #expect(Meetings.joinLink(url: url, location: nil, notes: nil) == nil)
+      try store.dispatch(Command("openSidebarLiveItem", [.string(window), "folder", "item", .string(url), false]))
+    }
+    #expect(store.state.tabs.count == before)
+    #expect(Meetings.relatedLinks(url: nil, location: nil, notes: "https://example.org:8443/path").isEmpty)
+    #expect(Meetings.isMeetingUrl("https://meet.google.com:443/abc-defg-hij"))
+    let opened = try store.dispatch(Command("openSidebarLiveItem", [
+      .string(window), "folder", "item", "https://example.org/a b", false,
+    ])).result?.string
+    let id = try #require(opened)
+    #expect(store.state.tabs[id]?.url == "https://example.org/a%20b")
+  }
+
   private func fixture() -> Store {
     Store(state: BrowserState(settings: Settings.hydrated(from: nil)), memory: StoreMemory(ids: IdSource(launch: "live")), checksInvariants: true, clock: { 1_000 })
   }

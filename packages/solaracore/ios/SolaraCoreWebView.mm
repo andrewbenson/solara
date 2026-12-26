@@ -4077,12 +4077,19 @@ static NSString *LinkKeyAction(NSString *key) {
   completion(_tab ? _tab.navigationEntries : @[]);
 }
 
+- (NSString *)iconPageURL {
+  for (NSDictionary *entry in _tab.navigationEntries) {
+    if ([entry[@"current"] boolValue]) return entry[@"url"] ?: @"";
+  }
+  return @"";
+}
+
 - (void)downloadFavicon:(NSString *)url name:(NSString *)name completion:(void (^)(NSDictionary<NSString *, id> *))completion {
-  [SolaraCoreFavicons fetch:url profile:_profile name:name completion:completion];
+  [SolaraCoreFavicons fetch:url page:self.iconPageURL profile:_profile name:name completion:completion];
 }
 
 - (void)downloadImage:(NSString *)url maxPixels:(NSInteger)maxPixels completion:(void (^)(NSDictionary<NSString *, id> *))completion {
-  [SolaraCoreFavicons fetch:url profile:_profile name:nil completion:completion];
+  [SolaraCoreFavicons fetch:url page:self.iconPageURL profile:_profile name:nil completion:completion];
 }
 
 - (void)mediaCommand:(NSString *)action seconds:(double)seconds {

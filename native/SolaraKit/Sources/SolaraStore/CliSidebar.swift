@@ -1,17 +1,32 @@
+import Foundation
 import SolaraModel
+
+public func controlAddress(_ raw: String, owner: Bool) -> String {
+  if owner { return raw }
+  guard let colon = raw.firstIndex(of: ":") else { return "" }
+  let scheme = String(raw[..<colon])
+  guard scheme.range(of: #"^[A-Za-z][A-Za-z0-9+.\-]*\z"#, options: .regularExpression) != nil else { return "" }
+  let prefix = scheme + ":"
+  guard ["http", "https"].contains(scheme.lowercased()),
+    !raw.contains("\\"), var parts = URLComponents(string: raw), parts.host?.isEmpty == false else { return prefix }
+  if parts.user == nil && parts.password == nil { return raw }
+  parts.user = nil
+  parts.password = nil
+  return parts.string ?? prefix
+}
 
 extension Store {
   @discardableResult
   public func cliSidebar(_ request: JSONValue) throws -> JSONValue {
     let preflight = try CliSidebarPlan(state: committedSnapshot.state, request: request)
-    if preflight.operation == "sidebar.list" { return try preflight.inventory() }
+    if preflight.operation == "sidebar.list" { return try preflight.inventory(owner: true) }
     let preview = try preflight.mutation()
     if preflight.values["dryRun"]?.bool == true {
       return ["operation": .string(preflight.operation), "dryRun": true, "changes": JSONValue([preview.description])]
     }
     return try sequence {
       let planner = try CliSidebarPlan(state: state, request: request)
-      if planner.operation == "sidebar.list" { return try planner.inventory() }
+      if planner.operation == "sidebar.list" { return try planner.inventory(owner: true) }
       let plan = try planner.mutation()
       let dryRun = planner.values["dryRun"]?.bool ?? false
       var response: JSONObject = ["operation": .string(planner.operation), "dryRun": .bool(dryRun), "changes": JSONValue([plan.description])]
@@ -37,8 +52,8 @@ extension BrowserState {
     return planner.touched
   }
 
-  public func controlInventory(_ allowed: Set<String>, groupsOnly: Bool = false) throws -> JSONValue {
-    try CliSidebarPlan(state: self, request: ["operation": "sidebar.list"]).inventory(allowed, groupsOnly: groupsOnly)
+  public func controlInventory(_ allowed: Set<String>, groupsOnly: Bool = false, owner: Bool = false) throws -> JSONValue {
+    try CliSidebarPlan(state: self, request: ["operation": "sidebar.list"]).inventory(allowed, groupsOnly: groupsOnly, owner: owner)
   }
 }
 
@@ -319,7 +334,7 @@ private final class CliSidebarPlan {
     return CliSidebarMutation(commands: [Command("placeTabs", [JSONValue([id]), placement])], description: "Move tab \(id) \(anchors[0]) tab \(anchorId)")
   }
 
-  func inventory(_ allowed: Set<String>? = nil, groupsOnly: Bool = false) throws -> JSONValue {
+  func inventory(_ allowed: Set<String>? = nil, groupsOnly: Bool = false, owner: Bool = false) throws -> JSONValue {
     func included(_ id: String) -> Bool { allowed?.contains(id) ?? true }
     let profiles = state.profiles.values.filter { included($0.id) && !Ids.isIncognitoProfile($0.id) }
     let windows = state.windowOrder.compactMap { state.windows[$0] }.filter { !$0.incognito && !$0.isSmall && !Ids.isIncognitoProfile($0.profileId) && included($0.profileId) && state.profiles[$0.profileId] != nil }
@@ -336,7 +351,7 @@ private final class CliSidebarPlan {
       }
       let memberRows: [JSONValue] = tabs.filter { members.contains($0.id) }.map { tab in
         ["id": .string(tab.id), "windowId": .string(tab.windowId), "profileId": .string(tab.profileId),
-          "title": .string(tab.customTitle ?? tab.title), "url": .string(tab.url)]
+          "title": .string(tab.customTitle ?? tab.title), "url": .string(controlAddress(tab.url, owner: owner))]
       }
       let profileRows: [JSONValue] = profiles.map { ["id": .string($0.id), "name": .string($0.name)] }
       return ["groups": .array(groupRows), "tabs": .array(memberRows), "profiles": .array(profileRows)]
@@ -361,9 +376,9 @@ private final class CliSidebarPlan {
     }
     for folder in folders { inventory.append(folder.object!, to: "folders") }
     for tab in tabs {
-      var row: JSONObject = ["asleep": .bool(tab.unloaded == true || state.live[tab.id]?.discarded == true), "id": .string(tab.id), "windowId": .string(tab.windowId), "profileId": .string(tab.profileId), "title": .string(tab.customTitle ?? tab.title), "url": .string(tab.url), "pinned": .bool(tab.pinned), "groupId": JSONValue(Groups.innermostGroupOf(state.groups, tab.id)?.id), "folderId": JSONValue(tileFolderOf(tab)?.id)]
+      var row: JSONObject = ["asleep": .bool(tab.unloaded == true || state.live[tab.id]?.discarded == true), "id": .string(tab.id), "windowId": .string(tab.windowId), "profileId": .string(tab.profileId), "title": .string(tab.customTitle ?? tab.title), "url": .string(controlAddress(tab.url, owner: owner)), "pinned": .bool(tab.pinned), "groupId": JSONValue(Groups.innermostGroupOf(state.groups, tab.id)?.id), "folderId": JSONValue(tileFolderOf(tab)?.id)]
       if allowed != nil && state.inPinnedContainer(tab.id) {
-        row["homeUrl"] = .string(tab.pinnedUrl ?? tab.url)
+        row["homeUrl"] = .string(controlAddress(tab.pinnedUrl ?? tab.url, owner: owner))
         row["parked"] = false
       }
       inventory.append(row, to: "tabs")
@@ -372,8 +387,8 @@ private final class CliSidebarPlan {
       let pin = saved.snapshot
       inventory.append([
         "profileId": .string(pin.profileId), "profile": JSONValue(state.profiles[pin.profileId]?.name),
-        "title": .string(pin.customTitle ?? pin.title), "url": .string(pin.url),
-        "homeUrl": .string(pin.pinnedUrl ?? pin.url), "parked": true, "pinned": .bool(pin.pinned),
+        "title": .string(pin.customTitle ?? pin.title), "url": .string(controlAddress(pin.url, owner: owner)),
+        "homeUrl": .string(controlAddress(pin.pinnedUrl ?? pin.url, owner: owner)), "parked": true, "pinned": .bool(pin.pinned),
         "groupId": JSONValue(saved.groupId)
       ], to: "parkedPins")
     }

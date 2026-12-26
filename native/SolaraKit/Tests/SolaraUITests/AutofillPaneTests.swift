@@ -49,7 +49,7 @@ final class FakeAutofillServices: AutofillServices {
     revealCalls.append(id)
     return "4242424242424242"
   }
-  func copy(_ text: String) { copied.append(text) }
+  func copySecret(_ text: String) { copied.append(text) }
 }
 
 @MainActor

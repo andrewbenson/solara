@@ -209,7 +209,7 @@ struct LiveFoldersGithubConnect: View {
       services.setGithubClientId(id)
       let started = try await services.startGithubDeviceFlow(clientId: id)
       flow = started
-      services.copyText(started.userCode)
+      services.copySecret(started.userCode)
       services.openInBrowser(started.verificationUri)
       try await services.finishGithubDeviceFlow(started)
     }

@@ -7,7 +7,7 @@ public struct LiveHTTPRequest: Sendable, Equatable {
   public var body: Data?
   public var followsRedirects: Bool
 
-  public init(method: String = "GET", url: String, headers: [String: String] = [:], body: Data? = nil, followsRedirects: Bool = true) {
+  public init(method: String = "GET", url: String, headers: [String: String] = [:], body: Data? = nil, followsRedirects: Bool = false) {
     self.method = method
     self.url = url
     self.headers = headers

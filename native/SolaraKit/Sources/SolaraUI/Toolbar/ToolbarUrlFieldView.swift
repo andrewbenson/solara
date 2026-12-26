@@ -319,7 +319,7 @@ final class ToolbarUrlFieldView: NSView {
   }
 
   private var hostOverflows: Bool {
-    guard let state, state.developer == nil, label.frame.width > 0 else { return false }
+    guard let state, state.parsedHost == true, state.developer == nil, label.frame.width > 0 else { return false }
     let hostWidth = (state.host as NSString).size(withAttributes: [.font: hostFont]).width
     return ceil(hostWidth) > label.frame.width - 2 * ToolbarUrlFieldView.labelInset
   }

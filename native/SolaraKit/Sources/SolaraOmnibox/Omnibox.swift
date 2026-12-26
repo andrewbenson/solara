@@ -318,12 +318,47 @@ private func splitCrumbs(_ title: Units) -> [Units] {
   return out
 }
 
+private func specialAddress(_ url: Units) -> (label: Units, host: Bool)? {
+  guard let prefix = leadingScheme(url) else { return nil }
+  let scheme = JS.lower(prefix).string
+  switch scheme {
+  case "http", "https", "file", "chrome", "solara": return nil
+  case "blob", "filesystem":
+    let inner = Array(url.dropFirst(prefix.count + 1))
+    if let parsed = parseUrl(inner), ["http", "https"].contains(parsed.scheme.string),
+      let origin = URLComponents(string: inner.string), origin.user == nil, origin.password == nil,
+      origin.host?.isEmpty == false, !inner.contains(0x5c),
+      !parsed.host.isEmpty, !parsed.host.string.contains("@") {
+      return (breadcrumb(inner.string).host.units, true)
+    }
+    return (Units(scheme + ":"), false)
+  case "data": return (Units("data:"), false)
+  case "about":
+    let name = url.dropFirst(prefix.count + 1).prefix { $0 != Unit.question && $0 != Unit.hash }
+    return (Units(name.elementsEqual(Units("blank")) ? "about:blank" : "about:"), false)
+  default:
+    if let parsed = parseUrl(url), !parsed.host.isEmpty { return nil }
+    return (Units("Page"), false)
+  }
+}
+
+public func compactAddress(_ url: String) -> String? {
+  specialAddress(url.units)?.label.string
+}
+
+public func hasAddressHost(_ url: String) -> Bool {
+  let u = url.units
+  return specialAddress(u)?.host ?? (parseUrl(u)?.host.isEmpty == false)
+}
+
 public func breadcrumb(_ url: String, title: String? = nil) -> Breadcrumb {
   let u = url.units
   let parsed = parseUrl(u)
   let app = appUrlOrigin(u)
   let host: Units
-  if let app {
+  if let special = specialAddress(u) {
+    host = special.label
+  } else if let app {
     host = app
   } else if let parsed {
     let shown = displayHost(parsed.host)
@@ -346,6 +381,7 @@ public func breadcrumb(_ url: String, title: String? = nil) -> Breadcrumb {
 }
 
 func urlForDisplay(_ url: Units) -> Units {
+  if let special = specialAddress(url) { return special.label }
   if appUrlOrigin(url) != nil {
     let app = toAppUrl(url)
     guard let firstSlash = app.firstIndex(of: Unit.slash), app.hasPrefix([Unit.slash, Unit.slash], at: firstSlash) else { return app }

@@ -12,6 +12,15 @@ enum NativeExtensionCommands {
   private static var heldStates: [String: JSONObject] = [:]
   static func install() {
     NativeSiteControls.shared.extensions = site
+    ShellLiveNotifications.subtitle = { directory, origin in
+      await Store.notificationSubtitle(directory: directory, origin: origin) { profile, id in
+        if NativeExtensionCatalog.current,
+          let name = NativeExtensionCatalog.catalog.lists[profile]?.first(where: { $0["id"]?.string == id })?["name"]?.string,
+          !name.isEmpty { return name }
+        let installed = try? await ExtensionsAdapter().listExtensions(profile: profile)
+        return installed?.first(where: { $0.id == id })?.name
+      }
+    }
     ShellMenus.extensionCatalog = {
       guard NativeExtensionCatalog.current, let state = NativeStoreHandle.store?.state else { return [] }
       guard let window = state.ui.focusedWindowId, state.windows[window] != nil else { return [] }

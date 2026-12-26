@@ -216,7 +216,6 @@ final class SmallBarField: NSView {
     addSubview(icon)
     addSubview(symbol)
     host.font = .systemFont(ofSize: 13, weight: .medium)
-    host.lineBreakMode = .byTruncatingHead
     host.isSelectable = false
     addSubview(host)
     title.fadeWidth = 14
@@ -256,6 +255,7 @@ final class SmallBarField: NSView {
     }
     let hasUrl = !next.url.isEmpty
     host.isHidden = !hasUrl
+    host.lineBreakMode = hasAddressHost(next.url) ? .byTruncatingHead : .byTruncatingTail
     host.stringValue = next.host
     host.textColor = palette.textPrimary
     title.isHidden = !hasUrl || next.title.isEmpty || next.title == next.host

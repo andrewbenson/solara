@@ -12,6 +12,9 @@ public struct FaviconLookup: Sendable, Equatable {
 
 public extension EngineClient {
   func storedFavicon(page: String, engineProfile: String) async throws -> Data? { nil }
+  func fetchFavicon(page: String, source: String, engineProfile: String) async -> Data? {
+    await fetchFavicon(source: source, engineProfile: engineProfile)
+  }
   func fetchFavicon(source: String, engineProfile: String) async -> Data? { nil }
   func bundledFavicon(page: String, dark: Bool) async -> Data? { nil }
   func storeFavicon(page: String, source: String, data: Data, engineProfile: String) async throws {}
@@ -182,7 +185,7 @@ public final class FaviconLibrary {
       if !privateProfile, !key.page.isEmpty, let data = try? await client.storedFavicon(page: key.page, engineProfile: engineProfile), !data.isEmpty {
         return FaviconLookup(data: data, source: "chrome")
       }
-      if !key.source.isEmpty, let data = await client.fetchFavicon(source: key.source, engineProfile: engineProfile), !data.isEmpty {
+      if !key.source.isEmpty, let data = await client.fetchFavicon(page: key.page, source: key.source, engineProfile: engineProfile), !data.isEmpty {
         if !privateProfile, !key.page.isEmpty, (key.source.hasPrefix("http://") || key.source.hasPrefix("https://")), !request.invalidated {
           try? await client.storeFavicon(page: key.page, source: key.source, data: data, engineProfile: engineProfile)
         }

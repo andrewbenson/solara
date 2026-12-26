@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "base/functional/bind.h"
 #include "base/scoped_observation.h"
@@ -15,7 +16,10 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_observer.h"
 #include "content/public/browser/storage_partition.h"
+#include "net/url_request/redirect_info.h"
+#include "solara/core/ac_icon_host.h"
 #include "net/base/mime_sniffer.h"
+#include "services/network/public/mojom/client_security_state.mojom.h"
 #include "net/base/net_errors.h"
 #include "net/http/http_response_headers.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
@@ -90,9 +94,10 @@ class IconFetch : public ProfileObserver {
  public:
   static void Start(Profile* profile,
                     const GURL& url,
+                    const GURL& page,
                     size_t max_bytes,
                     void (^completion)(NSData* _Nullable)) {
-    (new IconFetch(profile, completion))->Load(profile, url, max_bytes);
+    (new IconFetch(profile, completion))->Load(profile, url, page, max_bytes);
   }
 
   IconFetch(const IconFetch&) = delete;
@@ -105,21 +110,53 @@ class IconFetch : public ProfileObserver {
   }
   ~IconFetch() override = default;
 
-  void Load(Profile* profile, const GURL& url, size_t max_bytes) {
+  void Load(Profile* profile, const GURL& url, const GURL& page, size_t max_bytes) {
     auto request = std::make_unique<network::ResourceRequest>();
     request->url = url;
     request->method = "GET";
     request->credentials_mode = network::mojom::CredentialsMode::kOmit;
     request->destination = network::mojom::RequestDestination::kImage;
+    const bool same_host = solaracore::SameIconHost(
+        page.is_valid() && page.SchemeIsHTTPOrHTTPS(), page.host(), url.host());
+    if (!same_host) {
+      auto state = network::mojom::ClientSecurityState::New();
+      state->ip_address_space = network::mojom::IPAddressSpace::kPublic;
+      state->is_web_secure_context = page.SchemeIs("https");
+      state->local_network_access_request_policy =
+          network::mojom::LocalNetworkAccessRequestPolicy::kBlock;
+      request->trusted_params.emplace();
+      request->trusted_params->client_security_state = std::move(state);
+    }
     loader_ = network::SimpleURLLoader::Create(std::move(request),
                                                kTrafficAnnotation);
-    loader_->SetTimeoutDuration(kTimeout);
+    loader_->SetOnRedirectCallback(base::BindRepeating(
+        &IconFetch::OnRedirect, base::Unretained(this), base::Unretained(profile), page, max_bytes));
+    loader_->SetTimeoutDuration(deadline_ - base::TimeTicks::Now());
     loader_->DownloadToString(
         profile->GetDefaultStoragePartition()
             ->GetURLLoaderFactoryForBrowserProcess()
             .get(),
         base::BindOnce(&IconFetch::OnLoaded, base::Unretained(this)),
         max_bytes);
+  }
+
+  void OnRedirect(Profile* profile,
+                  GURL page,
+                  size_t max_bytes,
+                  const GURL& before,
+                  const net::RedirectInfo& info,
+                  const network::mojom::URLResponseHead&,
+                  std::vector<std::string>*) {
+    const GURL next = info.new_url;
+    if (!next.SchemeIsHTTPOrHTTPS() || ++redirects_ > 20 ||
+        base::TimeTicks::Now() >= deadline_) {
+      Finish(nil);
+      return;
+    }
+    if (before.host() != next.host()) {
+      loader_.reset();
+      Load(profile, next, page, max_bytes);
+    }
   }
 
   void OnLoaded(std::optional<std::string> body) {
@@ -140,6 +177,8 @@ class IconFetch : public ProfileObserver {
     });
   }
 
+  const base::TimeTicks deadline_ = base::TimeTicks::Now() + kTimeout;
+  int redirects_ = 0;
   void (^completion_)(NSData* _Nullable);
   std::unique_ptr<network::SimpleURLLoader> loader_;
   base::ScopedObservation<Profile, ProfileObserver> observation_{this};
@@ -150,6 +189,7 @@ class IconFetch : public ProfileObserver {
 @implementation SolaraCoreProfile (Icons)
 
 - (void)fetchIcon:(NSString*)url
+             page:(NSString*)page
          maxBytes:(NSUInteger)maxBytes
        completion:(void (^)(NSData* _Nullable body))completion {
   const GURL target(base::SysNSStringToUTF8(url ?: @""));
@@ -162,7 +202,7 @@ class IconFetch : public ProfileObserver {
     return;
   }
   IconFetch::Start(
-      profile, target,
+      profile, target, GURL(base::SysNSStringToUTF8(page ?: @"")),
       std::min<size_t>(maxBytes,
                        network::SimpleURLLoader::kMaxBoundedStringDownloadSize),
       completion);

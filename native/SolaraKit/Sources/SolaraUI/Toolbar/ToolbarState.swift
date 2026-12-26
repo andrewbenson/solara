@@ -70,6 +70,7 @@ public struct ToolbarDeveloperState: Codable, Equatable, Sendable {
 public struct ToolbarUrlState: Codable, Equatable, Sendable {
   public var developer: ToolbarDeveloperState?
   public var host: String
+  public var parsedHost: Bool? = nil
   public var restTrail: String
   public var hoverTrail: String
   public var insecure: String?

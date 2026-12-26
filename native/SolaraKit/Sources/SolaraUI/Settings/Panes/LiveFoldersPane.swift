@@ -143,7 +143,7 @@ public protocol LiveFoldersServices: AnyObject {
   func cancelGithubDeviceFlow(_ flow: LiveDeviceFlow)
   func connectNotion(token: String) async throws
   func connectGoogleDrive(clientId: String, clientSecret: String) async throws
-  func copyText(_ text: String)
+  func copySecret(_ text: String)
   func openInBrowser(_ url: String)
 }
 

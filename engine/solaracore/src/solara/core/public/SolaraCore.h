@@ -161,6 +161,7 @@ SOLARACORE_EXPORT
 
 @interface SolaraCoreProfile (Icons)
 - (void)fetchIcon:(NSString*)url
+             page:(NSString*)page
          maxBytes:(NSUInteger)maxBytes
        completion:(void (^)(NSData* _Nullable body))completion;
 @end

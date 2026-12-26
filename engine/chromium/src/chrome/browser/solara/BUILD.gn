@@ -1,8 +1,22 @@
 # Copyright 2026 Solara. Apache-2.0.
 
 import("//testing/test.gni")
+import("//third_party/protobuf/proto_library.gni")
 
 assert(is_mac)
+
+action("download_policy") {
+  script = "download_policy.py"
+  policy_dir = "components/safe_browsing/content/resources/download_file_types"
+  inputs = [ "$root_gen_dir/$policy_dir/download_file_types.pb" ]
+  outputs = [ "$target_gen_dir/ac_download_policy.h" ]
+  deps = [ "//$policy_dir:make_file_types_protobuf" ]
+  args = [
+    rebase_path(proto_python_root, root_build_dir),
+    rebase_path(inputs[0], root_build_dir),
+    rebase_path(outputs[0], root_build_dir),
+  ]
+}
 
 source_set("solara") {
   sources = [
@@ -66,6 +80,7 @@ source_set("solara") {
     "ac_zoom.h",
     "pip/ac_document_pip_bar.cc",
     "pip/ac_document_pip_bar.h",
+    "pip/ac_document_pip_widths.h",
     "pip/ac_pip_controls.cc",
     "pip/ac_pip_controls.h",
     "pip/ac_pip_mac.h",
@@ -128,6 +143,7 @@ source_set("solara") {
     "//components/password_manager/core/common",
     "//components/performance_manager",
     "//components/prefs",
+    ":download_policy",
     "//components/search_engines",
     "//components/sessions",
     "//components/sessions:session_id",

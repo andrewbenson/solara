@@ -37,7 +37,8 @@ struct MCPTests {
     try PropertyListEncoder().encode(["CFBundleShortVersionString": "7.3.1"]).write(to: root.appending(path: "Info.plist"))
     var arrived: AsyncStream<Void>.Continuation?
     var pending: (@MainActor (String?) -> Void)?
-    let server = try ControlSocket(root: root, resources: resources, state: { store.state }) { _, done in pending = done; arrived?.finish() }
+    var pageOverride: BrowserState?
+    let server = try ControlSocket(root: root, resources: resources, state: { pageOverride ?? store.state }) { _, done in pending = done; arrived?.finish() }
     var current = true
     var invalidatePicture = false
     var started = [String]()
@@ -248,6 +249,13 @@ struct MCPTests {
     #expect(url["structuredContent"] == nil)
     #expect(url.text().contains("untrusted"))
     #expect(url.text().components(separatedBy: "example.org").count == 2)
+    pageOverride = store.state
+    pageOverride?.tabs[tab]?.url = "https://reader:fixture@example.org/path"
+    let filtered = try await request(a, "tools/call", "current_url")
+    let filteredText = try #require(filtered["content"]?.array?.last?["text"]?.string)
+    #expect(try JSONValue.parseUnique(Data(filteredText.utf8))["result"]?["url"] == "https://example.org/path")
+    #expect(!filtered.text().contains("reader:fixture"))
+    pageOverride = nil
     let image = try await request(a, "tools/call", "screenshot_tab", arguments: ["id": .string(tab)])
     #expect(image["_meta"]?["untrusted"] == true)
     #expect(image["content"]?.array?.last?["type"] == "image")

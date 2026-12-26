@@ -32,6 +32,11 @@ private final class AgentFixture: AgentSettings {
 
 @MainActor
 struct AgentsPaneTests {
+  @Test func levelsExplainLocalCommandAccess() {
+    #expect(AgentsPaneModel.accessDescription.contains("limits what Solara offers an app"))
+    #expect(AgentsPaneModel.accessDescription.contains("run commands on this Mac can access more"))
+  }
+
   @Test func raycastRequiresOptInAndHasItsOwnLevel() throws {
     let service = try AgentFixture()
     defer { service.clean() }

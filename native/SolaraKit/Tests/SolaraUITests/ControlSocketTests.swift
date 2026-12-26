@@ -617,6 +617,35 @@ struct ControlSocketTests {
     }
   }
 
+  @Test func listingAddressesRespectTheCallerBeforeTruncationAndSearch() throws {
+    let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)))
+    let window = try #require(try store.dispatch(Command("createWindow")).result?.string)
+    let tab = try #require(store.state.activeTabId(window))
+    try store.dispatch(Command("pinTabs", [JSONValue([tab]), true]))
+    var state = store.state
+    let raw = "https://user:p%40ss@example.test/a?q=1#here"
+    state.tabs[tab]?.url = raw
+    state.tabs[tab]?.pinnedUrl = "file:///private/report"
+    state.tabs[tab]?.customTitle = "Keep me"
+    for owner in [false, true] {
+      let plan = ControlPlan(handler: .list_tabs, args: [:], state: state, available: ["default"], owner: owner)
+      let result = try plan.listing(["default"], blocked: 0) { _ in [] }
+      let row = try #require(result["tabs"]?.array?.first)
+      #expect(row["url"]?.string == (owner ? raw : "https://example.test/a?q=1#here"))
+      #expect(row["homeUrl"]?.string == (owner ? "file:///private/report" : "file:"))
+      #expect(row["title"] == "Keep me")
+      let find = ControlPlan(handler: .find, args: ["query": "user"], state: state, available: ["default"], owner: owner)
+      let matches = try find.listing(["default"], blocked: 0) { _ in [] }
+      #expect(matches["matches"]?.array?.isEmpty == !owner)
+    }
+    for scheme in ["file", "data", "javascript", "blob"] {
+      #expect(controlAddress(scheme + ":private", owner: false) == scheme + ":")
+    }
+    state.tabs[tab]?.url = "https://" + String(repeating: "a", count: 9000) + "@example.test/"
+    let inventory = try state.controlInventory(["default"])
+    #expect(inventory["tabs"]?.array?.first?["url"] == "https://example.test/")
+  }
+
   @Test func pinHomesAndParkedProfiles() throws {
     let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)))
     let window = try #require(try store.dispatch(Command("createWindow", [["url": "https://home.test/"]])).result?.string)
@@ -794,7 +823,8 @@ struct ControlSocketTests {
     #expect(rows.first?["actions"] == ["cancel"])
     #expect(rows.first?["received"] == 7)
     #expect(rows.first?["total"] == 12)
-    #expect(rows.first?["url"] == "")
+    #expect(rows.first?["url"] == "file:")
+    #expect(!rows.contains { $0.text().contains("/secret") })
     #expect(rows.last?["actions"] == ["open", "reveal"])
     #expect(rows.last?["url"] == "https://example.test/file")
     #expect(rows.last?["path"] == nil)

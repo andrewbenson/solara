@@ -276,7 +276,7 @@ struct ControlPlan {
       let profile = state.profiles[item.profileId]?.name ?? ""
       identity.append([id, String(item.createdAt), item.windowId, item.profileId, profile, title, item.url])
       rows.append(["id": .string(id), "windowId": .string(item.windowId), "profileId": .string(item.profileId),
-        "profile": .string(profile), "title": .string(title), "url": .string(item.url)])
+        "profile": .string(profile), "title": .string(title), "url": .string(controlAddress(item.url, owner: owner))])
     }
     let token = SHA256.hash(data: try JSONEncoder().encode(identity)).map { String(format: "%02x", $0) }.joined()
     receipt["preview"] = .string(token)

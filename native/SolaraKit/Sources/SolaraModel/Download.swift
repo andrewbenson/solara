@@ -30,6 +30,12 @@ public struct Download: Sendable, Hashable {
   public var paused: Bool { json["paused"]?.bool == true }
   public var dangerous: Bool { isDownloading && json["dangerous"]?.bool == true }
 
+  public static func canOpenSource(_ url: String) -> Bool {
+    guard let components = URLComponents(string: url), let scheme = components.scheme?.lowercased(),
+      ["http", "https"].contains(scheme), components.host?.isEmpty == false else { return false }
+    return components.url != nil
+  }
+
   public func allows(_ action: DownloadAction, fileExists: Bool = false) -> Bool {
     switch action {
     case .open, .reveal, .trash: state == "finished" && fileExists
@@ -39,10 +45,9 @@ public struct Download: Sendable, Hashable {
     case .cancel: isDownloading
     case .remove: !isDownloading
     case .retry:
-      (state == "failed" || state == "cancelled") && URLComponents(string: url).map {
-        ["http", "https"].contains($0.scheme?.lowercased() ?? "") && $0.host?.isEmpty == false
-      } == true
-    case .source, .copy: !url.isEmpty
+      (state == "failed" || state == "cancelled") && Self.canOpenSource(url)
+    case .source: Self.canOpenSource(url)
+    case .copy: !url.isEmpty
     case .whenDone: isDownloading && !dangerous
     }
   }

@@ -169,12 +169,13 @@ public struct ToolbarPresenter {
   }
 
   static func address(_ url: String, title: String, fullURL: Bool, insecure: String?) -> (host: String, rest: String, hover: String) {
+    if let label = compactAddress(url) { return (label, "", "") }
     let file = url.hasPrefix("file:")
     let shownHost = file ? "File" : breadcrumb(url).host
     let filePath = String(url.dropFirst("file://".count))
     let full = file ? " " + (filePath.removingPercentEncoding ?? filePath) : urlForDisplay(url)
     let path = !file && full.hasPrefix(shownHost) ? String(full.dropFirst(shownHost.count)) : full
-    let scheme = insecure != nil && !shownHost.isEmpty ? url.range(of: "://") : nil
+    let scheme = insecure != nil && !shownHost.isEmpty ? url.range(of: "^[a-zA-Z][a-zA-Z0-9+.-]*://", options: .regularExpression) : nil
     let host = (scheme.map { String(url[..<$0.upperBound]) } ?? "") + shownHost
     let web = url.range(of: "^https?:", options: [.regularExpression, .caseInsensitive]) != nil
     let rest: String
@@ -323,7 +324,7 @@ public struct ToolbarPresenter {
     if canSplit { hover.append(small("split", "rectangle.split.2x1", hint("Open Split View", "split", input))) }
     let pinned = input.popover == "siteControls"
     hover.append(small("siteControls", "slider.horizontal.3", "Site Controls", active: pinned))
-    return ToolbarUrlState(developer: developer, host: shown.host, restTrail: shown.rest, hoverTrail: shown.hover,
+    return ToolbarUrlState(developer: developer, host: shown.host, parsedHost: hasAddressHost(tab.url), restTrail: shown.rest, hoverTrail: shown.hover,
       insecure: insecure, hoverButtons: hover, trailing: trailing(input, page: page, translation: translation), pinned: pinned)
   }
 

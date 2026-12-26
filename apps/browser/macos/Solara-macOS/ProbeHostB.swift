@@ -1104,7 +1104,7 @@ enum ProbeHostB {
       guard let url = args["url"] as? String, ["127.0.0.1", "localhost", "nnfav.localhost"].contains(URLComponents(string: url)?.host ?? "") else { throw ProbeFailure.invalidArgument }
       faviconResult = nil
       let start = ProcessInfo.processInfo.systemUptime
-      SolaraCoreFavicons.fetch(url, profile: "", name: nil) { result in
+      SolaraCoreFavicons.fetch(url, page: url, profile: "", name: nil) { result in
         let uri = (result as? [String: Any])?["uri"] as? String
         Task { @MainActor in
           faviconResult = ["uri": uri.map { String($0.prefix(22)) } as Any? ?? NSNull(), "ms": (ProcessInfo.processInfo.systemUptime - start) * 1000]

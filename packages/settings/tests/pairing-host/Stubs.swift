@@ -80,7 +80,17 @@ typealias LiveAdapter = StubAdapter
   func startWhenReady() {}
 }
 typealias NativeAppStartup = StubStartup
-typealias NativeCliControl = StubStartup
+@MainActor final class NativeCliControl: AgentSettings {
+  static let shared = NativeCliControl()
+  let agentRoot: URL? = nil
+  let agentPolicy: AgentPolicy? = nil
+  let agentProfiles: [Profile] = []
+  func updateAgentGrants(_ change: (inout AgentPolicy) -> Void) throws {}
+  func rotateAgentCredential(_ client: String) throws {}
+  func resetAgentGrants() throws {}
+  func install() {}
+  func startWhenReady() {}
+}
 typealias NativeMemoryTrim = StubStartup
 typealias NativeProfileWarmup = StubStartup
 typealias NativeUserScripts = StubStartup
@@ -93,6 +103,10 @@ typealias NativeSiteControls = StubStartup
   func diagnostics() -> [String: Any] { [:] }
   func feedbackTarget() -> Target { .page("") }
   func sendFeedback(_ argument: String?) {}
+}
+@MainActor final class AppUpdater {
+  static let shared = AppUpdater()
+  var openUpdateSettings: (() -> Void)?
 }
 @MainActor enum SettingsPrewarm { static let warming = false; static func schedule() {} }
 @MainActor enum SettingsTimings { static func paneAppeared(_ pane: String) {}; static func navigating(_ pane: String) {} }

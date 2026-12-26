@@ -23,27 +23,27 @@ struct SadTabHostTests {
     expect(!content.takesFocus, "sad tab hosting must not acquire page focus")
     expect(view.showing == .crashed && view.controlFrames["Reload"] != nil, "the initial state must render the native crash controls")
     content.onState?(state("a", nil))
-    failures += await verifyControlInput(view, labels: ["Reload"], present: { content.onState?(state("a", "crashed")) }, count: { SettingsAdapters.calls.count })
+    failures += await verifyControlInput(view, labels: ["Reload"], present: { content.onState?(state("a", "crashed")) }, count: { PanePrompts.calls.count })
     view.onAction(.reload)
     await Task.yield()
-    expect(SettingsAdapters.calls.last == ["pane.sadTab", "small", "a", "reload"], "reload must retain window and tab identity")
+    expect(PanePrompts.calls.last == ["small", "a", "reload"], "reload must retain window and tab identity")
     content.onState?(state("b", "unresponsive"))
     expect(view.showing == .unresponsive && view.controlFrames["Wait"] != nil && view.controlFrames["Exit Page"] != nil, "state updates must switch to native unresponsive controls")
     content.onState?(state("b", nil))
-    failures += await verifyControlInput(view, labels: ["Wait", "Exit Page"], present: { content.onState?(state("b", "unresponsive")) }, count: { SettingsAdapters.calls.count })
+    failures += await verifyControlInput(view, labels: ["Wait", "Exit Page"], present: { content.onState?(state("b", "unresponsive")) }, count: { PanePrompts.calls.count })
     for action in [SadTabAction.exit, .wait] {
       view.onAction(action)
       await Task.yield()
-      expect(SettingsAdapters.calls.last == ["pane.sadTab", "small", "b", action.rawValue], "actions must use the current tab identity")
+      expect(PanePrompts.calls.last == ["small", "b", action.rawValue], "actions must use the current tab identity")
     }
     expect(HostedSadTab.describe("other") == nil, "hosting must remain scoped to its own window")
     content.onState?(state("b", nil))
     expect(view.isHidden && view.hitTest(CGPoint(x: 20, y: 20)) == nil, "a clear state must remove native drawing and hits")
     content.onState?("{}")
-    let count = SettingsAdapters.calls.count
+    let count = PanePrompts.calls.count
     view.onAction(.reload)
     await Task.yield()
-    expect(SettingsAdapters.calls.count == count, "malformed state must disarm stale recovery actions")
+    expect(PanePrompts.calls.count == count, "malformed state must disarm stale recovery actions")
     let replacement = HostedViews.make("sadTab", windowId: "small", state: state("b", "crashed"))!
     content.onUnmount?()
     expect(HostedSadTab.describe("small") != nil, "an old unmount must preserve the replacement host")

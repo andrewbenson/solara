@@ -1,10 +1,10 @@
 import Foundation
+import SolaraUI
 
 @MainActor
-enum SettingsAdapters {
+enum PanePrompts {
   static var calls: [[String]] = []
-  static func js(_ name: String, _ windowId: String, _ tabId: String, _ action: String) async -> Bool {
-    calls.append([name, windowId, tabId, action])
-    return true
+  static func sadTabAction(_ windowId: String, _ tabId: String, _ action: SadTabAction) {
+    calls.append([windowId, tabId, action.rawValue])
   }
 }

@@ -435,11 +435,11 @@ default build identity requires the `.dev` profile. The release profile is for
 `--owner` builds and `release.sh`. Compile-only gates skip profile signing.
 
 `publish.sh` and the staged-rollout step (`rollout-everyone.sh`, in the release skill) take one lock, the branch
-`release-lock` (created atomically through GitHub's API, its commit message naming the holder and the time), before
+`release-lock` (created by a Git push with an empty lease, its commit message naming the holder and the time), before
 they read the latest release and the feeds, and give it back on exit, so two publishes can't build on the same
 snapshot. A second publish meanwhile stops, naming the holder; a lock older than 2 h (a publish that died) is broken
-only with `--break-lock`, and only when its holder and time can be read. Dry runs take it too, and write nothing else;
-`PUBLISH_LOCK` renames it for dry runs only.
+only with `--break-lock`, and only when its holder and time can be read. Dry runs preview the feed without taking or breaking the lock.
+Real publishes always use `release-lock` and reject `PUBLISH_LOCK`.
 
 ## Sparkle 2.9.6: unsigned updates and 0.1.0
 

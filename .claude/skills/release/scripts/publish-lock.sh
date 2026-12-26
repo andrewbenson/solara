@@ -43,6 +43,7 @@ new_lock_commit() {
 }
 
 take_lock() {
+  [ "$dry" != 1 ] || return 0
   local purpose="$1" commit existing message since now age
   commit="$(new_lock_commit "$purpose")"
   if lock_push "" "$commit:$lock_ref"; then

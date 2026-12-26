@@ -17,6 +17,9 @@ typedef void (^SolaraCoreResult)(NSDictionary<NSString *, id> *result);
     NS_SWIFT_NAME(password(profile:origin:username:completion:));
 + (void)savePassword:(NSString *)profile origin:(NSString *)origin username:(NSString *)username password:(NSString *)password
           completion:(SolaraCoreResult)completion NS_SWIFT_NAME(savePassword(profile:origin:username:password:completion:));
++ (void)replaceSyncedPassword:(NSString *)profile origin:(NSString *)origin username:(NSString *)username
+                     expected:(NSString *)expected replacement:(NSString *)replacement completion:(SolaraCoreResult)completion
+    NS_SWIFT_NAME(replaceSyncedPassword(profile:origin:username:expected:replacement:completion:));
 + (void)updatePassword:(NSString *)profile origin:(NSString *)origin username:(NSString *)username
            newUsername:(nullable NSString *)newUsername newPassword:(nullable NSString *)newPassword completion:(SolaraCoreResult)completion
     NS_SWIFT_NAME(updatePassword(profile:origin:username:newUsername:newPassword:completion:));

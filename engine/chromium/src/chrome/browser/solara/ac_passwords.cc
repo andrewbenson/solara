@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/barrier_closure.h"
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/files/file_path.h"
@@ -22,10 +23,13 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
+#include "base/types/expected.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/extensions/api/passwords_private/passwords_private_delegate.h"
 #include "chrome/browser/extensions/api/passwords_private/passwords_private_delegate_factory.h"
+#include "chrome/browser/password_manager/factories/account_password_store_factory.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
+#include "chrome/browser/solara/ac_passwords_replace.h"
 #include "chrome/browser/solara/ac_reauth.h"
 #include "chrome/browser/solara/ac_sensitive_args.h"
 #include "chrome/common/extensions/api/passwords_private.h"
@@ -34,7 +38,10 @@
 #include "components/os_crypt/async/common/encryptor.h"
 #include "components/password_manager/core/browser/export/export_progress_status.h"
 #include "components/password_manager/core/browser/export/password_manager_exporter.h"
+#include "components/password_manager/core/browser/password_store/password_store_consumer.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
+#include "components/password_manager/core/browser/password_store/stored_credential.h"
+#include "components/password_manager/core/browser/password_string.h"
 #include "components/password_manager/core/browser/ui/credential_ui_entry.h"
 #include "components/password_manager/core/browser/ui/saved_passwords_presenter.h"
 #include "components/password_manager/core/common/password_manager_constants.h"
@@ -300,6 +307,109 @@ std::u16string UTF16Of(const Secret& secret) {
   return base::UTF8ToUTF16(secret.value());
 }
 
+class PasswordReplacement final : public password_manager::PasswordStoreConsumer {
+ public:
+  using Store = password_manager::PasswordStoreInterface;
+  using Row = password_manager::StoredCredential;
+
+  PasswordReplacement(Call& call,
+                      std::string origin,
+                      std::string username,
+                      const Secret& expected,
+                      const Secret& replacement)
+      : reply_(call.TakeReply()),
+        origin_(std::move(origin)),
+        username_(base::UTF8ToUTF16(username)),
+        expected_(UTF16Of(expected)),
+        replacement_(UTF16Of(replacement)),
+        profile_(ProfilePasswordStoreFactory::GetForProfile(
+            call.profile(), ServiceAccessType::EXPLICIT_ACCESS)),
+        account_(AccountPasswordStoreFactory::GetForProfile(
+            call.profile(), ServiceAccessType::EXPLICIT_ACCESS)) {}
+
+  void Read() {
+    if (!profile_) {
+      return Finish(false);
+    }
+    pending_ = account_ ? 2 : 1;
+    profile_->GetAllLogins(weak_.GetWeakPtr());
+    if (account_) {
+      account_->GetAllLogins(weak_.GetWeakPtr());
+    }
+  }
+
+  void Finish(bool confirmed) {
+    if (!reply_) {
+      return;
+    }
+    weak_.InvalidateWeakPtrs();
+    expected_.secure_clear();
+    replacement_.secure_clear();
+    rows_.clear();
+    profile_.reset();
+    account_.reset();
+    Reply reply = std::move(*reply_);
+    reply_.reset();
+    if (confirmed) {
+      return reply.Ok();
+    }
+    reply.Send(base::DictValue().Set(ids_.empty() ? "refused" : "uncertain",
+                                     true));
+  }
+
+ private:
+  void OnGetPasswordStoreResultsOrErrorFrom(
+      Store* store,
+      base::expected<std::vector<Row>, password_manager::PasswordStoreBackendError>
+          result) override {
+    if (!result.has_value()) {
+      return Finish(false);
+    }
+    for (auto& row : *result) {
+      if (row.IsUsingAccountStore() != (store == account_.get())) {
+        return Finish(false);
+      }
+      rows_.push_back(std::move(row));
+    }
+    if (--pending_) {
+      return;
+    }
+    auto rows = MatchingLogins(std::move(rows_), origin_, username_,
+                               ids_.empty() ? expected_ : replacement_);
+    auto ids = LoginIds(rows);
+    if (ids.empty()) {
+      return Finish(false);
+    }
+    if (!ids_.empty()) {
+      return Finish(ids == ids_);
+    }
+    if (expected_ == replacement_) {
+      return Finish(true);
+    }
+    ids_ = std::move(ids);
+    ChangePasswords(rows, replacement_, base::Time::Now());
+    auto done = base::BarrierClosure(
+        rows.size(), base::BindOnce(&PasswordReplacement::Read,
+                                    weak_.GetWeakPtr()));
+    for (auto& row : rows) {
+      auto& target = row.IsUsingAccountStore() ? account_ : profile_;
+      target->UpdateLogin(std::move(row), done);
+    }
+  }
+
+  std::optional<Reply> reply_;
+  const std::string origin_;
+  const std::u16string username_;
+  password_manager::PasswordString expected_;
+  password_manager::PasswordString replacement_;
+  scoped_refptr<Store> profile_;
+  scoped_refptr<Store> account_;
+  int pending_ = 0;
+  std::vector<Row> rows_;
+  LoginIdentities ids_;
+  base::WeakPtrFactory<PasswordReplacement> weak_{this};
+};
+
 Check Gone(std::string origin, std::string username) {
   return base::BindRepeating(
       [](const std::string& origin, const std::string& username,
@@ -329,8 +439,8 @@ using solara::Session;
 
 #define AC_PASSWORDS_OPEN() AC_PASSWORDS_OPEN_WITH(args_json)
 
-#define AC_PASSWORDS_SENSITIVE_ARGS(args)                                   \
-  solara::SensitiveArgs args(args_json, solara::kMaxSecretArgsBytes);         \
+#define AC_PASSWORDS_SENSITIVE_ARGS(args, limit)                            \
+  solara::SensitiveArgs args(args_json, limit);                             \
   if (!args.dict()) {                                                       \
     return call.TakeReply().Error(args.too_large()                          \
                                       ? "arguments too large"               \
@@ -420,7 +530,7 @@ AC_ENGINE_CALL(ac_passwords_reveal) {
 
 AC_ENGINE_CALL(ac_passwords_add) {
   AC_PASSWORDS_OPEN_WITH(nullptr);
-  AC_PASSWORDS_SENSITIVE_ARGS(args);
+  AC_PASSWORDS_SENSITIVE_ARGS(args, solara::kMaxSecretArgsBytes);
   const std::string origin = args.String("origin");
   std::optional<solara::Secret> secret = args.SecretAt("password");
   if (!secret) {
@@ -450,9 +560,32 @@ AC_ENGINE_CALL(ac_passwords_add) {
           origin, args.String("username"), std::move(password)));
 }
 
+AC_ENGINE_CALL(ac_passwords_replace) {
+  Call call(profile_dir, nullptr, reply, context);
+  if (!call) {
+    return;
+  }
+  AC_PASSWORDS_SENSITIVE_ARGS(args, 2 * solara::kMaxSecretArgsBytes);
+  const std::string origin = args.String("origin");
+  auto expected = args.SecretAt("expected");
+  auto replacement = args.SecretAt("replacement");
+  if (origin.empty() || !args.dict()->FindString("username") || !expected ||
+      expected->value().empty() || !replacement || replacement->value().empty()) {
+    return call.TakeReply().Error("bad arguments");
+  }
+  auto operation = std::make_unique<solara::PasswordReplacement>(
+      call, origin, args.String("username"), *expected, *replacement);
+  operation->Read();
+  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE,
+      base::BindOnce(&solara::PasswordReplacement::Finish, std::move(operation),
+                     false),
+      base::Seconds(3));
+}
+
 AC_ENGINE_CALL(ac_passwords_update) {
   AC_PASSWORDS_OPEN_WITH(nullptr);
-  AC_PASSWORDS_SENSITIVE_ARGS(args);
+  AC_PASSWORDS_SENSITIVE_ARGS(args, solara::kMaxSecretArgsBytes);
   std::optional<solara::Secret> new_password = args.SecretAt("newPassword");
   if (!new_password) {
     return call.TakeReply().Error("bad arguments");

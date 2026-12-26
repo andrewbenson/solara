@@ -16,7 +16,7 @@ namespace {
 bool RefusesSafeModeCall(NSString *name) {
   if (!SolaraCoreHost.safeMode) return false;
   static NSSet<NSString *> *mutations = [NSSet setWithArray:@[
-    @"ac_favicons_set", @"ac_passwords_mark",
+    @"ac_favicons_set", @"ac_passwords_mark", @"ac_passwords_replace",
     @"ac_extensions_configure", @"ac_extensions_install", @"ac_extensions_install_crx", @"ac_extensions_reload",
     @"ac_extensions_set_enabled", @"ac_extensions_sync_apply", @"ac_extensions_sync_state", @"ac_extensions_uninstall",
     @"ac_tab_restore_tag", @"ac_tab_restore_take", @"ac_tab_restore_load"

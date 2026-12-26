@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SolaraModel
 import SolaraSyncCore
@@ -24,6 +25,30 @@ public final class ScopeState: @unchecked Sendable {
   var historyBaselineExpiry: Double?
   static let historyBaselineExpiryField = "historyBaselineExpiry"
   public var unapplied: [String] = []
+  private var uncertainPasswords = JSMap<[String]>()
+
+  private func passwordDigest(_ key: String, _ value: String) -> String {
+    Data(SHA256.hash(data: Data((key + "\u{0}" + value).utf8))).base64EncodedString()
+  }
+
+  fileprivate func matchesReplacement(_ key: String, _ value: String) -> Bool {
+    guard let digests = uncertainPasswords[key] else { return false }
+    return digests.contains(passwordDigest(key, value))
+  }
+
+  fileprivate func rememberReplacement(_ key: String, _ value: String) {
+    let digest = passwordDigest(key, value)
+    var digests = uncertainPasswords[key] ?? []
+    if !digests.contains(digest) {
+      digests.append(digest)
+      uncertainPasswords[key] = digests
+    }
+  }
+
+  fileprivate func settleReplacement(_ key: String) {
+    if !uncertainPasswords.isEmpty { uncertainPasswords.removeValue(forKey: key) }
+  }
+
   public var vv = JSMap<Double>()
   public var extra = JSMap<[Double]>()
   public var files = JSMap<FileMeta>()
@@ -53,6 +78,7 @@ public final class ScopeState: @unchecked Sendable {
     for (key, value) in json["records"]?.object ?? [:] { records[key] = SyncRecord(json: value) }
     for (key, value) in json["base"]?.object ?? [:] { if let text = value.string { base[key] = text } }
     unapplied = json["unapplied"]?.array?.compactMap(\.string) ?? []
+    for (key, value) in json["uncertainPasswords"]?.object ?? [:] { uncertainPasswords[key] = value.array?.compactMap(\.string) }
     vv = numbers(json["vv"])
     for (key, value) in json["extra"]?.object ?? [:] { extra[key] = value.array?.compactMap(\.number) ?? [] }
     for (key, value) in json["files"]?.object ?? [:] { files[key] = FileMeta(json: value) }
@@ -77,7 +103,7 @@ public final class ScopeState: @unchecked Sendable {
 
   static let knownKeys = [
     "records", "base", "unapplied", "vv", "extra", "files", "damaged", "pendingSince", "seq", "outbox", "journal", "seen", "joined", "awaitRemote",
-    "applyAs", "snapshotAt", "pending", historyBaselineExpiryField,
+    "uncertainPasswords", "applyAs", "snapshotAt", "pending", historyBaselineExpiryField,
   ]
 
   public var json: JSONValue {
@@ -86,6 +112,7 @@ public final class ScopeState: @unchecked Sendable {
       "vv": .object(vv.mapValues(JSONValue.number)), "extra": .object(extra.mapValues { .array($0.map(JSONValue.number)) }),
       "files": .object(files.mapValues(\.json)), "damaged": .object(damaged.mapValues(JSONValue.number)),
     ]
+    if !uncertainPasswords.isEmpty { out["uncertainPasswords"] = .object(uncertainPasswords.mapValues { JSONValue($0) }) }
     if let pendingSince { out["pendingSince"] = .object(pendingSince.mapValues(JSONValue.number)) }
     out["seq"] = .number(seq)
     out["outbox"] = .array(outbox.map(\.json))
@@ -215,6 +242,7 @@ public struct ExtractContext {
   public let downloading: () -> Bool
   public let agreedKeys: () -> [String]
   public let unapplied: (String) -> Bool
+  var matchesReplacement: (String, String) -> Bool = { _, _ in false }
   var incoming: (String) -> Bool = { _ in false }
   public var peers: () -> JSMap<Double> = { [:] }
   public var caughtUp: () -> Bool = { false }
@@ -247,6 +275,8 @@ public struct ApplyRecords {
   public let joined: Bool
   var bookmarkWire = false
   var tracksWrittenKeys = true
+  var matchesReplacement: (String, String) -> Bool = { _, _ in false }
+  var rememberReplacement: (String, String) -> Void = { _, _ in }
 
   func nativeString(_ value: String) -> String { bookmarkWire ? BookmarkString.display(value) : value }
   func nativeValue(_ value: JSONValue) -> JSONValue { bookmarkWire ? BookmarkWire.toNative(value) : value }
@@ -448,6 +478,7 @@ func publishAdapter(_ state: ScopeState, _ adapter: SyncAdapter, _ clock: Clock,
   let pendingApply = beforePull ? OrderedSet(state.unapplied) : incoming
   context.incoming = { pendingApply.contains($0) }
   context.bookmarkWire = state.bookmarkWire
+  context.matchesReplacement = state.matchesReplacement
   context.peers = {
     var heard = JSMap<Double>()
     for (_, file) in state.files where file.k == .snapshot || file.k == .log && (file.s.map { covered(state.vv, Origin(file.d, $0)) } ?? false) {
@@ -474,6 +505,7 @@ func publishAdapter(_ state: ScopeState, _ adapter: SyncAdapter, _ clock: Clock,
     state.records[key] = SyncRecord(h: h, v: value, o: Origin(device, state.seq + 1))
     state.outbox.append(Op(k: key, h: h, v: value))
     published.insert(key)
+    state.settleReplacement(key)
     stamps[key] = h
     return true
   }
@@ -884,6 +916,8 @@ func applyAdapter(
   if state.applyAs![adapter.prefix] == nil { state.applyAs![adapter.prefix] = state.joined ? "joined" : "joining" }
   var records = ApplyRecords(known: { state.records.contains($0) }, stamp: { state.records[$0]?.h }, now: now, horizon: horizon, joined: state.applyAs![adapter.prefix] == "joined")
   records.bookmarkWire = state.bookmarkWire
+  records.matchesReplacement = state.matchesReplacement
+  records.rememberReplacement = state.rememberReplacement
   records.tracksWrittenKeys = writtenKeysOnly && !normalizeWritten
   beforeApply?(mine)
   var effectiveBase = state.base.filter { key, _ in key.jsStartsWith(adapter.prefix) }
@@ -924,7 +958,10 @@ func applyAdapter(
   for key in mine {
     if refused.contains(JSKey(key)) || (written.map { !$0.contains(JSKey(key)) } ?? false) {
       left.append(key)
-    } else if let value = shown[key] {
+      continue
+    }
+    state.settleReplacement(key)
+    if let value = shown[key] {
       state.base[key] = BookmarkWire.canonical(value, enabled: state.bookmarkWire)
     } else {
       state.base.removeValue(forKey: key)

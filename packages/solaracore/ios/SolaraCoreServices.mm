@@ -174,6 +174,13 @@ NSString *StoreFolder(NSString *profile, NSString *extensionId, id version) {
       completion:completion];
 }
 
++ (void)replaceSyncedPassword:(NSString *)profile origin:(NSString *)origin username:(NSString *)username
+                     expected:(NSString *)expected replacement:(NSString *)replacement completion:(SolaraCoreResult)completion {
+  NSAssert(NSThread.isMainThread, @"replaceSyncedPassword off main");
+  [self call:@"ac_passwords_replace" profile:profile args:@{@"origin" : origin, @"username" : username}
+      secrets:@{@"expected" : expected, @"replacement" : replacement} completion:completion];
+}
+
 + (void)updatePassword:(NSString *)profile origin:(NSString *)origin username:(NSString *)username
            newUsername:(NSString *)newUsername newPassword:(NSString *)newPassword completion:(SolaraCoreResult)completion {
   NSAssert(NSThread.isMainThread, @"updatePassword off main");

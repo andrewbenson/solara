@@ -7,6 +7,8 @@ public enum DocumentRead: Sendable, Equatable {
   case failure(String)
 }
 
+public enum PasswordReplacementError: Error { case uncertain }
+
 public protocol LedgerPasswordsHost: AnyObject, Sendable {
   func engineProfile(_ profileId: String) -> String
   func readMarked(_ engineProfile: String) async throws -> JSONValue?
@@ -19,33 +21,10 @@ public protocol LedgerPasswordsHost: AnyObject, Sendable {
   func sleep(_ ms: Double) async
 }
 
-public func replaceSealedLogin(
-  remove: () async throws -> Bool,
-  save: () async throws -> Bool,
-  restore: @escaping @Sendable () async throws -> Bool
-) async throws -> Bool {
-  try Task.checkCancellation()
-  guard try await remove() else { return false }
-  let saved: Bool
-  do {
-    try Task.checkCancellation()
-    saved = try await save()
-  } catch {
-    try await restoreSealedLogin(restore)
-    throw error
-  }
-  if !saved { try await restoreSealedLogin(restore) }
-  return saved
-}
-
-public enum SealedLoginReplacementFailure: Error {
-  case restorationRefused
-}
-
-private func restoreSealedLogin(_ restore: @escaping @Sendable () async throws -> Bool) async throws {
-  guard try await Task.detached(operation: restore).value else {
-    throw SealedLoginReplacementFailure.restorationRefused
-  }
+struct ExpectedReplacement: Sendable, Equatable {
+  let local: String
+  let target: String
+  var refused = false
 }
 
 public struct LedgerPasswordsMemory: Sendable, Equatable {
@@ -57,6 +36,7 @@ public struct LedgerPasswordsMemory: Sendable, Equatable {
   public var heldDigests: OrderedDict<JSKey, String>
   public var confirmed: OrderedSet<JSKey>
   public var restoring: OrderedDict<JSKey, String>
+  var expectedPasswords = [JSKey: ExpectedReplacement]()
   public var judgedForFolder: OrderedSet<JSKey>
 
   public init(

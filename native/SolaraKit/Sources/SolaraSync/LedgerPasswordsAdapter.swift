@@ -232,6 +232,10 @@ public final class LedgerPasswordsAdapter: SyncAdapter, Sendable {
     var j = judge(
       here.local, decided.fresh ? nil : here.mark, ledger, records, at, agreedHere: { context.base($0).flatMap(LedgerValue.init(json:)) },
       unapplied: context.unapplied)
+    for (key, login) in here.local where context.matchesReplacement(key, login.value.s) {
+      j.seed.remove(key)
+      j.apply.insert(key)
+    }
     let deletedBeforeUpgrade = j.deletedBeforeUpgrade.elements
     let recordOpens = try await host.checkSealed(deletedBeforeUpgrade.map { records[$0]!.v! })
     for (i, key) in deletedBeforeUpgrade.enumerated() where !((i < recordOpens.count ? recordOpens[i] : nil) == .bool(true)) {
@@ -287,6 +291,11 @@ public final class LedgerPasswordsAdapter: SyncAdapter, Sendable {
       s.memory.heldDigests = heldDigests
       s.memory.claimed = OrderedSet(live.map { JSKey($0.key) })
       s.memory.judgedForFolder = OrderedSet(j.apply.elements.map(JSKey.init))
+      s.memory.expectedPasswords.removeAll(keepingCapacity: true)
+      for key in j.apply {
+        guard let target = records[key]?.v, let local = here.local[key] else { continue }
+        s.memory.expectedPasswords[JSKey(key)] = ExpectedReplacement(local: local.value.s, target: target.s)
+      }
       return (live, gated)
     }
     guard let decision else { return nil }
@@ -323,15 +332,24 @@ public final class LedgerPasswordsAdapter: SyncAdapter, Sendable {
     let haveHere = changed.filter { before.local[$0] != nil }
     let opens = try await host.checkSealed(haveHere.map { before.local[$0]!.value })
     let unopened = OrderedSet(haveHere.indices.filter { !(($0 < opens.count ? opens[$0] : nil) == .bool(true)) }.map { haveHere[$0] })
+    var refused = OrderedSet<String>()
     let kept = state.withLock { s in
       OrderedSet(changed.filter { key in
         if unopened.contains(key) || s.memory.claimed.contains(JSKey(key)) || s.memory.held.contains(JSKey(key)) { return true }
-        guard let have = before.local[key], !s.memory.judgedForFolder.contains(JSKey(key)) else { return false }
-        if let entry = ledger?.keys[key] { return digestOf(have.value) != entry.d.first }
+        guard let have = before.local[key] else { return false }
+        if records.matchesReplacement(key, have.value.s) { return false }
+        if s.memory.judgedForFolder.contains(JSKey(key)) {
+          guard let target = wantedValue(key), let expected = s.memory.expectedPasswords[JSKey(key)] else { return false }
+          if (expected.refused || target.s.jsEquals(expected.target)) && !have.value.s.jsEquals(expected.local) && !have.value.s.jsEquals(target.s) {
+            refused.insert(key)
+            return true
+          }
+          return false
+        }
+        if let entry = ledger?.keys[key] { return have.value != wantedValue(key) && digestOf(have.value) != entry.d.first }
         return digestOf(have.value) != digestOf(wantedValue(key))
       })
     }
-    var refused = OrderedSet<String>()
     let engine = profile
     for key in changed where !kept.contains(key) {
       let v = wantedValue(key)
@@ -339,8 +357,15 @@ public final class LedgerPasswordsAdapter: SyncAdapter, Sendable {
       let newline = key.jsIndexOf("\n")
       var ok = true
       if let v, v.json.truthy {
-        if have?.json["s"] == v.json["s"] { continue }
-        ok = try await host.saveSealed(engine, v, replacing: have)
+        if have?.json["s"] == v.json["s"], !records.matchesReplacement(key, v.s) { continue }
+        do {
+          ok = try await host.saveSealed(engine, v, replacing: have)
+        } catch {
+          guard have != nil, !(error is CancellationError) else { throw error }
+          try Task.checkCancellation()
+          if error is PasswordReplacementError { records.rememberReplacement(key, v.s) }
+          ok = false
+        }
       } else if have != nil {
         ok = try await host.deletePassword(engine, key.jsSlice(3, newline), key.jsSlice(newline + 1)) && ok
       }
@@ -365,6 +390,9 @@ public final class LedgerPasswordsAdapter: SyncAdapter, Sendable {
     state.withLock { s in
       if failing.contains(where: { !s.memory.unconfirmed.contains($0) }) { s.memory.quietUntil = quietAt }
       s.memory.unconfirmed = failing
+      for key in refused {
+        s.memory.expectedPasswords[JSKey(key)]?.refused = !confirmed(latest, key)
+      }
     }
     guard let latest else { return .failed }
     let written = wanted.filter { confirmed(latest, $0) }
@@ -373,6 +401,16 @@ public final class LedgerPasswordsAdapter: SyncAdapter, Sendable {
       for key in written { writtenRecords[key] = LedgerRecord(v: wantedValue(key), h: "") }
       let newest = jsMax(0, written.map { latest.local[$0]?.modified ?? 0 }.reduce(-Double.infinity, jsMax))
       if !(await write(latest, writtenRecords, written, newest).value) { return .failed }
+      state.withLock { s in
+        for key in written where s.memory.expectedPasswords[JSKey(key)]?.refused == true {
+          s.memory.expectedPasswords[JSKey(key)] = nil
+          s.memory.judgedForFolder.remove(JSKey(key))
+        }
+      }
+    }
+    if !records.tracksWrittenKeys && !refused.isEmpty {
+      let accepted = OrderedSet(written)
+      throw ApplyRefusal(changed.filter { !accepted.contains($0) })
     }
     return .written(written)
   }

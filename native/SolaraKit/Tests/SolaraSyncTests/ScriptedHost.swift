@@ -56,6 +56,10 @@ final class ScriptedHost: BookmarksHost, HistoryHost, PasswordsHost, @unchecked 
 
   func readLogins(_ engineProfile: String) async throws -> JSONValue? { next("readLogins", [.string(engineProfile)]) }
 
+  func replacePassword(_ engine: String, _ origin: String, _ username: String, _ expected: String, _ replacement: String) async throws -> Bool {
+    next("replacePassword", [.string(engine), .string(origin), .string(username), .string(expected), .string(replacement)]) == true
+  }
+
   func savePassword(_ engineProfile: String, _ origin: JSONValue?, _ username: JSONValue?, _ password: JSONValue?) async throws -> JSONValue? {
     next("savePassword", [.string(engineProfile), origin ?? .null, username ?? .null, password ?? .null])
   }

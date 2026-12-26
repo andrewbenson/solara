@@ -31,6 +31,8 @@ struct LedgerHostState: Sendable {
   var failCheck = false
   var failWrite = false
   var failReplacement = false
+  var throwReplacement = false
+  var uncertainReplacement = false
   var calls: [String] = []
   var gates: [String: LedgerGate] = [:]
 }
@@ -82,23 +84,19 @@ final class LedgerTestHost: LedgerPasswordsHost {
   func saveSealed(_ engineProfile: String, _ value: LedgerValue, replacing previous: LedgerValue?) async throws -> Bool {
     await passGate("saveSealed")
     let key = Self.key(value.o, value.u)
-    if let previous, state.withLock({ $0.failReplacement }) {
-      return try await replaceSealedLogin(
-        remove: { try await self.deletePassword(engineProfile, value.o, value.u) },
-        save: {
-          self.state.withLock { $0.calls.append("replacementRefused") }
+    try Task.checkCancellation()
+    return try state.withLock { s in
+      if let previous {
+        if s.throwReplacement { throw SyncError(description: "replacement failed") }
+        guard !s.failReplacement, s.logins[key]?.value == previous else {
+          s.calls.append("replacementRefused")
           return false
-        },
-        restore: {
-          self.state.withLock {
-            $0.calls.append("restoreLogin")
-            $0.logins[key] = LocalLogin(value: previous, modified: 500)
-          }
-          return true
-        })
+        }
+      }
+      s.logins[key] = LocalLogin(value: value, modified: 2_000)
+      if previous != nil && s.uncertainReplacement { throw PasswordReplacementError.uncertain }
+      return true
     }
-    state.withLock { $0.logins[key] = LocalLogin(value: value, modified: 2_000) }
-    return true
   }
 
   func deletePassword(_ engineProfile: String, _ origin: String, _ username: String) async throws -> Bool {
@@ -117,12 +115,13 @@ final class LedgerTestHost: LedgerPasswordsHost {
   func writeLedgerDocument(_ contents: String, replacing expected: DocumentRead) -> Bool {
     state.withLock {
       guard !$0.failWrite, ($0.doc.map(DocumentRead.contents) ?? .missing) == expected else { return false }
+      $0.calls.append("writeLedgerDocument")
       $0.doc = contents
       return true
     }
   }
 
-  func sleep(_ ms: Double) async {}
+  func sleep(_ ms: Double) async { await passGate("sleep") }
 }
 
 let ledgerSite = "https://site.example"
@@ -309,7 +308,7 @@ let sevenGone = ledgerUsers(7).map { LedgerTestHost.key(ledgerSite, $0) }
       [refused, accepted], { _ in nil }, ApplyRecords(known: { _ in true }, now: ledgerT, horizon: 0, joined: true))
     #expect(result == .written([accepted]))
     #expect(host.ledger?["profiles"]?["A"]?["keys"]?[accepted] != nil)
-    #expect(host.count("restoreLogin") == 1)
+    #expect(host.count("restoreLogin") == 0)
   }
 
   @Test func refusedReplacementKeepsTheExistingLoginAndIsNotAcknowledged() async throws {
@@ -324,9 +323,9 @@ let sevenGone = ledgerUsers(7).map { LedgerTestHost.key(ledgerSite, $0) }
 
     #expect(outcome == .written([]))
     #expect(host.count("saveSealed") == 1)
-    #expect(host.count("deletePassword") == 1)
+    #expect(host.count("deletePassword") == 0)
     #expect(host.count("replacementRefused") == 1)
-    #expect(host.count("restoreLogin") == 1)
+    #expect(host.count("restoreLogin") == 0)
     #expect(host.state.withLock { $0.logins[key] } == before)
   }
 

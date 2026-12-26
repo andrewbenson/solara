@@ -45,7 +45,7 @@ for (const [category, name, args] of writes) {
   });
 }
 
-for (const name of ["ac_passwords_mark", "ac_favicons_set", "ac_tab_restore_tag", "ac_tab_restore_take", "ac_tab_restore_load", "ac_extensions_configure", "ac_extensions_install", "ac_extensions_install_crx", "ac_extensions_reload", "ac_extensions_set_enabled", "ac_extensions_sync_apply", "ac_extensions_sync_state", "ac_extensions_uninstall"]) {
+for (const name of ["ac_passwords_mark", "ac_passwords_replace", "ac_favicons_set", "ac_tab_restore_tag", "ac_tab_restore_take", "ac_tab_restore_load", "ac_extensions_configure", "ac_extensions_install", "ac_extensions_install_crx", "ac_extensions_reload", "ac_extensions_set_enabled", "ac_extensions_sync_apply", "ac_extensions_sync_state", "ac_extensions_uninstall"]) {
   test(`${name} stays refused before dispatch in safe mode with a normal control`, () => {
     for (const result of bridge(name, { marker: 42 })) {
       assert.deepEqual(result.reply, result.safe ? { error: "disabled in safe mode" } : { ok: true });

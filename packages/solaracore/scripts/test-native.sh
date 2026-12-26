@@ -2,7 +2,7 @@
 set -eu
 dir=$(mktemp -d "${TMPDIR:-/tmp}/solaracore-tests.XXXXXX")
 trap 'rm -rf "$dir"' EXIT
-for name in pip-zoom pip-throw; do
+for name in pip-zoom pip-throw password-replace; do
   "${CXX:-c++}" -std=c++20 -Wall -Werror "tests/$name.test.cc" -o "$dir/$name"
   "$dir/$name"
 done

@@ -87,29 +87,60 @@ final class NativeSyncPasswords: PasswordsHost, LedgerPasswordsHost {
   @MainActor
   private func save(_ engine: String, origin: String, username: String, password: String) async throws -> Bool {
     try check(engine)
-    let ok = try await add(engine, origin: origin, username: username, password: password)
+    let ok: Bool = try await nativeSyncReply { receive in
+      SolaraCoreServices.savePassword(profile: engine, origin: origin, username: username, password: password) { result in
+        receive(result["ok"] as? Bool == true && result["error"] == nil)
+      }
+    }
     try check(engine)
     return ok
   }
 
   @MainActor
-  private func add(_ engine: String, origin: String, username: String, password: String) async throws -> Bool {
-    try await nativeSyncReply { receive in
-      SolaraCoreServices.savePassword(profile: engine, origin: origin, username: username, password: password) { result in
-        receive(result["ok"] as? Bool == true && result["error"] == nil)
+  private func replace(_ engine: String, _ origin: String, _ username: String, _ expected: String, _ replacement: String) async throws -> Bool {
+    try check(engine)
+    #if DEBUG
+    let env = ProcessInfo.processInfo.environment
+    if SolaraCoreTestHooksAllowed(), env["SOLARA_BACKGROUND"] == "1", env["SOLARA_SYNC_REPLACE_FIXTURE"] == "1",
+      let root = env["SOLARA_DATA_DIR"], !root.isEmpty {
+      let gate = URL(fileURLWithPath: root).appendingPathComponent("hold-replacement")
+      if FileManager.default.fileExists(atPath: gate.path) {
+        try Data().write(to: gate.appendingPathExtension("ready"))
+        let deadline = ContinuousClock.now + .seconds(15)
+        while FileManager.default.fileExists(atPath: gate.path) {
+          guard ContinuousClock.now < deadline else { throw SyncSession.Failure.interrupted }
+          try await Task.sleep(for: .milliseconds(25))
+        }
+        try check(engine)
       }
     }
+    #endif
+    let changed: Result<Bool, any Error> = try await nativeSyncReply { receive in
+      SolaraCoreServices.replaceSyncedPassword(profile: engine, origin: origin, username: username,
+        expected: expected, replacement: replacement) { result in
+        if result["uncertain"] as? Bool == true { return receive(.failure(PasswordReplacementError.uncertain)) }
+        if result["refused"] as? Bool == true { return receive(.success(false)) }
+        receive(result["ok"] as? Bool == true && result["error"] == nil ? .success(true) : .failure(NativeSyncEngineFailure.malformedReply))
+      }
+    }
+    try check(engine)
+    return try changed.get()
+  }
+
+  func replacePassword(_ engine: String, _ origin: String, _ username: String, _ expected: String, _ replacement: String) async throws -> Bool {
+    guard !context.sealed else { return false }
+    return try await replace(engine, origin, username, expected, replacement)
   }
 
   @MainActor
-  private func delete(_ engine: String, origin: String, username: String, replacing: Bool = false) async throws -> Bool {
+  private func delete(_ engine: String, origin: String, username: String) async throws -> Bool {
     try check(engine)
     let ok: Bool = try await nativeSyncReply { receive in
       SolaraCoreServices.deletePassword(profile: engine, origin: origin, username: username) { result in
         receive(result["ok"] as? Bool == true && result["error"] == nil)
       }
     }
-    if !replacing { try check(engine) }
+    try check(engine)
     return ok
   }
 
@@ -135,14 +166,7 @@ final class NativeSyncPasswords: PasswordsHost, LedgerPasswordsHost {
     guard previous.o.jsEquals(origin), previous.u.jsEquals(username),
       let original = try? context.keys.openPassword(previous.s, origin: origin, username: username)
     else { return false }
-    return try await replaceSealedLogin(
-      remove: {
-        try await Task { @MainActor in
-          try await self.delete(engine, origin: origin, username: username, replacing: true)
-        }.value
-      },
-      save: { try await self.save(engine, origin: origin, username: username, password: password) },
-      restore: { try await self.add(engine, origin: origin, username: username, password: original) })
+    return try await replace(engine, origin, username, original, password)
   }
 
   func writeMark(_ engine: String, _ value: String) async throws {

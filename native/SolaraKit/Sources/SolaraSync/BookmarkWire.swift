@@ -139,6 +139,7 @@ final class NativeStringAdapter: SyncAdapter {
         return keys.compactMap(NativeWireKeys(keys).native)
       },
       unapplied: { wire.unapplied(encode($0)) })
+    native.matchesReplacement = { wire.matchesReplacement(encode($0), $1) }
     native.incoming = { wire.incoming(encode($0)) }
     native.peers = wire.peers
     native.caughtUp = wire.caughtUp
@@ -189,8 +190,11 @@ final class NativeStringAdapter: SyncAdapter {
       if let native = keys.native(wire), !invalidValues.contains(JSKey(wire)) { nativeChanged.append(native) } else { rejected.append(wire) }
     }
     if nativeChanged.isEmpty, !rejected.isEmpty { throw ApplyRefusal(rejected) }
-    let nativeRecords = ApplyRecords(known: { records.known(encode($0)) }, stamp: { records.stamp(encode($0)) },
+    var nativeRecords = ApplyRecords(known: { records.known(encode($0)) }, stamp: { records.stamp(encode($0)) },
       now: records.now, horizon: records.horizon, joined: records.joined)
+    nativeRecords.tracksWrittenKeys = records.tracksWrittenKeys
+    nativeRecords.matchesReplacement = { records.matchesReplacement(encode($0), $1) }
+    nativeRecords.rememberReplacement = { records.rememberReplacement(encode($0), $1) }
     let outcome: ApplyOutcome
     do {
       outcome = try await inner.applyKeys(nativeVisible, nativeChanged, { key in base(encode(key)).flatMap { nativeValue($0, key: key) } }, nativeRecords)

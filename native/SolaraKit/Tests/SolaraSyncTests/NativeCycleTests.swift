@@ -402,6 +402,11 @@ private final class RecordedCycleHost: SyncCycleHost, BookmarkSyncHost, HistoryH
     return rows
   }
 
+  func replacePassword(_ engine: String, _ origin: String, _ username: String, _ expected: String, _ replacement: String) async throws -> Bool {
+    Issue.record("The replay unexpectedly replaced a fixture password")
+    return false
+  }
+
   func savePassword(_ engine: String, _ origin: JSONValue?, _ user: JSONValue?, _ password: JSONValue?) async throws -> JSONValue? {
     #expect(engine.isEmpty)
     let url = try #require(origin?.string)
@@ -1046,6 +1051,7 @@ extension NativeCycleTests {
 private final class CollisionPasswordHost: PasswordsHost {
   struct State {
     var login: JSONValue?
+    var replacements = 0
     var deletes = 0
     var saves = 0
   }
@@ -1061,6 +1067,16 @@ private final class CollisionPasswordHost: PasswordsHost {
   func engineProfile(_ profileId: String) -> String { profileId }
   func readLogins(_ engineProfile: String) async throws -> JSONValue? {
     .array(state.withLock { [$0.login].compactMap { $0 } })
+  }
+
+  func replacePassword(_ engine: String, _ origin: String, _ username: String, _ expected: String, _ replacement: String) async throws -> Bool {
+    state.withLock {
+      $0.replacements += 1
+      guard !failSave, $0.login?["origin"] == .string(origin), $0.login?["username"] == .string(username),
+        $0.login?["password"] == .string(expected) else { return false }
+      $0.login = ["origin": .string(origin), "username": .string(username), "password": .string(replacement), "created": 1]
+      return true
+    }
   }
 
   func savePassword(_ profile: String, _ origin: JSONValue?, _ user: JSONValue?, _ password: JSONValue?) async throws -> JSONValue? {
@@ -1122,16 +1138,16 @@ extension NativeCycleTests {
       let loginPreserved = result.login == original
       #expect(isUnapplied)
       #expect(basePreserved)
-      #expect(result.deletes == (representable ? 1 : 0))
-      #expect(result.saves == (representable ? 1 : 0))
+      #expect(result.deletes == 0)
+      #expect(result.saves == 0)
+      #expect(result.replacements == (representable ? (writtenOnly ? 1 : 2) : 0))
       if representable {
-        let loginRemoved = result.login == nil
-        #expect(loginRemoved)
+        #expect(loginPreserved)
         #expect(oracle["preserved"] == false)
         #expect(oracle["unapplied"] == true)
         #expect(oracle["deletes"] == 1)
         #expect(oracle["saves"] == 1)
-        break
+        continue
       }
       #expect(loginPreserved == oracle["preserved"]?.bool)
       #expect(oracle["unapplied"]?.bool == (mode == "refused-save"))

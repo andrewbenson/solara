@@ -8,7 +8,7 @@ enum AdapterCases {
   static let folder = ProcessInfo.processInfo.environment["ADAPTER_DIR"].map { URL(fileURLWithPath: $0) }
     ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(path: "Adapters")
 
-  static func load() -> [(file: String, json: JSONObject)] {
+  static func load(replacements: [JSONValue] = []) -> [(file: String, json: JSONObject)] {
     guard let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { return [] }
     return files.filter { $0.lastPathComponent.hasPrefix("adapters__") && ($0.lastPathComponent.hasSuffix(".json") || $0.lastPathComponent.hasSuffix(".json.deflate")) }
       .sorted { $0.lastPathComponent < $1.lastPathComponent }
@@ -21,8 +21,10 @@ enum AdapterCases {
         guard let document = try? JSONValue.parse(data), let cases = document["cases"]?.array else { return [] }
         let name = url.lastPathComponent.replacingOccurrences(of: ".json.deflate", with: "").replacingOccurrences(of: ".json", with: "")
         var last: JSONObject? = nil
-        return cases.map { raw in
+        let updates = replacements.filter { $0["file"]?.string == name }
+        return cases.enumerated().map { index, raw in
           var json = raw.object ?? [:]
+          if let update = updates.first(where: { $0["index"]?.int == index }) { json["hostCalls"] = update["hostCalls"] }
           if let delta = json["beforeDelta"]?.object, let base = last {
             json["before"] = .object(applyDelta(delta, to: base))
             json.removeValue(forKey: "beforeDelta")
@@ -298,7 +300,9 @@ func replayAdapterCase(_ json: JSONObject) async throws -> String?? {
 
 @Suite struct AdapterReplayTests {
   @Test func everyRecordedAdapterCallReplays() async throws {
-    let cases = AdapterCases.load()
+    let updates = try Cases.load("passwordReplacements").filter { $0["op"] == nil }
+    #expect(updates.count == 7)
+    let cases = AdapterCases.load(replacements: updates)
     #expect(cases.count > 100)
     var passed: [String: Int] = [:]
     var failed: [String: Int] = [:]

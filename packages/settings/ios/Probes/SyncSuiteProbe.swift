@@ -137,7 +137,7 @@ public enum SyncSuiteProbe {
         }
       }
       return ["ok": ok]
-    case "passwords", "savePassword", "deletePassword":
+    case "passwords", "savePassword", "replacePassword", "deletePassword":
       return await passwordFixture(action, args)
     case "folderEvidence":
       return try await SyncDriver.driverFolderEvidence(args["scope"] as? String ?? "")
@@ -236,6 +236,13 @@ public enum SyncSuiteProbe {
       return await withCheckedContinuation { reply in
         if action == "deletePassword" {
           SolaraCoreServices.deletePassword(profile: "", origin: origin, username: username) { reply.resume(returning: ["ok": $0["ok"] as? Bool == true]) }
+        } else if action == "replacePassword" {
+          guard let expected = args["expected"] as? String, let secret = args["secret"] as? String else {
+            return reply.resume(returning: ["ok": false])
+          }
+          SolaraCoreServices.replaceSyncedPassword(profile: "", origin: origin, username: username, expected: expected, replacement: secret) {
+            reply.resume(returning: ["ok": $0["ok"] as? Bool == true])
+          }
         } else if let secret = args["secret"] as? String {
           SolaraCoreServices.savePassword(profile: "", origin: origin, username: username, password: secret) { reply.resume(returning: ["ok": $0["ok"] as? Bool == true]) }
         } else { reply.resume(returning: ["ok": false]) }

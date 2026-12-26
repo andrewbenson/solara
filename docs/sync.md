@@ -515,13 +515,16 @@ Saved passwords are Chrome's (its password manager).
     the native port's SolaraImport).
 - **Writing.** Writes go through Chrome's API (`savePassword`, `deletePassword` in
   `@solara/solaracore`), so Chrome's in-memory store and autofill see them at once. A changed
-  password is a delete plus an add: the update API needs the device check.
+  password uses `ac_passwords_replace`. Chrome updates only stored logins for that exact realm and
+  username, provided they all still have the password sync read. A mismatch or uncertain
+  store readback leaves the key pending while other keys can advance. A concurrent edit
+  can still race the write because the store compares identity alone when writing.
 - **Safety.**
   - A read that finds any row it can't decrypt is skipped (a partial list would read as
     deletions).
   - After applying, sync waits until Chrome's store on disk shows the change before reading it
     again.
-  - A login changed here but not read yet isn't overwritten.
+  - A local edit can still lose to a tied or newer incoming edit when sync compares them again.
   - Turning sync off, or turning Passwords off, never removes a password. Only a password
     deleted on another Mac is deleted here.
 - **Cadence.** Passwords are read at most every 30 s (and at once with Sync Now).

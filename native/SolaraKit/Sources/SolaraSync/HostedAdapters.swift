@@ -28,6 +28,7 @@ public extension HistoryHost {
 public protocol PasswordsHost: AnyObject {
   func engineProfile(_ profileId: String) -> String
   func readLogins(_ engineProfile: String) async throws -> JSONValue?
+  func replacePassword(_ engine: String, _ origin: String, _ username: String, _ expected: String, _ replacement: String) async throws -> Bool
   func savePassword(_ engineProfile: String, _ origin: JSONValue?, _ username: JSONValue?, _ password: JSONValue?) async throws -> JSONValue?
   func deletePassword(_ engineProfile: String, _ origin: String, _ username: String) async throws -> JSONValue?
   func sleep(_ ms: Double) async
@@ -605,6 +606,7 @@ public struct PasswordsMemory: Sendable, Equatable {
   public var lastRead: Double
   public var quietUntil: Double
   public var created: [(String, JSONValue?)]
+  var refusedReplacements = Set<JSKey>()
 
   public init(lastRead: Double = 0, quietUntil: Double = 0, created: [(String, JSONValue?)] = []) {
     self.lastRead = lastRead
@@ -613,7 +615,8 @@ public struct PasswordsMemory: Sendable, Equatable {
   }
 
   public static func == (a: PasswordsMemory, b: PasswordsMemory) -> Bool {
-    a.lastRead == b.lastRead && a.quietUntil == b.quietUntil && a.created.map(\.0) == b.created.map(\.0) && a.created.map(\.1) == b.created.map(\.1)
+    a.refusedReplacements == b.refusedReplacements && a.lastRead == b.lastRead && a.quietUntil == b.quietUntil
+      && a.created.map(\.0) == b.created.map(\.0) && a.created.map(\.1) == b.created.map(\.1)
   }
 }
 
@@ -666,7 +669,14 @@ public final class PasswordsAdapter: SyncAdapter {
     guard let logins = try await read() else { return nil }
     memory.lastRead = at
     memory.created = logins.map { ($0.key, $0.value["c"]) }
-    return Extraction(values: logins.map { entry in (entry.key, JSONValue.object(entry.value.filter { key, _ in key != "c" })) })
+    let pending = Set<JSKey>(logins.compactMap { key, value -> JSKey? in
+      guard let password = value["p"]?.string, context.matchesReplacement(key, password) else { return nil }
+      return JSKey(key)
+    })
+    return Extraction(values: logins.compactMap { entry in
+      if pending.contains(JSKey(entry.key)) { return nil }
+      return (entry.key, JSONValue.object(entry.value.filter { key, _ in key != "c" }))
+    }, ignore: { pending.contains(JSKey($0)) })
   }
 
   public func apply(_ visible: [(key: String, value: JSONValue)], _ changed: [String], _ base: (String) -> JSONValue?, _ records: ApplyRecords) async throws -> Bool? {
@@ -681,12 +691,17 @@ public final class PasswordsAdapter: SyncAdapter {
     func and(_ result: JSONValue?) {
       if !(result?.truthy ?? false) { ok = result ?? .null }
     }
+    var refused = Set<JSKey>()
     var keptHere = Set<JSKey>()
     for key in changed {
       let v = shown[key]
       let have = local[key]
       let known = base(key)
-      if let have, !jsStrict(known?["p"], have["p"]) {
+      let late = have?["p"]?.string.map { records.matchesReplacement(key, $0) } ?? false
+      if let have, !late, !jsStrict(known?["p"], have["p"]) {
+        if memory.refusedReplacements.contains(JSKey(key)), let v, !jsStrict(have["p"], v["p"]) {
+          refused.insert(JSKey(key))
+        }
         keptHere.insert(JSKey(key))
         continue
       }
@@ -694,13 +709,29 @@ public final class PasswordsAdapter: SyncAdapter {
       let origin = key.jsSlice(3, newline)
       let username = key.jsSlice(newline + 1)
       if let v, v.truthy {
-        if jsStrict(have?["p"], v["p"]) { continue }
-        if have != nil { and(try await host.deletePassword(engine, origin, username)) }
-        and(try await host.savePassword(engine, v["o"], v["u"], v["p"]))
+        if !late, jsStrict(have?["p"], v["p"]) { continue }
+        if let have {
+          guard let expected = have["p"]?.string, let replacement = v["p"]?.string,
+            v["o"]?.string?.jsEquals(origin) == true, v["u"]?.string?.jsEquals(username) == true else {
+            refused.insert(JSKey(key))
+            continue
+          }
+          do {
+            if try await !host.replacePassword(engine, origin, username, expected, replacement) { refused.insert(JSKey(key)) }
+          } catch {
+            if error is CancellationError { throw error }
+            try Task.checkCancellation()
+            if error is PasswordReplacementError { records.rememberReplacement(key, replacement) }
+            refused.insert(JSKey(key))
+          }
+        } else {
+          and(try await host.savePassword(engine, v["o"], v["u"], v["p"]))
+        }
       } else if have != nil {
         and(try await host.deletePassword(engine, origin, username))
       }
     }
+    memory.refusedReplacements = refused
     func confirmed(_ now: OrderedDict<String, JSONObject>?, _ k: String) -> Bool {
       guard let now else { return false }
       return jsStrict(shown[k]?["p"], now[k]?["p"])
@@ -710,12 +741,16 @@ public final class PasswordsAdapter: SyncAdapter {
     var i = 0
     while i < 20 && !settled {
       latest = try await read()
-      settled = changed.allSatisfy { k in (redesign() && keptHere.contains(JSKey(k))) || confirmed(latest, k) }
+      settled = changed.allSatisfy { k in
+        refused.contains(JSKey(k)) || ((redesign() || !refused.isEmpty) && keptHere.contains(JSKey(k))) || confirmed(latest, k)
+      }
       if !settled { await host.sleep(250) }
       i += 1
     }
     if !settled { memory.quietUntil = now() + 30_000 }
-    if !ok.truthy { return .failed }
-    return .written(changed.filter { confirmed(latest, $0) })
+    if refused.isEmpty && !ok.truthy { return .failed }
+    func written(_ key: String) -> Bool { !refused.contains(JSKey(key)) && confirmed(latest, key) }
+    if !refused.isEmpty && !records.tracksWrittenKeys { throw ApplyRefusal(changed.filter { !written($0) }) }
+    return .written(changed.filter { written($0) })
   }
 }

@@ -5,12 +5,29 @@ import Testing
 
 final class CollisionHost: PasswordsHost, @unchecked Sendable {
   var logins: [(o: String, u: String, p: String)] = []
+  var replacements = 0
+  var sleeps = 0
+  var uncertain = false
+  var throwing = false
+  var refusing = false
   var deletes = 0
   var saves = 0
   var saveResult: JSONValue = true
   func engineProfile(_ profileId: String) -> String { profileId }
   func readLogins(_ engineProfile: String) async throws -> JSONValue? {
     .array(logins.map { ["origin": .string($0.o), "username": .string($0.u), "password": .string($0.p), "created": .number(1)] })
+  }
+  func replacePassword(_ engine: String, _ origin: String, _ username: String, _ expected: String, _ replacement: String) async throws -> Bool {
+    replacements += 1
+    if uncertain { throw PasswordReplacementError.uncertain }
+    if username == "middle" && refusing {
+      if throwing { throw SyncError(description: "call failed") }
+      return false
+    }
+    let rows = logins.indices.filter { logins[$0].o.jsEquals(origin) && logins[$0].u.jsEquals(username) }
+    guard !rows.isEmpty, rows.allSatisfy({ logins[$0].p.jsEquals(expected) }), saveResult.truthy else { return false }
+    for index in rows { logins[index].p = replacement }
+    return true
   }
   func savePassword(_ engineProfile: String, _ origin: JSONValue?, _ username: JSONValue?, _ password: JSONValue?) async throws -> JSONValue? {
     saves += 1
@@ -25,7 +42,7 @@ final class CollisionHost: PasswordsHost, @unchecked Sendable {
     logins.removeAll { $0.o == origin && Array($0.u.utf16) == Array(username.utf16) }
     return true
   }
-  func sleep(_ ms: Double) async {}
+  func sleep(_ ms: Double) async { sleeps += 1 }
 }
 
 @Suite struct PasswordKeyCollisionTests {
@@ -52,7 +69,25 @@ final class CollisionHost: PasswordsHost, @unchecked Sendable {
   }
 
   func untouched(_ host: CollisionHost) -> Bool {
-    host.deletes == 0 && host.saves == 0 && host.logins.count == 1 && host.logins[0].p == "P1"
+    host.replacements == 0 && host.deletes == 0 && host.saves == 0 && host.logins.count == 1 && host.logins[0].p == "P1"
+  }
+
+  @Test func conflictingRowsRetryTogetherWithoutEditingTheSibling() async throws {
+    let host = CollisionHost()
+    let sibling = "https://www.a.test"
+    host.logins = [(Self.origin, "user", "other"), (sibling, "user", "old"), (Self.origin, "user", "old")]
+    let adapter = PasswordsAdapter(host: host, profileId: "p", forced: { true }, now: { 50000 })
+    let key = "pw:\(Self.origin)\nuser"
+    let records = ApplyRecords(known: { _ in true }, now: 50000, horizon: 0, joined: true)
+    func apply() async throws -> ApplyOutcome {
+      try await adapter.applyKeys([(key, Self.value("user", "new"))], [key], { _ in Self.value("user", "old") }, records)
+    }
+    #expect(try await apply() == .written([]))
+    #expect(host.logins.map(\.p) == ["other", "old", "old"])
+    host.logins[0].p = "old"
+    #expect(try await apply() == .written([key]))
+    #expect(host.logins.map(\.p) == ["new", "old", "new"])
+    #expect(host.replacements == 2 && host.saves == 0 && host.deletes == 0)
   }
 
   @Test func baseOnlyTombstone() async {
@@ -133,4 +168,118 @@ final class CollisionHost: PasswordsHost, @unchecked Sendable {
     #expect(refused)
   }
 
+  @Test(arguments: [true, false], [true, false])
+  func refusedOrThrownReplacementLeavesOnlyThatKeyPending(legacy: Bool, throwing: Bool) async throws {
+    let host = CollisionHost()
+    host.logins = [(Self.origin, "first", "old"), (Self.origin, "middle", "old"), (Self.origin, "last", "old")]
+    let plain = PasswordsAdapter(host: host, profileId: "p", forced: { true }, now: { 50000 })
+    let adapter = NativeStringAdapter(plain, passwordField: "p")
+    let state = ScopeState()
+    state.bookmarkWire = true
+    let keys = host.logins.map { "pw:\($0.o)\n\($0.u)" }
+    for (key, row) in zip(keys, host.logins) {
+      state.base[key] = BookmarkWire.canonical(Self.value(row.u, row.p), enabled: true)
+      state.records[key] = SyncRecord(h: "2", v: Self.value(row.u, "peer"), o: Origin("peer", 1))
+    }
+    let original = state.base[keys[1]]
+    host.throwing = throwing
+    host.refusing = true
+    let left = await applyAdapter(state, adapter, OrderedSet(keys), 50000, 1e12, true, nil, normalizeWritten: legacy)
+    #expect(left == [keys[1]])
+    #expect(state.base[keys[1]] == original)
+    #expect(host.logins.map(\.p) == ["peer", "old", "peer"])
+    #expect(host.replacements == 3)
+    #expect(host.saves == 0 && host.deletes == 0 && host.sleeps == 0)
+    #expect(plain.memory.quietUntil == 0)
+    host.logins[1].p = "edited"
+    let next = PasswordsAdapter(host: host, profileId: "p", forced: { true }, now: { 65000 }, memory: plain.memory)
+    let kept = await applyAdapter(state, NativeStringAdapter(next, passwordField: "p"), OrderedSet(left), 65000, 1e12, true, nil, normalizeWritten: legacy)
+    #expect(kept == left)
+    #expect(host.replacements == 3 && host.sleeps == 0)
+    #expect(host.logins[1].p == "edited")
+    host.logins.append((Self.origin, "upload", "local"))
+    let read = try await next.extract(ledgerContext())
+    #expect(read?.values.contains { $0.key == "pw:\(Self.origin)\nupload" } == true)
+    host.logins[1].p = "old"
+    host.refusing = false
+    host.throwing = false
+    let retry = await applyAdapter(state, adapter, OrderedSet(left), 65000, 1e12, true, nil, normalizeWritten: legacy)
+    #expect(retry.isEmpty)
+    #expect(host.replacements == 4)
+    #expect(host.logins[1].p == "peer")
+  }
+}
+
+@Suite struct LatePasswordWriteTests {
+  @Test(arguments: [true, false], [true, false])
+  func lateWriteDoesNotOutrankPeer(sealed: Bool, newer: Bool) async throws {
+    let plain = CollisionHost()
+    let ledger = LedgerTestHost()
+    let key = LedgerTestHost.key(ledgerSite, "user")
+    func value(_ password: String) -> JSONValue {
+      if sealed { return ledgerValue("user", password).json }
+      return ["o": .string(ledgerSite), "u": "user", "p": .string(password)]
+    }
+    func adapter() -> NativeStringAdapter {
+      if sealed {
+        return NativeStringAdapter(LedgerPasswordsAdapter(host: ledger, profileId: "A", forced: { true },
+          ledgerScope: { "s" }, now: { 3000 }), passwordField: "s")
+      }
+      return NativeStringAdapter(PasswordsAdapter(host: plain, profileId: "A", forced: { true }, now: { 50000 }), passwordField: "p")
+    }
+    func local(_ password: String, _ at: Double) {
+      plain.logins = [(ledgerSite, "user", password)]
+      ledger.state.withLock { $0.logins[key] = LocalLogin(value: ledgerValue("user", password), modified: at) }
+    }
+    let clock = Clock(device: "local", now: { 3000 })
+    let state = ScopeState()
+    state.bookmarkWire = true
+    state.joined = true
+    state.records[key] = SyncRecord(h: formatHLC(500, 0, "peer"), v: value("old"), o: Origin("peer", 1))
+    state.base[key] = BookmarkWire.canonical(value("old"), enabled: true)
+    local("old", 500)
+    let first = adapter()
+    _ = try await publishAdapter(state, first, clock, "local", 3000)
+    state.records[key] = SyncRecord(h: formatHLC(1000, 0, "peer"), v: value("target"), o: Origin("peer", 2))
+    plain.uncertain = true
+    ledger.state.withLock { $0.uncertainReplacement = true }
+    state.unapplied = await applyAdapter(state, first, OrderedSet([key]), 3000, 1e12, true, nil)
+    #expect(state.unapplied == [key])
+    local("target", 2000)
+    plain.uncertain = false
+    ledger.state.withLock { $0.uncertainReplacement = false }
+    let resumed = ScopeState(json: state.json)
+    resumed.bookmarkWire = true
+    if newer { resumed.records[key] = SyncRecord(h: formatHLC(1500, 0, "peer"), v: value("next"), o: Origin("peer", 3)) }
+    let next = adapter()
+    let published = try await publishAdapter(resumed, next, clock, "local", 3000)
+    #expect(published.isEmpty)
+    #expect(resumed.outbox.isEmpty)
+    if !sealed {
+      if newer {
+        plain.uncertain = true
+      } else {
+        plain.logins.insert((ledgerSite, "user", "old"), at: 0)
+      }
+      let pending = await applyAdapter(resumed, next, OrderedSet([key]), 3000, 1e12, true, nil)
+      #expect(pending == [key])
+      #expect(resumed.base[key] == state.base[key])
+      plain.uncertain = false
+      local("target", 2000)
+      let retry = try await publishAdapter(resumed, next, clock, "local", 3000)
+      #expect(retry.isEmpty)
+    }
+    let left = await applyAdapter(resumed, next, OrderedSet([key]), 3000, 1e12, true, nil)
+    #expect(resumed.json["uncertainPasswords"] == nil)
+    #expect(left.isEmpty)
+    let wanted = newer ? "next" : "target"
+    if sealed {
+      #expect(ledger.state.withLock { $0.logins[key]?.value } == ledgerValue("user", wanted))
+    } else {
+      #expect(plain.logins.first?.p == wanted)
+    }
+    local("edit", 2900)
+    let edits = try await publishAdapter(resumed, next, clock, "local", 3000)
+    #expect(edits.elements == [key])
+  }
 }

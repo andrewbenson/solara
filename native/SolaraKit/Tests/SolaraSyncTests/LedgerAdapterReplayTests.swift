@@ -81,7 +81,22 @@ func ledgerMemoryJSON(_ m: LedgerPasswordsMemory) -> JSONValue {
 @Suite struct LedgerAdapterReplayTests {
   static func load() throws -> [JSONValue] {
     let data = try (Data(contentsOf: Cases.folder.appending(path: "ledgerAdapter.json.deflate")) as NSData).decompressed(using: .zlib) as Data
-    return try JSONValue.parse(data)["sessions"]?.array ?? []
+    var sessions = try #require(try JSONValue.parse(data)["sessions"]?.array)
+    let updates = try Cases.load("passwordReplacements").filter { $0["file"] == "ledgerAdapter" }
+    #expect(updates.count == 4)
+    for update in updates {
+      let index = try #require(update["index"]?.int)
+      let step = try #require(update["op"]?.int)
+      var session = try #require(sessions[index].object)
+      var ops = try #require(session["ops"]?.array)
+      var op = try #require(ops[step].object)
+      op["hostCalls"] = update["hostCalls"]
+      op["result"] = update["result"]
+      ops[step] = .object(op)
+      session["ops"] = .array(ops)
+      sessions[index] = .object(session)
+    }
+    return sessions
   }
 
   static func pairs(_ json: JSONValue?) -> JSMap<JSONValue> {

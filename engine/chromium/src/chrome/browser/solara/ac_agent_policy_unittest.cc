@@ -49,7 +49,12 @@ TEST(AgentPolicyTest, OnlyReviewedOperationsAtEachLevel) {
     EXPECT_EQ(read, AgentAllows(level, "console", false));
     EXPECT_EQ(read, AgentAllows(level, "network", false));
     EXPECT_EQ(developer, AgentAllows(level, "network", true));
-    for (auto name : {"type_text", "fill_form", "click"})
+    EXPECT_EQ(read, AgentAllows(level, "list_elements", false));
+    EXPECT_EQ(read, AgentAllows(level, "protected_viewport", false));
+    EXPECT_FALSE(AgentAllows(level, "protected_viewport", true));
+    EXPECT_EQ(developer, AgentAllows(level, "probe_element", false));
+    for (auto name : {"type_text", "fill_form", "click", "back_tab", "forward_tab",
+                      "select_option", "check_box", "uncheck_box", "scroll_page"})
       EXPECT_EQ(act, AgentAllows(level, name, false));
     for (auto name : {"emulate", "evaluate", "capture_page", "capture_element", "print_pdf"})
       EXPECT_EQ(developer, AgentAllows(level, name, false));
@@ -461,14 +466,29 @@ TEST(AgentPolicyTest, StructuredConsoleAndPreviewProperties) {
   EXPECT_EQ(R"({"page":2,"password":[redacted])", (*previews)[1].GetString());
 }
 
+TEST(AgentPolicyTest, SelectorsAreSerializedData) {
+  for (auto selector : {R"(label='");globalThis.ran=true;(")", R"(text=`${alert(1)}`)", R"([name="\\"])"}) {
+    base::DictValue args;
+    args.Set("selector", selector);
+    auto json = base::WriteJson(args);
+    ASSERT_TRUE(json);
+    for (auto command : {"click", "capture_element", "probe_element", "check_box", "scroll_page"}) {
+      auto script = AgentExpression(command, args);
+      ASSERT_TRUE(script);
+      EXPECT_TRUE(script->ends_with(*json + ")"));
+    }
+    EXPECT_FALSE(AgentExpression(selector, args));
+  }
+}
+
 TEST(AgentPolicyTest, ExactAgentProtocol) {
   base::DictValue request;
   EXPECT_FALSE(AgentProtocol(request));
-  for (int version : {1, 2, 3, 4}) {
+  for (int version : {1, 2, 3, 4, 5}) {
     request.Set("agentProtocol", version);
-    EXPECT_EQ(version == 3, AgentProtocol(request));
+    EXPECT_EQ(version == 5, AgentProtocol(request));
   }
-  request.Set("agentProtocol", "3");
+  request.Set("agentProtocol", "5");
   EXPECT_FALSE(AgentProtocol(request));
 }
 

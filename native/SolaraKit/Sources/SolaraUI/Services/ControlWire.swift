@@ -4,8 +4,13 @@ import SolaraStore
 
 enum ControlRefusal: String, Error, CaseIterable {
   case wait_url, wait_load, wait_present, wait_visible
+  case stale_ref, ambiguous, no_match, not_checkable, no_option, no_back, no_forward, no_scroll
   case page_error
-  case busy, timeout, denied, unauthorized, unsupported, invalid_arguments, no_page, too_large, not_found, asleep
+  case unsafe_capture, busy, timeout, denied, unauthorized, unsupported, invalid_arguments, no_page, too_large, not_found, asleep
+}
+
+struct AmbiguousElements: Error {
+  let matches: JSONValue
 }
 
 struct ControlPage {
@@ -142,7 +147,7 @@ struct ControlWire {
       let count = string.unicodeScalars.count
       return count >= (schema["minLength"]?.int ?? 0) && count <= (schema["maxLength"]?.int ?? 8192)
         && schema["enum"]?.array?.contains(value) != false
-    case "boolean": return value.bool != nil
+    case "boolean": return value.bool != nil && schema["enum"]?.array?.contains(value) != false
     case "number", "integer":
       guard let number = value.number, number.isFinite, schema["type"] != "integer" || value.int != nil else { return false }
       return number >= (schema["minimum"]?.number ?? -.infinity) && number <= (schema["maximum"]?.number ?? .infinity)
@@ -154,13 +159,19 @@ struct ControlWire {
   func toolResult(_ raw: String, for request: Request, evaluating: Bool = false) throws -> JSONValue {
     guard raw.utf8.count <= responseLimit else { throw ControlRefusal.too_large }
     guard let result = try? JSONValue.parseUnique(Data(raw.utf8)), let object = result.object else { throw ControlRefusal.denied }
+    if request.command != "screenshot_tab", let matches = result["matches"], object.count == 1,
+      let schema = handlers["list_elements"]?["outputSchema"], valid(matches, schema),
+      let elements = matches["elements"]?.array, elements.count > 1 {
+      throw AmbiguousElements(matches: matches)
+    }
     if let error = result["error"]?.string, object.count == 1 {
       if request.command == "evaluate" && error == "invalid_arguments" { throw ControlRefusal.page_error }
       throw ControlRefusal(rawValue: error) ?? .denied
     }
-    guard let schema = handlers[evaluating ? "evaluate" : request.command]?["outputSchema"], valid(result, schema),
+    let output = request.command == "screenshot_tab" ? "capture_page" : request.command
+    guard let schema = handlers[evaluating ? "evaluate" : output]?["outputSchema"], valid(result, schema),
       result["success"] != false else { throw ControlRefusal.denied }
-    if ["capture_page", "capture_element", "print_pdf"].contains(request.command) {
+    if ["capture_page", "capture_element", "print_pdf"].contains(output) {
       let magic: [UInt8] = request.command == "print_pdf" ? Array("%PDF-".utf8) : [137, 80, 78, 71, 13, 10, 26, 10]
       guard let encoded = result["data"]?.string, let data = Data(base64Encoded: encoded),
         data.count <= 2097152, data.starts(with: magic) else { throw ControlRefusal.denied }
@@ -191,13 +202,16 @@ struct ControlWire {
   func request(_ data: Data) -> Request? {
     guard let body = try? JSONValue.parseUnique(data).object, let id = body["id"]?.string, !id.isEmpty else { return nil }
     let key = body["key"]?.string ?? ""
-    let command = body["command"]?.string ?? ""
+    let wireName = body["command"]?.string ?? ""
+    let command = AgentSelector.canonicalName(wireName)
     let refusal: ControlRefusal?
     let arguments = body["arguments"] ?? .null
     let row = handlers[command]
     if Set(body.keys) != fields || arguments.object == nil || body["command"]?.string == nil || body["key"]?.string == nil {
       refusal = .invalid_arguments
     } else if body["version"] != 1 || !integerVersion(data) {
+      refusal = .unsupported
+    } else if wireName != AgentSelector.wireName(command, arguments) {
       refusal = .unsupported
     } else if command == "_mcp_tools" {
       refusal = arguments.object?.isEmpty == true ? nil : .invalid_arguments
@@ -206,6 +220,8 @@ struct ControlWire {
     } else if command == "wait_tab", ["url", "loaded", "present", "visible"].filter({ arguments[$0] != nil && arguments[$0] != false }).count > 1 {
       refusal = .invalid_arguments
     } else if !valid(arguments, row?["inputSchema"] ?? .null) {
+      refusal = .invalid_arguments
+    } else if command == "scroll_page", arguments.object?.count != 2 || arguments["by"] == 0 {
       refusal = .invalid_arguments
     } else if command == "print_pdf", !(0..<20).contains((arguments["last"]?.int ?? 20) - (arguments["first"]?.int ?? 1)) {
       refusal = .invalid_arguments

@@ -11,6 +11,13 @@ from test_control import Peer
 URL = "https://example.invalid/"
 SCRIPT_COMMANDS = {"scripts_install", "scripts_test", "scripts_list", "scripts_uninstall"}
 CASES = {
+    "list_elements": ("tab elements T", dict(target_id="T")),
+    "back_tab": ("tab back T", dict(target_id="T")),
+    "forward_tab": ("tab forward T", dict(target_id="T")),
+    "select_option": ("tab select T 'label=Plan' Gold", dict(target_id="T", selector="label=Plan", option="Gold")),
+    "check_box": ("tab check T @abc", dict(target_id="T", selector="@abc")),
+    "uncheck_box": ("tab uncheck T '#box'", dict(target_id="T", selector="#box")),
+    "scroll_page": ("tab scroll T --by -120", dict(target_id="T", by=-120)),
     "capture_page": ("tab capture-page T", dict(target_id="T")),
     "capture_element": ("tab capture-element T button", dict(target_id="T", selector="button")),
     "print_pdf": ("tab pdf T --first 3 --last 5", dict(target_id="T", first=3, last=5)),
@@ -73,6 +80,7 @@ CASES = {
 
 def fixture(kind):
     results = {
+        "elements": dict(untrusted=True, elements=[dict(ref="@abc", role="button", name="Save", state="enabled")], truncated=False),
         "messages": {"messages": [], "coverageMs": 1000, "overflow": 0, "incomplete": 0},
         "requests": {"requests": [], "coverageMs": 250, "overflow": 0, "incomplete": 0},
         "evaluation": {"value": "4"},
@@ -145,6 +153,50 @@ class SocketCommands(Peer):
             self.assertEqual(tool["annotations"]["destructiveHint"], developer)
             for key in ("visible", "present"):
                 self.assertEqual(key in tool["inputSchema"]["properties"], developer)
+
+    def test_elements_and_ambiguous_matches(self):
+        result = dict(fixture("elements"), truncated=True)
+        self.serve(lambda _: {"result": result})
+        status, out, err = self.invoke("tab elements T")
+        self.assertEqual((status, out), (0, "Untrusted page data\n@abc  button  Save  enabled\n"))
+        self.assertIn("truncated", err)
+        result["elements"].append(dict(result["elements"][0], ref="@def"))
+        self.serve(lambda _: {"error": {"code": "ambiguous", "matches": result}})
+        status, out, err = self.invoke("tab click T text=Save")
+        self.assertEqual((status, out), (2, ""))
+        for word in ("@abc", "@def", "Multiple", "truncated"):
+            self.assertIn(word, err)
+        result["elements"][0]["value"] = "secret"
+        for reply in [{"result": result}, {"error": {"code": "ambiguous", "matches": result}}]:
+            self.serve(lambda _: reply)
+            self.assertEqual(self.invoke("tab elements T"), (2, "", control.PROTOCOL["errors"]["protocol"] + "\n"))
+        self.serve(lambda _: {"error": {"code": "stale_ref"}})
+        self.assertIn("Stale", self.invoke("tab click T @old")[2])
+
+    def test_legacy_app_refuses_extended_selectors(self):
+        def legacy(request):
+            return {"error": {"code": "invalid_arguments" if request["command"] in CASES else "unsupported"}}
+
+        for command in ("click T @abc", "type T label=Name cat", "wait T --visible text=Save",
+                        "capture-element T @abc", """fill-form T '{"selector":"@abc","value":"cat"}'"""):
+            with self.subTest(command=command):
+                self.serve(legacy)
+                self.assertEqual(self.invoke("tab " + command), (2, "", control.PROTOCOL["errors"]["unsupported"] + "\n"))
+                self.assertTrue(self.request["command"].startswith("elements."))
+
+    def test_selector_data_and_scroll_modes(self):
+        hostile = """'");globalThis.ran=true;(`$\\雪"""
+        for selector in (hostile, "label=" + hostile, "text=" + hostile, "@abc"):
+            for spelling in ("click T", "wait T --present", "capture-element T", "scroll T --selector", "type T"):
+                kind = "png" if spelling.startswith("capture") else "receipt"
+                self.serve(lambda _: {"result": fixture(kind)})
+                status, _, err = self.invoke("tab " + spelling + " " + shlex.quote(selector) + (" cats" if spelling.startswith("type") else ""))
+                self.assertEqual((status, err), (0, ""))
+                self.assertEqual(self.request["arguments"].get("selector", self.request["arguments"].get("present")), selector)
+        for flags in ("", "--by 0", "--edge left", "--edge top --by 10", "--selector a --edge bottom"):
+            with patch("socket.socket.connect") as connect:
+                self.assertEqual(self.invoke("tab scroll T " + flags)[0], 2)
+                connect.assert_not_called()
 
     def test_append(self):
         self.serve(lambda _: {"result": {"success": True}})
@@ -235,6 +287,7 @@ class SocketCommands(Peer):
                         self.assertEqual(json.loads(out), result)
                     else:
                         plain = {
+                            "elements": "Untrusted page data\n@abc  button  Save  enabled",
                             "messages": "(none)",
                             "requests": "(none)",
                             "evaluation": "4",

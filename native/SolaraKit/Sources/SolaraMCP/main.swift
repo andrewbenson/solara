@@ -105,6 +105,10 @@ struct Server {
       let reply: JSONValue
       do {
         reply = try client.call(name, args)
+      } catch ControlClient.Failure.ambiguous(let matches) {
+        let message = client.descriptor["errors"]?["ambiguous"] ?? "Multiple matches"
+        return result(["isError": true, "_meta": ["untrusted": true],
+          "content": [["type": "text", "text": message], ["type": "text", "text": .string(matches.text())]]])
       } catch ControlClient.Failure.refused(let code) {
         let developer = row["developerArguments"]?.array?.compactMap(\.string).contains { args[$0] != nil && args[$0] != false }
         return refusal(code, level: developer == true ? "developer" : row["access"]?.string)

@@ -128,7 +128,7 @@ content::WebContents* Resolve(Profile* profile, int id, std::string& stamp) {
                 tab->IsCrashed() || tab->WasDiscarded() ||
                 tab->GetController().GetPendingEntry())
               return false;
-            stamp = "agent3:" + base::NumberToString(browser->GetSessionID().id()) + ":" +
+            stamp = "agent5:" + base::NumberToString(browser->GetSessionID().id()) + ":" +
                     frame->GetDocumentToken().ToString();
             found = tab;
             return false;
@@ -238,6 +238,25 @@ class Work final : public content::DevToolsAgentHostClient,
     host_ = host;
     timeout_.Start(FROM_HERE, deadline_ - base::TimeTicks::Now(),
                    base::BindOnce(&Work::Expired, weak_.GetWeakPtr()));
+    if (command_ == "back_tab" || command_ == "forward_tab") {
+      if (!args.empty() || !Approved() || stopped_)
+        return Stop(false);
+      auto& history = web_contents()->GetController();
+      bool back = command_ == "back_tab";
+      if (back ? !history.CanGoBack() : !history.CanGoForward())
+        return Fail(back ? "no_back" : "no_forward");
+      acted_ = true;
+      if (back)
+        history.GoBack();
+      else
+        history.GoForward();
+      return Stop(true);
+    }
+    if (command_ == "protected_viewport") {
+      if (!args.empty())
+        return Fail("invalid_arguments");
+      return Send(kArtifact, "Page.captureAgentViewport", {});
+    }
     if (command_ == "print_pdf") {
       auto pages = AgentPages(args);
       if (!pages)
@@ -281,7 +300,8 @@ class Work final : public content::DevToolsAgentHostClient,
       params.Set("deviceScaleFactor", 1);
       return Send(1, "Emulation.setDeviceMetricsOverride", std::move(params));
     }
-    strict_document_ = command_ == "type_text" && args.Find("position");
+    strict_document_ = command_ == "list_elements" || command_ == "probe_element" ||
+                       (command_ == "type_text" && args.Find("position"));
     if (command_ == "fill_form") {
       const auto* fields = args.FindList("fields");
       if (!fields || fields->empty() || fields->size() > 32)
@@ -334,7 +354,8 @@ class Work final : public content::DevToolsAgentHostClient,
     sample_.Stop();
     if (auto host = std::move(host_))
       host->DetachClient(this);
-    if (pending_effect_ == kArtifact && command_ != "print_pdf")
+    if (pending_effect_ == kArtifact &&
+        (command_ == "capture_page" || command_ == "capture_element"))
       RestoreCapture();
     success = success && ((acted_ && !strict_document_) || Approved());
     Observe(nullptr);
@@ -349,7 +370,9 @@ class Work final : public content::DevToolsAgentHostClient,
     if (!success)
       return PostError();
     base::DictValue result;
-    if (!artifact_.empty()) {
+    if (value_.is_dict() && command_ != "evaluate") {
+      result = std::move(value_).TakeDict();
+    } else if (!artifact_.empty()) {
       result.Set("mimeType", command_ == "print_pdf" ? "application/pdf" : "image/png");
       result.Set("data", std::move(artifact_));
     } else if (Sampling()) {
@@ -359,7 +382,7 @@ class Work final : public content::DevToolsAgentHostClient,
                                    static_cast<int>(pending_.size()));
       result.Set(command_ == "console" ? "messages" : "requests",
                  std::move(rows_));
-    } else if (command_ == "evaluate")
+    } else if (command_ == "evaluate" || command_ == "probe_element")
       result.Set("value", std::move(value_));
     else
       result.Set("success", true);
@@ -743,6 +766,8 @@ class Work final : public content::DevToolsAgentHostClient,
       }
       return;
     }
+    if (id == kArtifact && command_ == "protected_viewport" && !result)
+      return Fail("unsafe_capture");
     if (id == 3 && result && result->Find("exceptionDetails"))
       return Fail("invalid_arguments");
     if (!result || result->Find("exceptionDetails"))
@@ -795,6 +820,27 @@ class Work final : public content::DevToolsAgentHostClient,
       const auto* object = result->FindDict("result");
       if (!object)
         return Stop(false);
+      if (command_ != "evaluate") {
+        const auto* value = object->FindDict("value");
+        if (value && (value->FindDict("matches") || command_ == "list_elements")) {
+          if (!Approved() || stopped_)
+            return Stop(false);
+          value_ = base::Value(value->Clone());
+          return Stop(true);
+        }
+        if (const auto* status = object->FindString("value");
+            status && (*status == "busy" || *status == "stale_ref" ||
+                       *status == "not_checkable" || *status == "no_match" ||
+                       *status == "no_scroll" || *status == "no_option"))
+          return Fail(*status);
+        if (command_ == "probe_element") {
+          auto matched = object->FindBool("value");
+          if (!matched)
+            return Fail("invalid_arguments");
+          value_ = base::Value(*matched);
+          return Stop(true);
+        }
+      }
       if (command_ == "capture_element") {
         const auto* box = object->FindDict("value");
         if (!box)
@@ -802,9 +848,6 @@ class Work final : public content::DevToolsAgentHostClient,
         return Capture(box);
       }
       if (command_ != "evaluate") {
-        if (const auto* status = object->FindString("value");
-            status && *status == "busy")
-          return Fail("busy");
         if (!object->FindBool("value").value_or(false))
           return Fail("invalid_arguments");
         if (field_ < fields_.size())

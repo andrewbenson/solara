@@ -5,7 +5,7 @@ import SolaraModel
 #endif
 
 struct ControlClient {
-  enum Failure: Error { case closed, unavailable, invalid, refused(String) }
+  enum Failure: Error { case closed, unavailable, invalid, refused(String), ambiguous(JSONValue) }
 
   let directory: URL
   let registration: UUID
@@ -36,7 +36,7 @@ struct ControlClient {
     try check(path, S_IFSOCK | 0o600)
     let id = UUID().uuidString
     let request: JSONValue = ["version": 1, "id": .string(id), "key": .string(try key()),
-      "command": .string(name), "arguments": arguments]
+      "command": .string(AgentSelector.wireName(name, arguments)), "arguments": arguments]
     let body = Data(request.text().utf8)
     guard body.count <= descriptor["maxRequestBytes"]?.int ?? 0 else { throw Failure.refused("too_large") }
     var address = sockaddr_un()
@@ -85,6 +85,7 @@ struct ControlClient {
     let response = try JSONValue.parseUnique(receive(size))
     guard response["version"] == 1, response["id"]?.string == id, response.object?.count == 3 else { throw Failure.invalid }
     if let code = response["error"]?["code"]?.string, descriptor["errors"]?[code]?.string != nil {
+      if code == "ambiguous", let matches = response["error"]?["matches"] { throw Failure.ambiguous(matches) }
       throw Failure.refused(code)
     }
     guard let result = response["result"], result.object != nil else { throw Failure.unavailable }

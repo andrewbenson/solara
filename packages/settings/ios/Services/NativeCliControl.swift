@@ -144,7 +144,7 @@ final class NativeCliControl: AgentSettings {
       }
       agents?.history = { NativeHistoryCatalog.catalog.history(engineProfile: $0).entries }
       agents?.memory = { ids, done in NativeHeavyTabs.sample(ids, true) { done($0?.memoryBytes ?? [:]) } }
-      agents?.picture = Self.readControlPicture
+      agents?.developerPicture = Self.readControlPicture
       agents?.bugURL = { NativeBugReport.shared.url(windowId: $0) }
       agents?.downloadFile = { NativeDownloadActions.performFile($0, download: $1) }
       agents?.download = { action, id in NativeDownloadEngine.command(action.rawValue, id: id) }
@@ -284,7 +284,29 @@ final class NativeCliControl: AgentSettings {
     }
     issuer.store.sequenceIfNeeded {
       let script = """
-      (() => { const s = document.body?.innerText ?? ""; let n = \(ControlSocket.textLimit + 1);
+      (() => { const body = document.body;
+      const privateText = 'input,textarea,select,:is(:enabled,:disabled):not(button,fieldset,option,optgroup),' +
+        '[autocomplete]:not([autocomplete=on i],[autocomplete=off i])';
+      const parts = [];
+      if (body && !body.closest(privateText)) {
+        const pending = [body];
+        while (pending.length) {
+          const node = pending.pop();
+          if (node.nodeType === 3) {
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            if (range.getClientRects().length && getComputedStyle(node.parentElement).visibility === "visible")
+              parts.push(node.data);
+          } else if (node instanceof HTMLElement && !node.matches(privateText)) {
+            if (!node.querySelector(privateText)) {
+              if (node.getClientRects().length) parts.push(node.innerText);
+            } else {
+              for (let child = node.lastChild; child; child = child.previousSibling) pending.push(child);
+            }
+          }
+        }
+      }
+      const s = parts.join("\\n"); let n = \(ControlSocket.textLimit + 1);
       if (s.charCodeAt(n - 1) >= 0xd800 && s.charCodeAt(n - 1) <= 0xdbff) n++;
       post("result", JSON.stringify(s.slice(0, n))); })()
       """

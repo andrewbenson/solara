@@ -39,6 +39,7 @@ struct MCPTests {
     var pending: (@MainActor (String?) -> Void)?
     let server = try ControlSocket(root: root, resources: resources, state: { store.state }) { _, done in pending = done; arrived?.finish() }
     var current = true
+    var invalidatePicture = false
     var started = [String]()
     var cancelled = [String]()
     var complete: (@MainActor (String) -> Void)?
@@ -52,7 +53,18 @@ struct MCPTests {
         #expect((1...30000).contains(remaining))
         #expect(args["target_id"] == nil)
         started.append(lease)
-        if command == "click" {
+        if command == "protected_viewport" {
+          #expect(level < .developer)
+          #expect(args.isEmpty)
+          if invalidatePicture { current = false }
+          done(#"{"mimeType":"image/png","data":"iVBORw0KGgo="}"#)
+        } else if command == "list_elements" {
+          #expect(level == .read)
+          done(#"{"untrusted":true,"elements":[{"ref":"@a","role":"button","name":"Save","state":"enabled"}],"truncated":false}"#)
+        } else if command == "check_box" {
+          #expect(args["selector"] == "label=Allow")
+          done(#"{"matches":{"untrusted":true,"elements":[{"ref":"@a","role":"checkbox","name":"Allow","state":"checked"},{"ref":"@b","role":"checkbox","name":"Allow","state":"unchecked"}],"truncated":false}}"#)
+        } else if command == "click" {
           #expect(level == .act)
           #expect(args["selector"] == "button")
           done(#"{"success":true}"#)
@@ -63,7 +75,7 @@ struct MCPTests {
         }
       })
     }
-    server.picture = { _, done in done(Data("fixture".utf8)) }
+    server.developerPicture = { _, done in Issue.record("Raw capture reached below Developer"); done(nil) }
     let tab = try #require(store.state.tabs.keys.first)
     defer { server.stop() }
     try server.refresh()
@@ -98,8 +110,8 @@ struct MCPTests {
     }
     let read = try await request(a, "tools/list")
     let act = try await request(b, "tools/list")
-    #expect(read["tools"]?.array?.count == 16)
-    #expect(act["tools"]?.array?.count == 46)
+    #expect(read["tools"]?.array?.count == 17)
+    #expect(act["tools"]?.array?.count == 53)
     func properties(_ list: JSONValue, _ name: String) throws -> JSONObject {
       let tool = try #require(list["tools"]?.array?.first { $0["name"] == .string(name) })
       return try #require(tool["inputSchema"]?["properties"]?.object)
@@ -142,6 +154,15 @@ struct MCPTests {
     let clicked = try await request(b, "tools/call", "click", arguments: click)
     #expect(clicked["isError"] == nil)
     #expect(started.count == 1)
+    #expect(try properties(read, "list_elements")["target_id"] != nil)
+    for name in ["back_tab", "forward_tab", "select_option", "check_box", "uncheck_box", "scroll_page"] {
+      #expect(read["tools"]?.array?.contains { $0["name"] == .string(name) } == false)
+      #expect(try properties(act, name)["target_id"] != nil)
+    }
+    let listed = try await request(a, "tools/call", "list_elements", arguments: ["target_id": .string(tab)])
+    #expect(listed.text().contains("@a") && listed["_meta"]?["untrusted"] == true)
+    let conflict = try await request(b, "tools/call", "check_box", arguments: ["target_id": .string(tab), "selector": "label=Allow"])
+    #expect(conflict["isError"] == true && conflict.text().contains("@a") && conflict.text().contains("@b"))
     #expect(cancelled == started)
     try grants.update {
       $0.clients["editor"]?.cap = .developer
@@ -149,7 +170,7 @@ struct MCPTests {
     }
     try server.refresh()
     let developer = try await request(b, "tools/list")
-    #expect(developer["tools"]?.array?.count == 51)
+    #expect(developer["tools"]?.array?.count == 58)
     for list in [act, developer] {
       #expect(list["tools"]?.array?.contains { $0["name"] == "open_download" } == false)
       #expect(list["tools"]?.array?.contains { $0["name"] == "reveal_download" } == true)
@@ -170,6 +191,31 @@ struct MCPTests {
     }
     #expect(!developer.text().contains("send_keys"))
     #expect(!developer.text().contains("send_mouse"))
+    let protectedOnly = server.developerPicture
+    for lowerCap in [true, false] {
+      var picture: (@MainActor (Data?) -> Void)?
+      let (arrival, signal) = AsyncStream<Void>.makeStream()
+      server.developerPicture = { _, done in picture = done; signal.finish() }
+      let task = Task {
+        defer { signal.finish() }
+        return try await request(b, "tools/call", "screenshot_tab", arguments: ["id": .string(tab)])
+      }
+      for await _ in arrival {}
+      let finish = try #require(picture)
+      try grants.update {
+        if lowerCap { $0.clients["editor"]?.cap = .act } else { $0.setLevel(.read, for: profile) }
+      }
+      finish(Data([137, 80, 78, 71, 13, 10, 26, 10]))
+      let withheld = try await task.value
+      #expect(withheld["isError"] == true)
+      #expect(!withheld.text().contains("iVBORw0KGgo="))
+      try grants.update {
+        $0.clients["editor"]?.cap = .developer
+        $0.setLevel(.developer, for: profile)
+      }
+      try server.refresh()
+    }
+    server.developerPicture = protectedOnly
     for replace in [true, false] {
       let (arrival, signal) = AsyncStream<Void>.makeStream()
       arrived = signal
@@ -205,7 +251,13 @@ struct MCPTests {
     let image = try await request(a, "tools/call", "screenshot_tab", arguments: ["id": .string(tab)])
     #expect(image["_meta"]?["untrusted"] == true)
     #expect(image["content"]?.array?.last?["type"] == "image")
-    #expect(image.text().components(separatedBy: Data("fixture".utf8).base64EncodedString()).count == 2)
+    #expect(image.text().components(separatedBy: "iVBORw0KGgo=").count == 2)
+    invalidatePicture = true
+    let changed = try await request(b, "tools/call", "screenshot_tab", arguments: ["id": .string(tab)])
+    #expect(changed["isError"] == true)
+    #expect(!changed.text().contains("iVBORw0KGgo="))
+    current = true
+    invalidatePicture = false
     let invalid = try await request(b, "tools/call", "navigate_tab")
     #expect(invalid.text().contains("Invalid command arguments."))
     for name in ["exec", "update", "open_tab"] {

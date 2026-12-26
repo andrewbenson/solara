@@ -1,0 +1,341 @@
+diff --git a/third_party/blink/public/devtools_protocol/domains/Page.pdl b/third_party/blink/public/devtools_protocol/domains/Page.pdl
+--- a/third_party/blink/public/devtools_protocol/domains/Page.pdl
++++ b/third_party/blink/public/devtools_protocol/domains/Page.pdl
+@@ -863,6 +863,10 @@
+     returns
+       # Present frame tree structure.
+       FrameTree frameTree
++
++  experimental command captureAgentViewport
++    returns
++      string data
+
+   # Returns metrics relating to the layouting of the page, such as viewport bounds/scale.
+   command getLayoutMetrics
+diff --git a/third_party/blink/renderer/core/inspector/inspector_page_agent.h b/third_party/blink/renderer/core/inspector/inspector_page_agent.h
+--- a/third_party/blink/renderer/core/inspector/inspector_page_agent.h
++++ b/third_party/blink/renderer/core/inspector/inspector_page_agent.h
+@@ -181,6 +181,7 @@
+       const String& frame_id,
+       std::unique_ptr<protocol::Array<protocol::Page::OriginTrial>>*) override;
+
++  protocol::Response captureAgentViewport(String* data) override;
+   protocol::Response getLayoutMetrics(
+       std::unique_ptr<protocol::Page::LayoutViewport>* out_layout_viewport,
+       std::unique_ptr<protocol::Page::VisualViewport>* out_visual_viewport,
+diff --git a/third_party/blink/renderer/core/inspector/inspector_page_agent.cc b/third_party/blink/renderer/core/inspector/inspector_page_agent.cc
+--- a/third_party/blink/renderer/core/inspector/inspector_page_agent.cc
++++ b/third_party/blink/renderer/core/inspector/inspector_page_agent.cc
+@@ -29,6 +29,16 @@
+  */
+
+ #include "third_party/blink/renderer/core/inspector/inspector_page_agent.h"
++#include "base/auto_reset.h"
++#include "cc/paint/skia_paint_canvas.h"
++#include "third_party/blink/renderer/core/layout/layout_view.h"
++#include "third_party/blink/renderer/core/paint/frame_painter.h"
++#include "third_party/blink/renderer/core/paint/paint_info.h"
++#include "third_party/blink/renderer/platform/bindings/script_forbidden_scope.h"
++#include "third_party/blink/renderer/platform/graphics/image_data_buffer.h"
++#include "third_party/blink/renderer/platform/graphics/paint/ignore_paint_timing_scope.h"
++#include "third_party/blink/renderer/platform/graphics/paint/paint_record_builder.h"
++#include "third_party/skia/include/core/SkBitmap.h"
+
+ #include <memory>
+ #include <optional>
+@@ -1623,6 +1633,51 @@
+   return result;
+ }
+
++protocol::Response InspectorPageAgent::captureAgentViewport(String* data) {
++  LocalFrame* frame = inspected_frames_->Root();
++  LocalFrameView* view = frame ? frame->View() : nullptr;
++  Document* document = frame ? frame->GetDocument() : nullptr;
++  if (!view || !document || !document->IsActive() || !frame->IsOutermostMainFrame() ||
++      !frame->GetPage() || frame->GetPage()->GetVisualViewport().Scale() != 1 ||
++      !view->GetLayoutView() || !view->LayoutViewport() || view->NeedsLayout() ||
++      view->IsUpdatingLifecycle() ||
++      view->ShouldThrottleRendering() || document->Printing() ||
++      document->Lifecycle().GetState() != DocumentLifecycle::kPaintClean ||
++      PaintInfo::agent_capture || PaintInfo::HasAgentImageFilter(*document)) {
++    return protocol::Response::ServerError("Protected viewport unavailable");
++  }
++  const gfx::Size size =
++      view->LayoutViewport()->VisibleContentRect(kExcludeScrollbars).size();
++  SkBitmap bitmap;
++  if (size.IsEmpty() || size.width() > 16384 || size.height() > 16384 ||
++      size.width() * size.height() > 16000000 ||
++      !bitmap.tryAllocN32Pixels(size.width(), size.height())) {
++    return protocol::Response::ServerError("Invalid viewport");
++  }
++  bitmap.eraseColor(SK_ColorWHITE);
++  {
++    ScriptForbiddenScope no_script;
++    base::AutoReset<bool> capture(&PaintInfo::agent_capture, true);
++    IgnorePaintTimingScope ignore_timing;
++    IgnorePaintTimingScope::IncrementIgnoreDepth();
++    PaintRecordBuilder builder;
++    FramePainter(*view).Paint(builder.Context(), PaintFlag::kOmitCompositingInfo);
++    cc::SkiaPaintCanvas canvas(bitmap);
++    builder.EndRecording(canvas);
++  }
++  if (frame->GetDocument() != document || frame->View() != view ||
++      document->Lifecycle().GetState() != DocumentLifecycle::kPaintClean) {
++    return protocol::Response::ServerError("Viewport changed");
++  }
++  auto buffer = ImageDataBuffer::Create(bitmap.pixmap());
++  Vector<unsigned char> bytes;
++  if (!buffer || !buffer->EncodeImage(kMimeTypePng, 1, &bytes)) {
++    return protocol::Response::ServerError("Encoding failed");
++  }
++  *data = Base64Encode(base::span(bytes));
++  return protocol::Response::Success();
++}
++
+ protocol::Response InspectorPageAgent::getLayoutMetrics(
+     std::unique_ptr<protocol::Page::LayoutViewport>* out_layout_viewport,
+     std::unique_ptr<protocol::Page::VisualViewport>* out_visual_viewport,
+diff --git a/third_party/blink/renderer/core/paint/paint_info.h b/third_party/blink/renderer/core/paint/paint_info.h
+--- a/third_party/blink/renderer/core/paint/paint_info.h
++++ b/third_party/blink/renderer/core/paint/paint_info.h
+@@ -73,6 +73,10 @@
+ };
+
+ struct CORE_EXPORT PaintInfo {
++  inline static thread_local bool agent_capture = false;
++  static bool IsAgentField(const LayoutObject&);
++  static bool HasAgentImageFilter(const Node&);
++
+   STACK_ALLOCATED();
+
+  public:
+diff --git a/third_party/blink/renderer/core/paint/paint_layer_painter.cc b/third_party/blink/renderer/core/paint/paint_layer_painter.cc
+--- a/third_party/blink/renderer/core/paint/paint_layer_painter.cc
++++ b/third_party/blink/renderer/core/paint/paint_layer_painter.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+
+ #include "third_party/blink/renderer/core/paint/paint_layer_painter.h"
++#include "third_party/blink/renderer/core/dom/shadow_including_tree_order_traversal.h"
++#include "third_party/blink/renderer/core/svg/svg_fe_image_element.h"
+
+ #include <optional>
+
+@@ -49,6 +51,53 @@
+
+ namespace {
+
++bool IsAgentFieldNode(const Node& node) {
++  const auto* element = DynamicTo<Element>(node);
++  if (!element)
++    return false;
++  const auto* html = DynamicTo<HTMLElement>(element);
++  if (element->HasTagName(html_names::kInputTag) ||
++      element->HasTagName(html_names::kTextareaTag) ||
++      element->HasTagName(html_names::kSelectTag) ||
++      (html && html->IsFormAssociatedCustomElement())) {
++    return true;
++  }
++  const auto& value = element->FastGetAttribute(html_names::kAutocompleteAttr);
++  return !value.IsNull() && !EqualIgnoringAsciiCase(value, "on") &&
++         !EqualIgnoringAsciiCase(value, "off");
++}
++
++}
++
++bool PaintInfo::HasAgentImageFilter(const Node& root) {
++  for (const Node& node : ShadowIncludingTreeOrderTraversal::DescendantsOf(root)) {
++    if (IsA<SVGFEImageElement>(node))
++      return true;
++  }
++  return false;
++}
++
++bool PaintInfo::IsAgentField(const LayoutObject& object) {
++  const LayoutObject* owner = &object;
++  while (owner && !owner->GetNode())
++    owner = owner->Parent();
++  for (const Node* node = owner ? owner->GetNode() : nullptr; node;
++       node = node->ParentOrShadowHostNode()) {
++    if (IsAgentFieldNode(*node))
++      return true;
++    if (IsA<HTMLCanvasElement>(node)) {
++      for (const Node& child :
++           ShadowIncludingTreeOrderTraversal::DescendantsOf(*node)) {
++        if (IsAgentFieldNode(child))
++          return true;
++      }
++    }
++  }
++  return false;
++}
++
++namespace {
++
+ constexpr char kDevToolsTimelineCategory[] = "devtools.timeline";
+
+ class PaintTimelineReporter {
+@@ -289,6 +338,8 @@
+ PaintResult PaintLayerPainter::Paint(GraphicsContext& context,
+                                      PaintFlags paint_flags) {
+   const auto& object = paint_layer_.GetLayoutObject();
++  if (PaintInfo::agent_capture && PaintInfo::IsAgentField(object))
++    return kFullyPainted;
+   if (object.NeedsLayout() && !object.ChildLayoutBlockedByDisplayLock())
+       [[unlikely]] {
+     // Skip if we need layout. This should never happen. See crbug.com/1423308
+@@ -408,7 +459,8 @@
+
+     if (!cull_rect_intersects_self && !cull_rect_intersects_contents) {
+       if (paint_layer_.KnownToClipSubtreeToPaddingBox()) {
+-        paint_layer_.SetPreviousPaintResult(kMayBeClippedByCullRect);
++        if (!PaintInfo::agent_capture)
++          paint_layer_.SetPreviousPaintResult(kMayBeClippedByCullRect);
+         return kMayBeClippedByCullRect;
+       }
+       should_paint_content = false;
+@@ -555,16 +607,18 @@
+                                                   paint_flags);
+       }
+     }
+-    if (PaintTransitionPseudos(context, object, paint_flags) ==
++    if (!PaintInfo::agent_capture &&
++        PaintTransitionPseudos(context, object, paint_flags) ==
+         kMayBeClippedByCullRect) {
+       result = kMayBeClippedByCullRect;
+     }
+-    if (should_paint_content && !selection_drag_image_only) {
++    if (!PaintInfo::agent_capture && should_paint_content &&
++        !selection_drag_image_only) {
+       PaintTransitionScopeSnapshotIfNeeded(context, object, parent_effect);
+     }
+   }
+
+-  if (is_canvas_drawable_element &&
++  if (!PaintInfo::agent_capture && is_canvas_drawable_element &&
+       paint_layer_.SelfOrDescendantNeedsRepaint()) {
+     auto* element = To<Element>(object.GetNode());
+     if (auto* canvas = element->CanvasForDrawing()) {
+@@ -572,7 +626,8 @@
+     }
+   }
+
+-  paint_layer_.SetPreviousPaintResult(result);
++  if (!PaintInfo::agent_capture)
++    paint_layer_.SetPreviousPaintResult(result);
+   return result;
+ }
+
+diff --git a/third_party/blink/renderer/core/paint/replaced_painter.cc b/third_party/blink/renderer/core/paint/replaced_painter.cc
+--- a/third_party/blink/renderer/core/paint/replaced_painter.cc
++++ b/third_party/blink/renderer/core/paint/replaced_painter.cc
+@@ -120,6 +120,8 @@
+ }
+
+ void ReplacedPainter::Paint(const PaintInfo& paint_info) {
++  if (PaintInfo::agent_capture && PaintInfo::IsAgentField(layout_replaced_))
++    return;
+   ScopedPaintState paint_state(layout_replaced_, paint_info);
+   if (!ShouldPaint(paint_state))
+     return;
+diff --git a/third_party/blink/renderer/core/paint/box_fragment_painter.cc b/third_party/blink/renderer/core/paint/box_fragment_painter.cc
+--- a/third_party/blink/renderer/core/paint/box_fragment_painter.cc
++++ b/third_party/blink/renderer/core/paint/box_fragment_painter.cc
+@@ -1025,6 +1025,10 @@
+   const PaintPhase paint_phase = paint_info.phase;
+   const PhysicalBoxFragment& fragment = GetPhysicalFragment();
+
++  if (PaintInfo::agent_capture && fragment.GetLayoutObject() &&
++      PaintInfo::IsAgentField(*fragment.GetLayoutObject()))
++    return;
++
+   if (ShouldDelegatePaintingToViewTransition(fragment, paint_phase)) {
+     return;
+   }
+diff --git a/third_party/blink/renderer/core/paint/text_fragment_painter.cc b/third_party/blink/renderer/core/paint/text_fragment_painter.cc
+--- a/third_party/blink/renderer/core/paint/text_fragment_painter.cc
++++ b/third_party/blink/renderer/core/paint/text_fragment_painter.cc
+@@ -346,6 +346,8 @@
+   const TextFragmentPaintInfo& fragment_paint_info =
+       cursor_.Current()->TextPaintInfo(cursor_.Items());
+   const LayoutObject* layout_object = text_item.GetLayoutObject();
++  if (PaintInfo::agent_capture && PaintInfo::IsAgentField(*layout_object))
++    return;
+   const Document& document = layout_object->GetDocument();
+   const bool is_printing = document.Printing();
+   // Don't paint selections when rendering a mask, clip-path (as a mask),
+diff --git a/third_party/blink/renderer/core/paint/embedded_content_painter.cc b/third_party/blink/renderer/core/paint/embedded_content_painter.cc
+--- a/third_party/blink/renderer/core/paint/embedded_content_painter.cc
++++ b/third_party/blink/renderer/core/paint/embedded_content_painter.cc
+@@ -61,6 +61,8 @@
+
+ void EmbeddedContentPainter::PaintReplaced(const PaintInfo& paint_info,
+                                            const PhysicalOffset& paint_offset) {
++  if (PaintInfo::agent_capture)
++    return;
+   EmbeddedContentView* embedded_content_view =
+       layout_embedded_content_.GetEmbeddedContentView();
+   if (!embedded_content_view)
+diff --git a/third_party/blink/renderer/core/paint/paint_layer_painter_test.cc b/third_party/blink/renderer/core/paint/paint_layer_painter_test.cc
+--- a/third_party/blink/renderer/core/paint/paint_layer_painter_test.cc
++++ b/third_party/blink/renderer/core/paint/paint_layer_painter_test.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+
+ #include "third_party/blink/renderer/core/paint/paint_layer_painter.h"
++#include "third_party/blink/renderer/core/paint/paint_info.h"
+
+ #include "base/test/tracing/trace_event_analyzer.h"
+ #include "base/test/tracing/trace_test_utils.h"
+@@ -33,6 +34,51 @@
+ };
+
+ INSTANTIATE_PAINT_TEST_SUITE_P(PaintLayerPainterTest);
++
++TEST_P(PaintLayerPainterTest, AgentFields) {
++  SetBodyInnerHTML(R"HTML(
++    <form autocomplete="on"><div id="public">Public</div>
++    <input id="revealed" type="text"><input id="password" type="password">
++    <textarea id="area"></textarea><select id="menu"><option>A</option></select>
++    <div autocomplete="section-pay billing cc-number"><span id="child">X</span></div>
++    <div id="mail" contenteditable autocomplete="OFF">Draft</div>
++    <div id="doc" contenteditable>Document</div>
++    <div id="marked" contenteditable autocomplete="one-time-code">Code</div>
++    <span autocomplete="cc-number"><img id="image" width="20" height="20">
++      <canvas id="nested"></canvas></span>
++    <canvas id="drawing"><div><input></div></canvas>
++    <canvas id="plain"></canvas>
++    </form>)HTML");
++  EXPECT_FALSE(PaintInfo::agent_capture);
++  EXPECT_FALSE(PaintInfo::IsAgentField(*GetLayoutObjectByElementId("public")));
++  for (const char* id : {"mail", "doc", "plain"}) {
++    ASSERT_TRUE(GetLayoutObjectByElementId(id));
++    EXPECT_FALSE(PaintInfo::IsAgentField(*GetLayoutObjectByElementId(id)));
++  }
++  for (const char* id : {"revealed", "password", "area", "menu", "child",
++                         "marked", "image", "nested", "drawing"}) {
++    ASSERT_TRUE(GetLayoutObjectByElementId(id));
++    EXPECT_TRUE(PaintInfo::IsAgentField(*GetLayoutObjectByElementId(id)));
++  }
++}
++
++TEST_P(PaintLayerPainterTest, AgentFieldsRecordedFilter) {
++  SetBodyInnerHTML("<input>");
++  EXPECT_FALSE(PaintInfo::HasAgentImageFilter(GetDocument()));
++  SetBodyInnerHTML(R"HTML(
++    <svg width="300" height="100">
++      <defs>
++        <g id="source"><foreignObject width="200" height="50">
++          <input id="card" autocomplete="cc-number" value="4111111111111111">
++        </foreignObject></g>
++        <filter id="copy"><feImage href="#source"/></filter>
++      </defs>
++      <rect width="200" height="50" filter="url(#copy)"/>
++    </svg>)HTML");
++  UpdateAllLifecyclePhasesForTest();
++  ASSERT_TRUE(GetElementById("card"));
++  EXPECT_TRUE(PaintInfo::HasAgentImageFilter(GetDocument()));
++}
+
+ TEST_P(PaintLayerPainterTest, CachedSubsequenceAndChunksWithBackgrounds) {
+   SetBodyInnerHTML(R"HTML(

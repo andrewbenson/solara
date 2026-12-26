@@ -244,6 +244,7 @@ struct ControlSocketTests {
         default: args[key] = .string(key == "operation" ? "tab.pin" : key == "url" ? "https://example.test/" : "a")
         }
       }
+      if name == "scroll_page" { args["edge"] = "top" }
       func request(_ args: JSONObject) -> ControlWire.Request? {
         let body: JSONValue = ["version": 1, "id": "a", "command": .string(name), "arguments": .object(args), "key": "fixture"]
         return wire.request(Data(body.text().utf8))
@@ -278,6 +279,14 @@ struct ControlSocketTests {
       #expect(req.refusal == nil && req.access == .developer)
       #expect(throws: ControlRefusal.denied) { try wire.toolResult(#"{"mimeType":"image/png","data":"!!!!"}"#, for: req) }
     }
+    let picture = try request("screenshot_tab", ["id": "t"])
+    #expect(picture.access == .read)
+    #expect(throws: ControlRefusal.unsafe_capture) {
+      try wire.toolResult(#"{"error":"unsafe_capture"}"#, for: picture)
+    }
+    for bad in [#"{"mimeType":"image/png","data":"YWJj"}"#, #"{"success":true}"#] {
+      #expect(throws: ControlRefusal.denied) { try wire.toolResult(bad, for: picture) }
+    }
     let pdf = try request("print_pdf", ["target_id": "t", "first": 2, "last": 21])
     #expect(try wire.toolResult(#"{"mimeType":"application/pdf","data":"JVBERi0="}"#, for: pdf)["data"] == "JVBERi0=")
     #expect(try request("print_pdf", ["target_id": "t", "last": 21]).refusal == .invalid_arguments)
@@ -308,6 +317,24 @@ struct ControlSocketTests {
       let evaluation = try request("evaluate", ["target_id": "t", "expression": .string(expression)])
       #expect(throws: ControlRefusal.page_error) { try wire.toolResult(#"{"error":"invalid_arguments"}"#, for: evaluation) }
       #expect(throws: ControlRefusal.busy) { try wire.toolResult(#"{"error":"busy"}"#, for: evaluation) }
+    }
+    for name in ["click", "type_text", "capture_element", "fill_form", "wait_tab"] {
+      var args: JSONValue = ["target_id": "t", "selector": "@abc"]
+      if name == "type_text" { args = ["target_id": "t", "selector": "label=Name", "text": "cat"] }
+      if name == "fill_form" { args = ["target_id": "t", "fields": [["selector": "@abc", "value": "cat"]]] }
+      if name == "wait_tab" { args = ["target_id": "t", "present": "text=Save"] }
+      #expect(try request(name, args).refusal == .unsupported)
+      let current = try request("elements." + name, args)
+      #expect(current.command == name && current.refusal == nil)
+    }
+    let elements = try request("list_elements", ["target_id": "t"])
+    #expect(elements.access == .read && elements.refusal == nil)
+    #expect(throws: ControlRefusal.denied) {
+      try wire.toolResult(#"{"untrusted":true,"elements":[{"ref":"@1","role":"textbox","name":"Password","state":"password","value":"hidden"}],"truncated":false}"#, for: elements)
+    }
+    let invalidScroll: [JSONValue] = [["target_id": "t"], ["target_id": "t", "by": 0], ["target_id": "t", "by": 1, "edge": "top"]]
+    for args in invalidScroll {
+      #expect(try request("scroll_page", args).refusal == .invalid_arguments)
     }
     let click = try request("click", ["target_id": "t", "selector": "button"])
     #expect(click.access == .act)
@@ -425,7 +452,7 @@ struct ControlSocketTests {
     func wait(_ fields: JSONObject) async throws -> JSONValue {
       var args = fields
       args["target_id"] = .string(id)
-      return try await exchange(path, key, "wait_tab", .object(args))
+      return try await exchange(path, key, AgentSelector.wireName("wait_tab", .object(args)), .object(args))
     }
     #expect(try await wait(["timeout_ms": 20])["error"]?["code"] == "wait_load")
     #expect(try await wait(["visible": "input"])["error"]?["code"] == "denied")
@@ -455,6 +482,14 @@ struct ControlSocketTests {
     #expect(try await wait(["visible": "input"])["result"]?["success"] == true)
     #expect(calls == 2)
     #expect(try await wait(["present": "#absent", "timeout_ms": 30])["error"]?["code"] == "wait_present")
+    server.toolTarget = { _, _, _ in
+      ControlSocket.ToolTarget(current: { true }) { command, args, level, _, _, _, done in
+        #expect(command == "probe_element" && level == .developer)
+        #expect(args["selector"] == "@old" && args["visible"] == true && args["expression"] == nil)
+        done(#"{"error":"stale_ref"}"#)
+      }
+    }
+    #expect(try await wait(["visible": "@old"])["error"]?["code"] == "stale_ref")
     server.toolTarget = { _, _, _ in
       ControlSocket.ToolTarget(current: { true }) { _, _, _, _, remaining, _, done in
         #expect(remaining == 1500)

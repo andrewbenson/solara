@@ -73,6 +73,12 @@ class Manual(unittest.TestCase):
         self.assertIn("solara window new --private", skill)
         self.assertIn("default normal profile", skill)
 
+    def test_page_targets(self):
+        self.assertIn("100 visible", self.entries["solara tab elements"])
+        for verb in ("click", "type", "fill-form", "wait", "capture-element", "select", "check", "uncheck", "scroll"):
+            for token in ("label=", "text=", "@ref"):
+                self.assertIn(token, self.entries["solara tab " + verb])
+
     def test_disabled_input_is_absent(self):
         skill = (Path(cli.__file__).parent / "skill" / "SKILL.md").read_text()
         for name in ("keys", "mouse"):

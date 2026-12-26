@@ -80,6 +80,11 @@ longer run (a soak) sets `AC_UITEST_MAX_HOLD=<minutes>` before it launches and r
 tests: every other agent's UI test waits for it.
 
 Run the CLI tests from the repository root with `PYTHONPATH=apps/cli python3 -m unittest discover -s apps/cli/tests`.
+Run `node --test apps/cli/tests/page-elements.mjs` for the built-in action expression.
+After rebuilding the engine and Debug app together, run
+`TMPDIR="$SCRATCH" scripts/agent/agents-listener "$APP" Listener.test_04_page_references`.
+This launches a hidden scratch instance and loopback fixture and exercises CLI and bundled MCP access,
+node identity, truncation, hostile strings, form events, scroll positions and history boundaries.
 Use a short, absolute scratch path for the Terminal socket. Run
 `node apps/browser/scripts/cli-commands-test.mjs "$APP" --scratch="$SCRATCH"` and
 `TMPDIR="$SCRATCH" node apps/browser/scripts/cli-sidebar-test.mjs "$APP"` with a Debug app.

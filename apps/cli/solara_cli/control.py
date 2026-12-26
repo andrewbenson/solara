@@ -96,11 +96,25 @@ def decode(body, request_id):
         return reply["result"]
     if reply.keys() == set(PROTOCOL["failureFields"]):
         error = reply["error"]
+        if isinstance(error, dict) and error.keys() == {"code", "matches"} and error["code"] == "ambiguous":
+            try:
+                validate(error["matches"], TABLE["list_elements"]["outputSchema"])
+            except ValueError:
+                raise ControlError("protocol") from None
+            raise ControlError("ambiguous", PROTOCOL["errors"]["ambiguous"] + " " + json.dumps(error["matches"]))
         if isinstance(error, dict) and error.keys() == {"code"}:
             code = error["code"]
             if isinstance(code, str) and code in PROTOCOL["errors"]:
                 raise ControlError(code)
     raise ControlError("protocol")
+
+
+def wire_name(name, arguments):
+    if name not in ("click", "type_text", "capture_element", "fill_form", "wait_tab"):
+        return name
+    selectors = [arguments.get(key, "") for key in ("selector", "visible", "present")]
+    selectors.extend(field["selector"] for field in arguments.get("fields", []))
+    return "elements." + name if any(s.startswith(("@", "label=", "text=")) for s in selectors) else name
 
 
 def call(name, arguments, root, *, raycast=False, timeout=PROTOCOL["timeoutSeconds"]):
@@ -112,6 +126,8 @@ def call(name, arguments, root, *, raycast=False, timeout=PROTOCOL["timeoutSecon
             raise ValueError()
         if name == "print_pdf" and not 0 <= arguments.get("last", 20) - arguments.get("first", 1) < 20:
             raise ValueError()
+        if name == "scroll_page" and (len(arguments) != 2 or arguments.get("by") == 0):
+            raise ValueError()
         if name == "wait_tab" and sum(bool(arguments.get(k)) for k in ("url", "loaded", "present", "visible")) > 1:
             raise ValueError()
         if name == "open_tab" and "search" in arguments and ("url" in arguments or not arguments["search"].strip()):
@@ -122,7 +138,7 @@ def call(name, arguments, root, *, raycast=False, timeout=PROTOCOL["timeoutSecon
     try:
         path, key = endpoint(root, raycast=raycast)
         request_id = secrets.token_hex(16)
-        request = dict(version=PROTOCOL["version"], id=request_id, key=key, command=name, arguments=arguments)
+        request = dict(version=PROTOCOL["version"], id=request_id, key=key, command=wire_name(name, arguments), arguments=arguments)
         try:
             body = json.dumps(request, allow_nan=False, ensure_ascii=False).encode()
         except (ValueError, TypeError, RecursionError):

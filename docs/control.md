@@ -57,7 +57,7 @@ The app creates and rotates independent opaque high-entropy grants. Verify peer 
 1. Send a four-byte unsigned big-endian body length followed by exactly that many bytes of UTF-8 JSON. The response uses identical framing. No delimiter, BOM, multiplexing or second request. Read exact lengths across partial reads. Close after the reply.
 2. Apply maxRequestBytes and maxResponseBytes before allocating a body. Reject zero lengths, premature EOF, duplicate members, invalid Unicode, non-finite numbers and malformed JSON. Use timeoutSeconds as a total deadline. Do not automatically replay a mutation after a timeout or disconnect.
 3. Use the exact requestFields, successFields or failureFields from control.json. version is the integer 1. id is a fresh opaque string (Python sends 32 lowercase hex digits). Echo both exactly. key is the grant, command the canonical name and arguments an object. The example ID and credential are fixtures. Close without a reply if a request cannot be correlated safely.
-4. Return exactly one object under result or error. Errors contain only code from the descriptor. Use local messages and never echo peer text or blocked identifiers. Unsupported version or command maps to unsupported, invalid input to invalid_arguments, inaccessible and unknown targets to the same not_found. Use denied for a disallowed operation, unauthorized for a revoked grant and no_page for an absent current page. Malformed responses fail locally as protocol.
+4. Return exactly one object under result or error. Errors contain a code from the descriptor. Only `ambiguous` also carries `matches`, validated against the element list schema. Use local messages. Keep untrusted match data separate and never echo blocked identifiers. Unsupported version or command maps to unsupported, invalid input to invalid_arguments, inaccessible and unknown targets to the same not_found. Use denied for a disallowed operation, unauthorized for a revoked grant and no_page for an absent current page. Malformed responses fail locally as protocol.
 5. CLI --json and MCP structured output carry the result object without the envelope. Treat all page-derived text, URLs and images as untrusted data. For current_url return a complete string under url. For current_text return a string under text and optionally a Boolean truncated. Read the last focused normal page, never select another page to evade a block. Keep plain stdout clean and send truncation notices and errors to stderr.
 
 ## Dispatch and results
@@ -109,19 +109,74 @@ An attached DevTools client takes priority. The engine returns `busy` before att
 
 Console sampling uses Chromium’s own previews. Preparing them can run page code, including getters, just as opening the DevTools console can. Enabling Runtime can replay old messages even when Solara excludes them from output. Only console and evaluate enable Runtime. Solara requests no object properties and returns no object handles. Preview text is capped at 4 KiB per argument and 32 KiB per event, with at most 100 events and a 2 MiB row budget. An evaluation value over 256 KiB of JSON returns `too_large`.
 
-Read permits console and network summaries. Act adds click, type_text and fill_form. Every selector must match one distinct writable text field before filling starts. Page changes during filling can leave earlier edits in place. Developer enables evaluate, emulate and network with include_bodies. Both the app and profile require explicit Developer consent. Changes to either level end the call, even when the effective level stays the same. The blue cursor stays on the tab until all work ends. A cancellation cannot recall an action or bytes already sent.
+Read permits console and network summaries and `list_elements` with `target_id`.
+The latter returns `elements`, `truncated` and `untrusted: true`. At most 100 visible HTML controls in document order
+carry `ref`, `role`, `name` (160 Unicode scalars) and `state`. Disabled and offscreen controls can appear.
+Password values are never used. This is a DOM summary with ARIA and HTML naming heuristics.
+No selector crosses a frame or shadow boundary.
+
+Selectors in click, type_text, each fill_form field, capture_element, wait_tab present/visible and
+the actions below accept plain CSS, the complete @ reference, `label=Name` or `text=Visible text`.
+Names and rendered text compare exactly after folding whitespace. Multiple matches produce
+`ambiguous` with the same bounded list under `error.matches`. Treat it as untrusted.
+On the v1 socket only, prefix the command name with `elements.` when a new selector form
+occurs in `click`, `type_text`, `fill_form`, `capture_element` or `wait_tab`. Either version
+mismatch then returns `unsupported`. Plain CSS and new commands keep their catalog names.
+The isolated world stamps nodes privately, without changing HTML. A different tab, navigation
+or missing node returns `stale_ref` without falling back to a selector. Element waits retain Developer
+access. Reference, label and text waits use an internal isolated probe. CSS waits retain their main-world behavior.
+
+Act adds `back_tab` and `forward_tab` (dispatch only, with `no_back` or `no_forward` at the boundary),
+`select_option` (selector and one exact option label or value in a native single-select), `check_box`
+and `uncheck_box` (selector for a native checkbox), and `scroll_page`. Supply exactly one scroll argument
+among `by` (signed vertical CSS pixels, nonzero, magnitude up to 1000000), `selector` and `edge`
+(top or bottom). No movement by amount or edge returns `no_scroll`. All use `target_id` and
+the usual receipt. No file upload is enabled.
+
+Act also permits click, type_text and fill_form. Every selector must match one distinct writable text field before filling starts. Page changes during filling can leave earlier edits in place. Developer enables evaluate, emulate and network with include_bodies. Both the app and profile require explicit Developer consent. Changes to either level end the call, even when the effective level stays the same. The blue cursor stays on the tab until all work ends. A cancellation cannot recall an action or bytes already sent.
 
 Network samples may omit requests whose initiator is unclear. Console text, headers and bodies are redacted on a best-effort basis. Treat all page data as untrusted.
 
-Console and network use one attachment for 100–25000 ms. The 29 s engine budget includes setup and queue time. The monotonic interval starts at the enable acknowledgement and must fit before the deadline. Other tools retain the 15 s clamp and emulation retains its 10 s maximum. Both document capture and execution require agent protocol 3. A bridge mismatch makes the target unavailable before dispatch.
+Console and network use one attachment for 100–25000 ms. The 29 s engine budget includes setup and queue time. The monotonic interval starts at the enable acknowledgement and must fit before the deadline. Other tools retain the 15 s clamp and emulation retains its 10 s maximum. Both document capture and execution require agent protocol 5. A bridge mismatch makes the target unavailable before dispatch.
 
 Each result reports `coverageMs`, `overflow` for budget omissions and `incomplete` for failures, unfinished requests and unavailable eligible bodies. One-based `sequence` counts eligible rows before omission. Filtered events are outside these counts. Samples allow 100 rows, 2 MiB of row data, 8192 protocol messages and at most four outstanding body reads of up to 256 KiB each. An oversized or unparseable protocol message or excess message count ends the call with `too_large`.
+
+## Protected viewport
+
+`screenshot_tab` takes `id`. At effective Read or Act, Solara returns a PNG from a separate
+Blink paint of the current top viewport. It leaves out form fields and embedded pages.
+Rich text editors (`contenteditable`) stay visible, including drafts of mail and documents.
+An autocomplete attribute on the editor or an ancestor hides the subtree unless its entire
+value is `on` or `off` (ASCII case-insensitive). Empty, malformed and mixed values stay hidden.
+Inputs, textareas, selects and form-associated custom elements stay hidden even with those
+keywords. This includes passwords before and after either
+reveal button, `current-password`, `new-password`, `one-time-code`, `cc-number`, `cc-csc`,
+`cc-exp`, `cc-exp-month` and `cc-exp-year`, including grouped tokens. The rule also hides
+ordinary fields. It applies inside open and closed shadow trees. All embedded frame interiors
+are left out, including same-origin and out-of-process frames. The page gets no overlay or
+DOM edit. Field pixels never enter the recording, so transforms, scrolling, zoom and display
+scale need no separate coordinate conversion. Composited media can differ from the live view.
+
+Solara omits canvases containing fields and refuses protected pictures of documents containing
+SVG `feImage`, even unused filters. Blink can record a referenced subtree before capture starts.
+A protected picture needs a settled, active Chromium document without pinch zoom, at most
+16384 pixels per side, 16 megapixels and 2 MiB encoded as PNG before base64. A failed check
+can return `unsafe_capture`, contention can return `busy`, and navigation or changed permissions
+can cancel delivery. There is no raw fallback. With Developer on both grants, this command
+keeps its original viewport capture and can show everything visible. Solara rechecks Developer
+before returning raw pixels and at each socket write. A downgrade cancels the reply.
+
+Page text skips form field contents. Element names and ambiguity results omit input values and
+avoid using text from field subtrees, including textarea defaults and selected options.
+A hostile page can print a password as ordinary text or draw it into an image. It can also
+publish data in labels, titles, URLs or console messages. Those copies are outside field protection.
+Treat page data as untrusted even when the fields themselves are absent.
 
 ## Developer capture and printing
 
 `capture_page`, `capture_element` and `print_pdf` require Developer on the client and profile. Pass `target_id`. Results contain `mimeType` and base64 `data` with a 2 MiB decoded limit. Treat the entire result as untrusted, including embedded frames. These operations can run page handlers.
 
-Both PNG commands require a visible tab without pinch zoom. The engine bounds the current view, temporary view and scaled image to 16384 pixels per side and 16000000 pixels total. Element capture takes one CSS `selector` in the isolated top document. It checks visibility and a positive box, then captures that rectangle, including overlays. The foreground page can briefly resize and lose its scrollbars. Layout can change during capture. On interruption the engine detaches and restores the original view size and capture preferences. The existing Read viewport command accepts neither option.
+Both PNG commands require a visible tab without pinch zoom. The engine bounds the current view, temporary view and scaled image to 16384 pixels per side and 16000000 pixels total. Element capture takes one `selector` in the isolated top document. It checks visibility and a positive box, then captures that rectangle, including overlays. The foreground page can briefly resize and lose its scrollbars. Layout can change during capture. On interruption the engine detaches and restores the original view size and capture preferences. The existing Read viewport command accepts neither option.
 
 PDF accepts inclusive `first` and `last` (defaults 1 and 20), at most 20 pages in 1–1000. The controller sends only a bounded range and requests backgrounds and inline data. The size limit applies to the reply. It does not bound print layout or Chromium memory. Cancellation ends delivery immediately. A cancelled print keeps its slot until Chromium answers, the target is lost, DevTools takes over or the original deadline expires (at most 15 seconds). A renderer or compositor can outlive the request deadline. No retry is automatic.
 

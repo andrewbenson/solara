@@ -201,7 +201,7 @@ std::string AgentQueue::Leave(int tab, const std::string& lease) {
 }
 
 bool AgentProtocol(const base::DictValue& request) {
-  return request.FindInt("agentProtocol") == 3;
+  return request.FindInt("agentProtocol") == 5;
 }
 
 int AgentDeadlineMs(std::string_view command) {
@@ -353,12 +353,15 @@ bool AgentAllows(std::string_view level,
     return !bodies && level == "developer" && command == "type_text";
   if (bodies)
     return command == "network" && level == "developer";
-  if (command == "console" || command == "network")
+  if (command == "protected_viewport" || command == "console" ||
+      command == "network" || command == "list_elements")
     return true;
-  if (command == "click" || command == "type_text" || command == "fill_form")
+  if (command == "click" || command == "type_text" || command == "fill_form" ||
+      command == "back_tab" || command == "forward_tab" || command == "scroll_page" ||
+      command == "select_option" || command == "check_box" || command == "uncheck_box")
     return level != "read";
   return level == "developer" &&
-         (command == "evaluate" || command == "emulate" ||
+         (command == "evaluate" || command == "emulate" || command == "probe_element" ||
           command == "capture_page" || command == "capture_element" ||
           command == "print_pdf" || (kEnableAgentKeys && command == "send_keys") ||
           (kEnableAgentMouse && command == "send_mouse"));
@@ -590,22 +593,12 @@ std::optional<std::string> AgentExpression(const std::string& command,
     const auto* selector = arguments.FindString("selector");
     if (arguments.size() != 1 || !selector || selector->empty() || selector->size() > 4096)
       return std::nullopt;
-    auto json = base::WriteJson(arguments);
-    if (!json)
-      return std::nullopt;
-    return base::StrCat({R"JS((({selector})=>{
-      if([...selector].length > 1024) return null;
-      const nodes = document.querySelectorAll(selector);
-      if(nodes.length !== 1 || !nodes[0].checkVisibility({
-        opacityProperty:true,visibilityProperty:true,contentVisibilityAuto:true
-      }) || getComputedStyle(nodes[0]).contentVisibility === 'hidden') return null;
-      const {x,y,width,height} = nodes[0].getBoundingClientRect();
-      if(!(width > 0 && height > 0)) return null;
-      return {x:x+scrollX,y:y+scrollY,width,height};
-    })()JS", *json, ")"});
-  }
-  if (command != "click" && command != "type_text" && command != "fill_form")
+  } else if (command != "click" && command != "type_text" && command != "fill_form" &&
+             command != "list_elements" && command != "probe_element" &&
+             command != "select_option" && command != "check_box" &&
+             command != "uncheck_box" && command != "scroll_page") {
     return std::nullopt;
+  }
   if (arguments.Find("position")) {
     const auto* position = arguments.FindString("position");
     if (command != "type_text" || !position ||
@@ -616,51 +609,268 @@ std::optional<std::string> AgentExpression(const std::string& command,
   if (!json || json->size() > 262144)
     return std::nullopt;
   return base::StrCat({R"JS(((op,a)=>{
-    const active = document.activeElement;
-    if(document.querySelector(':active') || (document.hasFocus() && (active?.isContentEditable ||
-       active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ||
-       active instanceof HTMLSelectElement || active?.shadowRoot?.activeElement))) return 'busy';
-    const one = s => {
-      if(typeof s !== 'string' || !s || [...s].length > 1024) throw Error();
-      const nodes = document.querySelectorAll(s);
-      if(nodes.length !== 1 || !(nodes[0] instanceof HTMLElement)) throw Error();
-      return nodes[0];
+    const controls = 'a[href],button,input:not([type=hidden i]),textarea,select,summary,' +
+      '[contenteditable=""],[contenteditable=true],[contenteditable=plaintext-only],' +
+      '[role=button],[role=link],[role=textbox],[role=searchbox],[role=checkbox],[role=switch],' +
+      '[role=radio],[role=combobox],[role=listbox],[role=menu],[role=menuitem],[role=tab]';
+    const clean = value => (value || '').replace(/\s+/g,' ').trim();
+    const visible = node => {
+      const box = node.getBoundingClientRect();
+      return box.width > 0 && box.height > 0 && node.checkVisibility({
+        opacityProperty:true,visibilityProperty:true,contentVisibilityAuto:true
+      }) && getComputedStyle(node).contentVisibility !== 'hidden';
     };
-    if(op === 'click'){
-      const node = one(a.selector);
-      const control = node.closest('label')?.control;
-      if(node.matches('input[type=file],:disabled') || (control && control !== node &&
-         !(control instanceof HTMLInputElement && ['checkbox','radio'].includes(control.type)))) return false;
-      node.click();
-      return true;
-    }
-    const fields = op === 'type_text' ? [{selector:a.selector,value:a.text}] : a.fields;
-    if(!Array.isArray(fields) || !fields.length || fields.length > 32) return false;
-    const writable = node => !node.matches(':disabled') && !node.readOnly &&
-      (node instanceof HTMLTextAreaElement || (node instanceof HTMLInputElement &&
-        ['text','search','tel','url','password','email'].includes(node.type)));
-    if(op === 'fill_form' && a.selectors){
-      const nodes = a.selectors.map(one);
-      if(new Set(nodes).size !== nodes.length || !nodes.every(writable)) return false;
-    }
-    for(const {selector,value} of fields){
-      const node = one(selector);
-      if(typeof value !== 'string' || [...value].length > 16384 || !writable(node)) return false;
-      if(op === 'type_text'){
-        const append = a.position === 'end';
-        const start = append ? node.value.length : node.selectionStart ?? node.value.length;
-        const end = append ? start : node.selectionEnd ?? start;
-        if(node.maxLength >= 0 && node.value.length - (end - start) + value.length > node.maxLength) return false;
-        if(node.selectionStart === null) node.value += value;
-        else node.setRangeText(value,start,end,'end');
-        node.dispatchEvent(new InputEvent('input',{bubbles:true,composed:true,inputType:'insertText',data:value}));
-      } else {
-        node.value = value;
-        node.dispatchEvent(new Event('input',{bubbles:true}));
-        node.dispatchEvent(new Event('change',{bubbles:true}));
+    const role = node => {
+      const explicit = node.getAttribute('role');
+      if(explicit && /^[a-z]{1,40}$/.test(explicit)) return explicit;
+      if(node instanceof HTMLInputElement){
+        if(['button','submit','reset','image'].includes(node.type)) return 'button';
+        if(['text','email','tel','url','password'].includes(node.type)) return 'textbox';
+        return node.type;
       }
+      if(node.isContentEditable) return 'textbox';
+      if(node instanceof HTMLSelectElement) return node.multiple ? 'listbox' : 'combobox';
+      if(node instanceof HTMLTextAreaElement) return 'textbox';
+      if(node.localName === 'a') return 'link';
+      return node.localName === 'summary' ? 'button' : node.localName.slice(0,40);
+    };
+    const privateText = 'input,textarea,select,:is(:enabled,:disabled):not(button,fieldset,option,optgroup),' +
+      '[autocomplete]:not([autocomplete=on i],[autocomplete=off i])';
+    const safeText = node => node && !node.closest(privateText) && !node.querySelector(privateText);
+    const rendered = node => {
+      if(node.localName === 'label' && node.control) return labelText(node,node.control);
+      return safeText(node) ? clean(node.innerText) : '';
+    };
+    const labelText = (label,node) => {
+      if(!label.contains(node)) return safeText(label) ? clean(label.innerText) : '';
+      const parts = [];
+      const walker = document.createTreeWalker(label,NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+      while(walker.nextNode()){
+        const text = walker.currentNode;
+        if(node.contains(text) || text.parentElement?.closest(privateText)) continue;
+        if(text.nodeType === 3 && visible(text.parentElement)) parts.push(text.data);
+        if(text.localName === 'br') parts.push(' ');
+      }
+      return clean(parts.join(''));
+    };
+    let labelIndex;
+    const associated = node => {
+      if(!labelIndex){
+        labelIndex = new Map();
+        for(const label of document.querySelectorAll('label')){
+          const control = label.control;
+          if(!control) continue;
+          if(!labelIndex.has(control)) labelIndex.set(control,[]);
+          labelIndex.get(control).push(label);
+        }
+      }
+      return labelIndex.get(node) || [];
+    };
+    const labels = node => associated(node).map(label => labelText(label,node));
+    const name = node => {
+      const ids = clean(node.getAttribute('aria-labelledby')).split(' ').filter(Boolean);
+      return clean(ids.map(id => document.getElementById(id)).filter(safeText).map(e => e.textContent).join(' ')) ||
+        clean(node.getAttribute('aria-label')) ||
+        clean(labels(node).join(' ')) ||
+        clean(node.getAttribute('alt')) || clean(node.getAttribute('placeholder')) ||
+        (node instanceof HTMLSelectElement ? '' : rendered(node)) || clean(node.title);
+    };
+    const referenceKey = Symbol.for('SolaraAgentReferences');
+    const reference = node => {
+      if(!document[referenceKey]){
+        const reset = () => {
+          const prefix = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(12))))
+            .replaceAll('+','-').replaceAll('/','_');
+          document[referenceKey] = {prefix, next:1};
+        };
+        reset();
+        addEventListener('pagehide',reset,true);
+        globalThis.navigation?.addEventListener('currententrychange',reset);
+      }
+      const scope = document[referenceKey];
+      if(node[referenceKey]?.scope !== scope)
+        node[referenceKey] = {scope, ref:'@'+scope.prefix+'.'+scope.next++};
+      return node[referenceKey].ref;
+    };
+    const describe = node => {
+      const state = [];
+      if(node.matches(':disabled,[aria-disabled=true]')) state.push('disabled');
+      if(node.readOnly || node.matches('[aria-readonly=true]')) state.push('readonly');
+      if(node.matches('input[type=password i]')) state.push('password');
+      if(node.matches('input[type=file i]')) state.push('unsupported');
+      if(node.matches('input[type=checkbox i],input[type=radio i]'))
+        state.push(node.indeterminate ? 'mixed' : node.checked ? 'checked' : 'unchecked');
+      if(node instanceof HTMLSelectElement) state.push('selected index ' + node.selectedIndex);
+      for(const key of ['checked','expanded','pressed','selected']){
+        const value = node.getAttribute('aria-'+key);
+        if(['true','false','mixed'].includes(value)) state.push(key+'='+value);
+      }
+      return {ref:reference(node),role:role(node),name:[...name(node)].slice(0,160).join(''),
+        state:state.join(' ') || 'enabled'};
+    };
+    const list = nodes => {
+      const elements = [];
+      for(const node of nodes){
+        if(elements.length === 100) return {elements,untrusted:true,truncated:true};
+        elements.push(describe(node));
+      }
+      return {elements,untrusted:true,truncated:false};
+    };
+    function* usable(){
+      for(const node of document.querySelectorAll(controls))
+        if(node instanceof HTMLElement && (visible(node) ||
+           ((op === 'check_box' || op === 'uncheck_box') && node instanceof HTMLInputElement &&
+            node.type === 'checkbox' && associated(node).some(visible)))) yield node;
     }
-    return true;
+    if(op === 'list_elements') return list(usable());
+    const resolve = s => {
+      if(typeof s !== 'string' || !s || [...s].length > 1024) throw Error();
+      if(s.startsWith('@')){
+        const scope = document[referenceKey];
+        if(scope) for(const node of document.querySelectorAll('*')){
+          const saved = node[referenceKey];
+          if(saved?.scope === scope && saved.ref === s) return node;
+        }
+        throw 'stale_ref';
+      }
+      const label = s.startsWith('label=');
+      if(!label && !s.startsWith('text=')){
+        const nodes = document.querySelectorAll(s);
+        if(nodes.length !== 1) throw Error();
+        return nodes[0];
+      }
+      const wanted = clean(s.slice(s.indexOf('=')+1));
+      if(!wanted) throw Error();
+      const matches = new Set();
+      if(label){
+        for(const node of usable()){
+          if(name(node) === wanted || labels(node).includes(wanted)) matches.add(node);
+          if(matches.size > 100) break;
+        }
+      } else {
+        for(const node of document.querySelectorAll('body *')){
+          if(!(node instanceof HTMLElement) || !visible(node) || rendered(node) !== wanted) continue;
+          const control = node.closest(controls) || node.closest('label')?.control;
+          if(control instanceof HTMLElement) matches.add(control);
+          else if(!Array.from(node.children).some(child => visible(child) && rendered(child) === wanted))
+            matches.add(node);
+          if(matches.size > 100) break;
+        }
+      }
+      if(matches.size > 1) throw {matches:list(matches)};
+      return matches.values().next().value;
+    };
+    const one = s => {
+      const node = resolve(s);
+      if(!node) throw 'no_match';
+      if(!(node instanceof HTMLElement)) throw Error();
+      return node;
+    };
+    try {
+      if(op === 'probe_element'){
+        const node = resolve(a.selector);
+        return !!node && (!a.visible || visible(node));
+      }
+      if(op === 'capture_element'){
+        const node = resolve(a.selector);
+        if(!node || !visible(node)) return null;
+        const {x,y,width,height} = node.getBoundingClientRect();
+        return {x:x+scrollX,y:y+scrollY,width,height};
+      }
+      const active = document.activeElement;
+      if(document.querySelector(':active') || (document.hasFocus() && (active?.isContentEditable ||
+         active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ||
+         active instanceof HTMLSelectElement || active?.shadowRoot?.activeElement))) return 'busy';
+      if(op === 'scroll_page'){
+        if(Object.keys(a).length !== 1) return false;
+        if(a.selector){
+          const node = resolve(a.selector);
+          if(!node || !visible(node)) return 'no_match';
+          node.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+          let {top,bottom,left,right} = node.getBoundingClientRect();
+          for(let parent = node.parentElement; parent && parent !== document.scrollingElement; parent = parent.parentElement){
+            const style = getComputedStyle(parent);
+            if(style.overflowX === 'visible' && style.overflowY === 'visible') continue;
+            const box = parent.getBoundingClientRect();
+            if(style.overflowY !== 'visible'){
+              top = Math.max(top,box.top);
+              bottom = Math.min(bottom,box.bottom);
+            }
+            if(style.overflowX !== 'visible'){
+              left = Math.max(left,box.left);
+              right = Math.min(right,box.right);
+            }
+          }
+          return (Math.max(top,0) < Math.min(bottom,innerHeight) &&
+                  Math.max(left,0) < Math.min(right,innerWidth)) || 'no_scroll';
+        }
+        const y = scrollY;
+        if(Number.isInteger(a.by) && a.by && Math.abs(a.by) <= 1000000)
+          scrollBy({top:a.by,behavior:'instant'});
+        else if(a.edge === 'top' || a.edge === 'bottom')
+          scrollTo({top:a.edge === 'top' ? 0 : document.scrollingElement.scrollHeight,behavior:'instant'});
+        else return false;
+        return scrollY !== y || 'no_scroll';
+      }
+      if(op === 'check_box' || op === 'uncheck_box'){
+        const node = one(a.selector);
+        if(!(node instanceof HTMLInputElement) || node.type !== 'checkbox' ||
+           node.matches(':disabled,[aria-disabled=true]')) return 'not_checkable';
+        const checked = op === 'check_box';
+        if(node.checked !== checked) node.click();
+        return (node.isConnected && node.checked === checked && !node.indeterminate) || 'not_checkable';
+      }
+      if(op === 'select_option'){
+        const node = one(a.selector);
+        if(!(node instanceof HTMLSelectElement) || node.multiple || node.matches(':disabled,[aria-disabled=true]')) return 'no_option';
+        const options = Array.from(node.options).filter(o => o.value === a.option || o.label === a.option);
+        if(options.length !== 1 || options[0].matches(':disabled')) return 'no_option';
+        if(!options[0].selected){
+          node.selectedIndex = options[0].index;
+          node.dispatchEvent(new Event('input',{bubbles:true,composed:true}));
+          node.dispatchEvent(new Event('change',{bubbles:true}));
+        }
+        return (node.isConnected && options[0].selected && options[0].closest('select') === node) || 'no_option';
+      }
+      if(op === 'click'){
+        const node = one(a.selector);
+        const control = node.closest('label')?.control;
+        if(node.matches('input[type=file],:disabled') || (control && control !== node &&
+           !(control instanceof HTMLInputElement && ['checkbox','radio'].includes(control.type)))) return false;
+        node.click();
+        return true;
+      }
+      const fields = op === 'type_text' ? [{selector:a.selector,value:a.text}] : a.fields;
+      if(!Array.isArray(fields) || !fields.length || fields.length > 32) return false;
+      const writable = node => !node.matches(':disabled') && !node.readOnly &&
+        (node instanceof HTMLTextAreaElement || (node instanceof HTMLInputElement &&
+          ['text','search','tel','url','password','email'].includes(node.type)));
+      if(op === 'fill_form' && a.selectors){
+        const nodes = a.selectors.map(one);
+        if(new Set(nodes).size !== nodes.length || !nodes.every(writable)) return false;
+      }
+      for(const {selector,value} of fields){
+        const node = one(selector);
+        if(typeof value !== 'string' || [...value].length > 16384 || !writable(node)) return false;
+        if(op === 'type_text'){
+          const append = a.position === 'end';
+          const start = append ? node.value.length : node.selectionStart ?? node.value.length;
+          const end = append ? start : node.selectionEnd ?? start;
+          if(node.maxLength >= 0 && node.value.length - (end - start) + value.length > node.maxLength) return false;
+          if(node.selectionStart === null) node.value += value;
+          else node.setRangeText(value,start,end,'end');
+          node.dispatchEvent(new InputEvent('input',{bubbles:true,composed:true,inputType:'insertText',data:value}));
+        } else {
+          node.value = value;
+          node.dispatchEvent(new Event('input',{bubbles:true}));
+          node.dispatchEvent(new Event('change',{bubbles:true}));
+        }
+      }
+      return true;
+    } catch(error) {
+      if(error === 'stale_ref' || error === 'no_match' || error?.matches) return error;
+      throw error;
+    }
   })(')JS",
                        command, "',", *json, ")"});
 }

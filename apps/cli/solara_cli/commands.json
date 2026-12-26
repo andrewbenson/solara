@@ -51,7 +51,7 @@
     "access": "read",
     "result": "image",
     "title": "Screenshot tab",
-    "description": "Capture a permitted tab's viewport as an untrusted PNG image.",
+    "description": "Capture a permitted tab's viewport as an untrusted PNG image. Read and Act omit form fields and embedded pages. Rich text editors stay visible unless marked by autocomplete on the editor or an ancestor with a value other than on or off. Developer can see revealed passwords.",
     "inputSchema": {"type": "object", "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["id"], "additionalProperties": false},
     "annotations": {"title": "Screenshot tab", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true}
   },
@@ -855,13 +855,97 @@
     }
   },
   {
+    "name": "list_elements",
+    "cli": "tab elements",
+    "socket": true,
+    "access": "read",
+    "result": "elements",
+    "title": "List page controls",
+    "description": "List up to 100 visible main-document controls with role, name, state and a reference valid only on that tab and document. No frames or shadow roots. Check truncated.",
+    "inputSchema": {"type": "object", "properties": {"target_id": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["target_id"], "additionalProperties": false},
+    "outputSchema": {"type": "object", "properties": {"untrusted": {"type": "boolean", "enum": [true]}, "elements": {"type": "array", "items": {"type": "object", "properties": {"ref": {"type": "string", "minLength": 1, "maxLength": 32}, "role": {"type": "string", "minLength": 1, "maxLength": 40}, "name": {"type": "string", "maxLength": 160}, "state": {"type": "string", "minLength": 1, "maxLength": 120}}, "required": ["ref", "role", "name", "state"], "additionalProperties": false}, "maxItems": 100}, "truncated": {"type": "boolean"}}, "required": ["elements", "truncated", "untrusted"], "additionalProperties": false},
+    "annotations": {"title": "List page controls", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true}
+  },
+  {
+    "name": "back_tab",
+    "cli": "tab back",
+    "socket": true,
+    "access": "act",
+    "result": "receipt",
+    "title": "Go back",
+    "description": "Go to the previous history entry in this tab. Fails at the start.",
+    "inputSchema": {"type": "object", "properties": {"target_id": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["target_id"], "additionalProperties": false},
+    "outputSchema": {"type": "object", "properties": {"success": {"type": "boolean"}}, "required": ["success"], "additionalProperties": false},
+    "annotations": {"title": "Go back", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}
+  },
+  {
+    "name": "forward_tab",
+    "cli": "tab forward",
+    "socket": true,
+    "access": "act",
+    "result": "receipt",
+    "title": "Go forward",
+    "description": "Go to the next history entry in this tab. Fails at the end.",
+    "inputSchema": {"type": "object", "properties": {"target_id": {"type": "string", "minLength": 1, "maxLength": 256}}, "required": ["target_id"], "additionalProperties": false},
+    "outputSchema": {"type": "object", "properties": {"success": {"type": "boolean"}}, "required": ["success"], "additionalProperties": false},
+    "annotations": {"title": "Go forward", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}
+  },
+  {
+    "name": "select_option",
+    "cli": "tab select",
+    "socket": true,
+    "access": "act",
+    "result": "receipt",
+    "title": "Choose a menu option",
+    "description": "Choose one enabled native option by exact value or displayed label. Use CSS, @ref from list_elements, label=Name or text=Visible text. Names and text must match exactly and uniquely.",
+    "inputSchema": {"type": "object", "properties": {"target_id": {"type": "string", "minLength": 1, "maxLength": 256}, "selector": {"type": "string", "minLength": 1, "maxLength": 1024}, "option": {"type": "string", "minLength": 1, "maxLength": 1024}}, "required": ["target_id", "selector", "option"], "additionalProperties": false},
+    "outputSchema": {"type": "object", "properties": {"success": {"type": "boolean"}}, "required": ["success"], "additionalProperties": false},
+    "annotations": {"title": "Choose a menu option", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}
+  },
+  {
+    "name": "check_box",
+    "cli": "tab check",
+    "socket": true,
+    "access": "act",
+    "result": "receipt",
+    "title": "Check a box",
+    "description": "Check one enabled native checkbox. Use CSS, @ref from list_elements, label=Name or text=Visible text. Names and text must match exactly and uniquely.",
+    "inputSchema": {"type": "object", "properties": {"target_id": {"type": "string", "minLength": 1, "maxLength": 256}, "selector": {"type": "string", "minLength": 1, "maxLength": 1024}}, "required": ["target_id", "selector"], "additionalProperties": false},
+    "outputSchema": {"type": "object", "properties": {"success": {"type": "boolean"}}, "required": ["success"], "additionalProperties": false},
+    "annotations": {"title": "Check a box", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}
+  },
+  {
+    "name": "uncheck_box",
+    "cli": "tab uncheck",
+    "socket": true,
+    "access": "act",
+    "result": "receipt",
+    "title": "Uncheck a box",
+    "description": "Uncheck one enabled native checkbox. Use CSS, @ref from list_elements, label=Name or text=Visible text. Names and text must match exactly and uniquely.",
+    "inputSchema": {"type": "object", "properties": {"target_id": {"type": "string", "minLength": 1, "maxLength": 256}, "selector": {"type": "string", "minLength": 1, "maxLength": 1024}}, "required": ["target_id", "selector"], "additionalProperties": false},
+    "outputSchema": {"type": "object", "properties": {"success": {"type": "boolean"}}, "required": ["success"], "additionalProperties": false},
+    "annotations": {"title": "Uncheck a box", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}
+  },
+  {
+    "name": "scroll_page",
+    "cli": "tab scroll",
+    "socket": true,
+    "access": "act",
+    "result": "receipt",
+    "title": "Scroll the page",
+    "description": "Provide exactly one of by (signed vertical CSS pixels), edge (top or bottom) or selector (center the element). Use CSS, @ref from list_elements, label=Name or text=Visible text. Names and text must match exactly and uniquely.",
+    "inputSchema": {"type": "object", "properties": {"target_id": {"type": "string", "minLength": 1, "maxLength": 256}, "by": {"type": "integer", "minimum": -1000000, "maximum": 1000000}, "edge": {"type": "string", "enum": ["top", "bottom"]}, "selector": {"type": "string", "minLength": 1, "maxLength": 1024}}, "required": ["target_id"], "additionalProperties": false},
+    "outputSchema": {"type": "object", "properties": {"success": {"type": "boolean"}}, "required": ["success"], "additionalProperties": false},
+    "annotations": {"title": "Scroll the page", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}
+  },
+  {
     "name": "wait_tab",
     "cli": "tab wait",
     "socket": true,
     "access": "read",
     "result": "receipt",
     "title": "Wait for a page or element",
-    "description": "Choose one condition on a Solara tab. Read allows exact URL or load finished (default). Developer allows a CSS match present or visible in the current document. CSS probes run in the main world and page code can change the page or falsify results. Timeout in milliseconds defaults to 5000 (1 to 25000).",
+    "description": "Choose one condition on a Solara tab. Read allows exact URL or load finished (default). Developer allows a match present or visible in the current document. CSS probes run in the main world and page code can change the page or falsify results. Timeout in milliseconds defaults to 5000 (1 to 25000). Use CSS, @ref from list_elements, label=Name or text=Visible text. Names and text must match exactly and uniquely.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -886,7 +970,7 @@
     "access": "act",
     "result": "receipt",
     "title": "Click an element",
-    "description": "Click one main-document CSS match. The page can navigate or submit data.",
+    "description": "Click one main-document match. The page can navigate or submit data. Use CSS, @ref from list_elements, label=Name or text=Visible text. Names and text must match exactly and uniquely.",
     "inputSchema": {"type": "object", "properties": {"target_id": {"type": "string", "minLength": 1, "maxLength": 256}, "selector": {"type": "string", "minLength": 1, "maxLength": 1024}}, "required": ["target_id", "selector"], "additionalProperties": false},
     "outputSchema": {"type": "object", "properties": {"success": {"type": "boolean"}}, "required": ["success"], "additionalProperties": false},
     "annotations": {"title": "Click an element", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}
@@ -898,7 +982,7 @@
     "access": "act",
     "result": "receipt",
     "title": "Type text",
-    "description": "Insert at the existing caret or replace the selection in one editable match (Act). Use append to insert at the end regardless of selection (Developer, isolated world, 16 KiB encoded argument limit). Page code can interfere. Success reports input dispatch only.",
+    "description": "Insert at the existing caret or replace the selection in one editable match (Act). Use append to insert at the end regardless of selection (Developer, isolated world, 16 KiB encoded argument limit). Page code can interfere. Success reports input dispatch only. Use CSS, @ref from list_elements, label=Name or text=Visible text. Names and text must match exactly and uniquely.",
     "developerArguments": ["append"],
     "inputSchema": {"type": "object", "properties": {"target_id": {"type": "string", "minLength": 1, "maxLength": 256}, "selector": {"type": "string", "minLength": 1, "maxLength": 1024}, "text": {"type": "string", "minLength": 1, "maxLength": 16384}, "append": {"type": "boolean"}}, "required": ["target_id", "selector", "text"], "additionalProperties": false},
     "outputSchema": {"type": "object", "properties": {"success": {"type": "boolean"}}, "required": ["success"], "additionalProperties": false},
@@ -911,7 +995,7 @@
     "access": "act",
     "result": "receipt",
     "title": "Fill a form",
-    "description": "Pass one JSON object per field with selector and value. Replace values in order without submitting. Every selector must match one distinct writable text field before filling starts. Page changes during filling can leave earlier edits in place.",
+    "description": "Pass one JSON object per field with selector and value. Replace values in order without submitting. Every selector must match one distinct writable text field before filling starts. Page changes during filling can leave earlier edits in place. Use CSS, @ref from list_elements, label=Name or text=Visible text. Names and text must match exactly and uniquely.",
     "inputSchema": {"type": "object", "properties": {"target_id": {"type": "string", "minLength": 1, "maxLength": 256}, "fields": {"type": "array", "items": {"type": "object", "properties": {"selector": {"type": "string", "minLength": 1, "maxLength": 1024}, "value": {"type": "string", "minLength": 0, "maxLength": 16384}}, "required": ["selector", "value"], "additionalProperties": false}, "maxItems": 32, "minItems": 1}}, "required": ["target_id", "fields"], "additionalProperties": false},
     "outputSchema": {"type": "object", "properties": {"success": {"type": "boolean"}}, "required": ["success"], "additionalProperties": false},
     "annotations": {"title": "Fill a form", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}
@@ -984,7 +1068,7 @@
     "access": "developer",
     "result": "png",
     "title": "Capture an element",
-    "description": "Return a base64 PNG of the box of one visible top-document CSS match, including any overlays. Visible tabs only. Temporary resize is observable. Up to 16384 pixels per side, 16 megapixels and 2 MiB. Includes embedded content.",
+    "description": "Return a base64 PNG of the box of one visible top-document match, including any overlays. Visible tabs only. Temporary resize is observable. Up to 16384 pixels per side, 16 megapixels and 2 MiB. Includes embedded content. Use CSS, @ref from list_elements, label=Name or text=Visible text. Names and text must match exactly and uniquely.",
     "inputSchema": {"type": "object", "properties": {"target_id": {"type": "string", "minLength": 1, "maxLength": 256}, "selector": {"type": "string", "minLength": 1, "maxLength": 1024}}, "required": ["target_id", "selector"], "additionalProperties": false},
     "outputSchema": {"type": "object", "properties": {"mimeType": {"type": "string", "enum": ["image/png"]}, "data": {"type": "string", "minLength": 1, "maxLength": 2796204}}, "required": ["mimeType", "data"], "additionalProperties": false},
     "annotations": {"title": "Capture an element", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}

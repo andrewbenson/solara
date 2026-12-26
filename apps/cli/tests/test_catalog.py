@@ -1,4 +1,7 @@
+import re
+import subprocess
 import unittest
+from pathlib import Path
 
 from solara_cli import commands
 
@@ -55,3 +58,25 @@ class Catalog(unittest.TestCase):
         self.assertNotIn("group.delete", tools["sidebar_edit"]["inputSchema"]["properties"]["operation"]["enum"])
         self.assertTrue(tools["delete_folder"]["annotations"]["destructiveHint"])
         self.assertNotIn("folder.delete", tools["sidebar_edit"]["inputSchema"]["properties"]["operation"]["enum"])
+
+    def test_mcp_page_catalog_matches_app_and_engine(self):
+        root = Path(__file__).resolve().parents[3]
+        swift = root / "native/SolaraKit"
+        handlers = (swift / "Sources/SolaraUI/Services/ControlHandlers.swift").read_text()
+        cases = handlers.split("var pageTool: Bool {")[1].split(": true")[0]
+        page_tools = set(re.findall(r"\.(\w+)", cases))
+        catalog = {key for key, row in commands.TABLE.items() if "target_id" in row["inputSchema"]["properties"]}
+        self.assertEqual(page_tools, catalog)
+        policy = (root / "engine/chromium/src/chrome/browser/solara/ac_agent_policy.cc").read_text()
+        allows = policy.split("bool AgentAllows(")[1].split("\n}")[0]
+        self.assertEqual(set(re.findall(r'command == "(\w+)"', allows)), catalog - {"wait_tab"} | {"probe_element", "protected_viewport"})
+        tests = (swift / "Tests/SolaraUITests/MCPTests.swift").read_text()
+        for level, options in [("read", {}), ("act", {"allow_actions": True}), ("developer", {"developer": True})]:
+            tools = commands.tools(**options)
+            self.assertIn(f'{level}["tools"]?.array?.count == {len(tools)})', tests)
+            self.assertNotIn("protected_viewport", {tool["name"] for tool in tools})
+            self.assertNotIn("probe_element", {tool["name"] for tool in tools})
+
+    def test_page_expression(self):
+        subprocess.run(["node", "--test", str(Path(__file__).with_name("page-elements.mjs"))],
+                       check=True, timeout=30, stdout=subprocess.DEVNULL)

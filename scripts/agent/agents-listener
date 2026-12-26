@@ -71,6 +71,65 @@ class Page(http.server.BaseHTTPRequestHandler):
             private_result.append(self.path)
         if self.path == "/scrollbars":
             body = b"<!doctype html><body style='height:1800px'><button style='margin-top:500px'>Run</button></body>"
+        if self.path == "/card-frame":
+            body = b"""<!doctype html><style>body{margin:0}</style>
+            <input autocomplete="cc-number" style="font:bold 18px monospace;color:magenta;width:240px" value="4111111111111111"><script>onload=()=>parent.postMessage('card-ready','*')</script>"""
+        if self.path == "/protected":
+            body = f"""<!doctype html><title>Protected fixture</title>
+            <script>window.framesReady=0;addEventListener('message',e=>{{if(e.data==='card-ready') framesReady++}})</script>
+            <style>body{{margin:0;padding-top:90px;height:2000px}}
+            input,textarea,select{{font:bold 18px monospace;color:black;-webkit-text-fill-color:magenta;width:240px;height:30px;caret-color:transparent}}
+            iframe{{width:260px;height:36px;border:0}} section{{transform:translateX(9px) rotate(1deg);width:550px}}
+            </style><div style="background:lime;width:60px;height:20px">Public</div>
+            <div><input id="eye" type="password"></div>
+            <div autocomplete="ON"><span contenteditable autocomplete="off" style="background:cyan">DraftEditor</span>
+            <pay-box role="textbox" style="color:magenta">AgentFake87</pay-box>
+            <pay-box disabled role="textbox" style="color:magenta">4111111111111111</pay-box></div>
+            <span autocomplete="cc-number"><span contenteditable style="color:magenta">AgentFake87</span>
+            <img width="22" height="22" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='22' height='22'%3E%3Crect width='22' height='22' fill='magenta'/%3E%3C/svg%3E">
+            <canvas width="22" height="22"></canvas></span>
+            <canvas width="22" height="22"><div><input></div></canvas>
+            <section><input aria-label="Login" type="password" value="AgentFake87">
+            <input id="site" aria-label="Login" type="password" value="AgentFake87">
+            <button onclick="site.type='text'">Show password</button>
+            <input autocomplete="section-x billing cc-number" value="4111111111111111">
+            <span id="closed"></span><span id="opened"></span><br>
+            <iframe src="/card-frame"></iframe><iframe src="http://localhost:{self.server.server_port}/card-frame"></iframe>
+            <textarea rows="1" autocomplete="one-time-code">AgentFake87</textarea>
+            <select autocomplete="cc-exp"><option>AgentFake87</option></select>
+            <input id="changed" type="password" value="AgentFake87"></section>
+            <script>
+            customElements.define('pay-box', class extends HTMLElement {{
+              static formAssociated = true;
+              constructor() {{ super(); this.attachInternals().setFormValue(this.textContent) }}
+            }});
+            for (const canvas of document.querySelectorAll('canvas')) {{
+              const ctx = canvas.getContext('2d');
+              ctx.fillStyle = 'magenta';
+              ctx.fillRect(0, 0, 22, 22);
+            }}
+            changed.type='button';
+            for(const mode of ['open','closed']) document.getElementById(mode==='open'?'opened':'closed')
+              .attachShadow({{mode}}).innerHTML='<input autocomplete="cc-csc" style="width:240px;color:magenta;font:bold 18px monospace" value="AgentFake87">';
+            window.events=0;
+            for(const event of ['input','change','resize','beforeprint','afterprint']) addEventListener(event,()=>events++,true);
+            </script>""".encode()
+        if self.path == "/references":
+            body = """<!doctype html><meta charset="utf-8"><title>Fixture</title>
+            <body style="height:6000px"><button id="save" onclick="hits++"><span>Save</span></button>
+            <button onclick="save.replaceWith(save.cloneNode(true))">Replace</button>
+            <button onclick="hits++">Duplicate</button><button onclick="hits++">Duplicate</button>
+            <button id="hostile" onclick="hits++">Literal</button>
+            <label for="q">Query</label><input id="q"><input type="password" value="never-return-this" aria-label="Password">
+            <select id="plan" aria-label="Plan" onchange="changes++"><option>Basic</option><option value="gold">Gold</option></select>
+            <label><input id="agree" type="checkbox" onchange="changes++">Agree</label>
+            <a href="/next">Next</a><input id="file" type="file"><button hidden>Hidden</button>
+            <iframe srcdoc="<button>Framed</button>"></iframe><div id="host"></div>
+            <script>let hits=0, changes=0;
+            hostile.setAttribute("aria-label", `'");document.title='executed';("雪`);
+            host.attachShadow({mode:"open"}).innerHTML="<button>Shadowed</button>";
+            document.body.insertAdjacentHTML("beforeend","<button>More</button>".repeat(105))</script>
+            <button id="end" style="position:absolute;top:4800px">End</button>""".encode()
         if self.path == "/tools":
             body = b"""<input><button onclick="document.title='clicked'">Run</button>
             <label><input type="checkbox">Agree</label><a href="/next">Next</a>"""
@@ -216,12 +275,12 @@ class Listener(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(path.lstat().st_mode), mode)
         self.assertEqual(terminal.stat().st_nlink, 1)
 
-    def mcp(self, name):
+    def mcp(self, name, arguments=None):
         lines = [
             dict(jsonrpc="2.0", id=1, method="initialize", params={"protocolVersion": "2025-06-18"}),
             dict(jsonrpc="2.0", method="notifications/initialized"),
             dict(jsonrpc="2.0", id=2, method="tools/list"),
-            dict(jsonrpc="2.0", id=3, method="tools/call", params={"name": name, "arguments": {}}),
+            dict(jsonrpc="2.0", id=3, method="tools/call", params={"name": name, "arguments": arguments or {}}),
         ]
         output = subprocess.run([helper, root, registration], env={"PATH": "", "HOME": str(root)},
                                 input="".join(json.dumps(row) + "\n" for row in lines), capture_output=True,
@@ -472,6 +531,189 @@ class Listener(unittest.TestCase):
         finally:
             update()
 
+    def test_04_protected_viewport(self):
+        self.open("protected")
+        tab = next(row["id"] for row in self.invoke("tabs")["tabs"] if row["url"] == self.url + "protected")
+        def check(result):
+            for secret in ("AgentFake87", "4111111111111111"):
+                self.assertNotIn(secret, json.dumps(result))
+            return result
+
+        def tool(name, *args, **options):
+            return check(self.invoke("tab", name, tab, *args, **options))
+
+        def pixels(picture):
+            source = root / "protected.png"
+            target = root / "protected.bmp"
+            source.write_bytes(base64.b64decode(picture, validate=True))
+            subprocess.run(["sips", "-s", "format", "bmp", source, "--out", target], check=True,
+                           capture_output=True, timeout=15)
+            bitmap = target.read_bytes()
+            offset, = struct.unpack_from("<I", bitmap, 10)
+            width, height, planes, depth = struct.unpack_from("<iiHH", bitmap, 18)
+            self.assertIn(depth, (24, 32))
+            self.assertEqual(planes, 1)
+            step = depth // 8
+            pitch = (width * step + 3) & ~3
+            green = magenta = cyan = 0
+            for y in range(abs(height)):
+                start = offset + pitch * y
+                row = bitmap[start:start + width * step]
+                for b, g, r in zip(row[0::step], row[1::step], row[2::step]):
+                    green += g > 190 and b < 80 and r < 80
+                    cyan += b > 180 and g > 180 and r < 100
+                    magenta += b > 180 and r > 180 and g < 100
+            self.assertGreater(green, 100)
+            self.assertGreater(cyan, 100)
+            return magenta
+
+        def page(expression):
+            return subprocess.check_output([ac, "page", root, self.url + "protected", expression], timeout=15).strip()
+
+        try:
+            wait(lambda: page("framesReady") == b"2")
+            self.assertEqual(page("document.querySelector('pay-box:enabled') !== null && document.querySelector('pay-box:disabled') !== null"), b"true")
+            update("act")
+            tool("click", "text=Show password")
+            check(self.refused("click", tab, "label=Login", reason="Multiple elements"))
+            subprocess.run(["node", "--input-type=module", "-e", """
+              import {attach} from './scripts/lib/instance.mjs';
+              const p = await attach(process.argv[1]).page(process.argv[2]);
+              try {
+                await p.eval("eye.focus()");
+                await p.send("Input.insertText", {text:"AgentFake87"});
+                const at = await p.eval("(()=>{const r=document.querySelector('solara-reveal').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()");
+                for (const type of ["mousePressed","mouseReleased"])
+                  await p.send("Input.dispatchMouseEvent",{...at,type,button:"left",clickCount:1});
+              } finally { p.close() }
+            """, root, self.url + "protected"], cwd=repo, check=True, timeout=20)
+            revealed = "eye.type==='text' && site.type==='text' && eye.value==='AgentFake87'"
+            self.assertEqual(page(revealed), b"true")
+            for zoom in (1, 1.2):
+                page(f"document.body.style.zoom={zoom};scrollTo(0,80);new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))")
+                self.assertEqual(page("scrollY>0 && (" + revealed + ")"), b"true")
+                update("developer")
+                self.assertGreater(pixels(tool("screenshot")["data"]), 100)
+                before = page("events")
+                for profile, cap in (("read", "developer"), ("developer", "act")):
+                    update(profile, cap=cap)
+                    self.assertEqual(pixels(tool("screenshot")["data"]), 0)
+                    check(self.read("text"))
+                    text = tool("read")["text"]
+                    self.assertIn("Public", text)
+                    self.assertIn("DraftEditor", text)
+                    check(self.invoke("tabs"))
+                    check(self.invoke("find", "Protected", "--tabs"))
+                    self.assertIn("DraftEditor", json.dumps(tool("elements")))
+                    tool("wait", "--loaded")
+                    for sample in ("console", "network"):
+                        tool(sample, "--duration-ms", "150")
+                self.assertEqual(page("events"), before)
+                self.assertEqual(page(revealed), b"true")
+            register()
+            try:
+                image = self.mcp("screenshot_tab", {"id": tab})
+                self.assertEqual(pixels(image["content"][-1]["data"]), 0)
+            finally:
+                register(False)
+            update("read")
+            page("""document.body.insertAdjacentHTML("beforeend", `<svg>
+              <defs><g id="source"><foreignObject width="200" height="50">
+              <input value="AgentFake87"></foreignObject></g>
+              <filter id="copy"><feImage href="#source"/></filter></defs>
+              <rect width="200" height="50" filter="url(#copy)"/></svg>`);
+              new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))""")
+            check(self.refused("screenshot", tab, reason=protocol["errors"]["unsafe_capture"]))
+            for log in root.glob("*.log"):
+                for secret in (b"AgentFake87", b"4111111111111111"):
+                    self.assertFalse(secret in log.read_bytes(), log.name)
+        finally:
+            update()
+            command("closeTabs", [tab])
+
+    def test_04_page_references(self):
+        wait(terminal.exists)
+        update("read", cap="read")
+        self.open("references")
+        tab = next(row["id"] for row in self.invoke("tabs")["tabs"] if row["url"] == self.url + "references")
+
+        def tool(name, *args, **kwargs):
+            return self.invoke("tab", name, tab, *args, **kwargs)
+
+        def page(expression):
+            return tool("evaluate", expression)["value"]
+
+        try:
+            listed = tool("elements")
+            self.assertTrue(listed["truncated"])
+            self.assertEqual(len(listed["elements"]), 100)
+            self.assertNotIn("never-return-this", json.dumps(listed))
+            names = {row["name"]: row["ref"] for row in listed["elements"]}
+            self.assertTrue({"Save", "Query", "Password", "Plan", "Agree", "Next"} <= names.keys())
+            self.assertTrue({"Framed", "Shadowed", "Hidden"}.isdisjoint(names))
+            tool("click", names["Save"], error="denied")
+            register()
+            try:
+                result = self.mcp("list_elements", {"target_id": tab})
+                self.assertEqual(json.loads(result["content"][1]["text"])["result"], listed)
+                self.assertTrue(self.mcp("back_tab", {"target_id": tab})["isError"])
+            finally:
+                register(False)
+            update("act")
+            tool("back", error="no_back")
+            tool("forward", error="no_forward")
+            self.invoke("tab", "click", "a", names["Save"], error="stale_ref")
+            tool("click", names["Save"])
+            tool("type", "label=Query", "cat")
+            tool("select", "label=Plan", "Gold")
+            tool("select", "label=Plan", "missing", error="no_option")
+            tool("check", names["Agree"])
+            tool("check", "label=Agree")
+            tool("uncheck", "#agree")
+            for prefix in ("label=", "text="):
+                self.refused("click", tab, prefix + "Duplicate", reason="Multiple elements")
+            hostile = """'");document.title='executed';("雪"""
+            tool("click", "label=" + hostile)
+            tool("click", hostile, error="invalid_arguments")
+            tool("click", "#file", error="invalid_arguments")
+            update("developer")
+            self.assertEqual(page("[document.title, hits, changes, q.value, plan.value, agree.checked]"),
+                             ["Fixture", 2, 3, "cat", "gold", False])
+            tool("wait", "--present", names["Save"])
+            tool("wait", "--visible", "text=Save")
+            tool("type", names["Query"], "s", "--append")
+            self.assertEqual(page("q.value"), "cats")
+            tool("fill-form", json.dumps(dict(selector=names["Query"], value=hostile)))
+            self.assertEqual(page("q.value"), hostile)
+            self.assertTrue(tool("capture-element", names["Save"])["data"].startswith("iVBOR"))
+            tool("scroll", "--by", "250")
+            self.assertEqual(page("scrollY"), 250)
+            tool("scroll", "--selector", "text=End")
+            self.assertTrue(page("document.querySelector('#end').getBoundingClientRect().top < innerHeight"))
+            tool("scroll", "--edge", "top")
+            tool("scroll", "--edge", "top", error="no_scroll")
+            tool("scroll", "--edge", "bottom")
+            self.assertTrue(page("scrollY + innerHeight >= document.documentElement.scrollHeight - 1"))
+            tool("click", "text=Replace")
+            tool("click", names["Save"], error="stale_ref")
+            tool("wait", "--present", names["Save"], error="stale_ref")
+            self.assertEqual(page("hits"), 2)
+            tool("click", "text=Next")
+            tool("wait", "--url", self.url + "next")
+            tool("wait", "--loaded")
+            tool("click", names["Query"], error="stale_ref")
+            tool("back")
+            tool("wait", "--url", self.url + "references")
+            tool("wait", "--loaded")
+            tool("click", names["Query"], error="stale_ref")
+            tool("forward")
+            tool("wait", "--url", self.url + "next")
+            tool("wait", "--loaded")
+            tool("forward", error="no_forward")
+        finally:
+            update()
+            command("closeTabs", [tab])
+
     def test_04_form_preflight(self):
         self.open("tools")
         tab = next(row["id"] for row in self.invoke("tabs")["tabs"] if row["url"] == self.url + "tools")
@@ -558,6 +800,7 @@ class Listener(unittest.TestCase):
                                 cwd=cli, capture_output=True, text=True, timeout=35)
         self.assertEqual((result.returncode, result.stdout), (2, ""), words)
         self.assertIn(reason, result.stderr)
+        return result.stderr
 
     def test_04_capture_scrollbars(self):
         wait(terminal.exists)

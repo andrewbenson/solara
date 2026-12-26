@@ -17,7 +17,10 @@ class PageTools(Peer):
         act = visible(allow_actions=True)
         developer = visible(developer=True)
         self.assertEqual(developer.keys() - act.keys(), {"evaluate", "emulate", "capture_page", "capture_element", "print_pdf"})
-        self.assertTrue({"console", "network"} <= read.keys())
+        self.assertTrue({"console", "network", "list_elements"} <= read.keys())
+        self.assertTrue({"back_tab", "forward_tab", "check_box", "uncheck_box", "scroll_page", "select_option"} <= act.keys() - read.keys())
+        self.assertNotIn("probe_element", developer)
+        self.assertNotIn("upload", developer)
         self.assertTrue({"click", "type_text", "fill_form"} <= act.keys() - read.keys())
         self.assertFalse({"exec", "bug", "config_set"} & developer.keys())
         for tools in (read, act):

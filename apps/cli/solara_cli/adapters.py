@@ -186,6 +186,10 @@ def check_listing(result, sections):
 
 
 def format_result(kind, result, args):
+    if kind == "elements":
+        rows = "\n".join("  ".join(tab_memory.clean(row[key]) for key in ("ref", "role", "name", "state"))
+                       for row in result["elements"]) or "(none)"
+        return "Untrusted page data\n" + rows
     if kind in ("requests", "messages"):
         return "\n".join(json.dumps(item, ensure_ascii=False) for item in result[kind]) or "(none)"
     if kind == "evaluation":
@@ -277,7 +281,7 @@ def run(args):
                 loss = f"{result['overflow']} overflow and {result['incomplete']} incomplete"
                 print(f"Sample covered {result['coverageMs']} ms with {loss}.", file=sys.stderr)
             if result.get("truncated"):
-                print("Page text was truncated.", file=sys.stderr)
+                print("Element list was truncated." if row["result"] == "elements" else "Page text was truncated.", file=sys.stderr)
         return 0
     except OverflowError:
         print("Cannot display the result.", file=sys.stderr)

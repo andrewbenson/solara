@@ -4166,7 +4166,7 @@ static NSString *LinkKeyAction(NSString *key) {
   auto capture = (decltype(&ac_agent_document_v1))dlsym(RTLD_DEFAULT, "ac_agent_document_v1");
   SolaraCoreTab *tab = [self agentTab:key profile:profile sessionId:sessionId];
   if (!capture || !tab) return nil;
-  NSString *request = [NSString stringWithFormat:@"{\"tabId\":%ld,\"agentProtocol\":3}", (long)sessionId];
+  NSString *request = [NSString stringWithFormat:@"{\"tabId\":%ld,\"agentProtocol\":5}", (long)sessionId];
   NSMutableDictionary *answer = [NSMutableDictionary dictionary];
   capture(tab.profile.path.UTF8String, request.UTF8String, [](void *context, const char *result) {
     if (!result) return;
@@ -4176,7 +4176,7 @@ static NSString *LinkKeyAction(NSString *key) {
       [(__bridge NSMutableDictionary *)context setObject:value[@"document"] forKey:@"document"];
   }, (__bridge void *)answer);
   NSString *document = answer[@"document"];
-  return [document hasPrefix:@"agent3:"] ? document : nil;
+  return [document hasPrefix:@"agent5:"] ? document : nil;
 }
 
 + (void)runAgentTool:(NSString *)command window:(NSString *)window profileId:(NSString *)profileId
@@ -4193,8 +4193,8 @@ static NSString *LinkKeyAction(NSString *key) {
       !window.length || !profileId.length || !document.length || !std::isfinite(createdAt) ||
       ![[NSUUID alloc] initWithUUIDString:lease] || !current(window, profileId, createdAt, key))
     return completion(@"{\"error\":\"denied\"}");
-  if (![document hasPrefix:@"agent3:"]) return completion(@"{\"error\":\"unsupported\"}");
-  NSDictionary *request = @{@"agentProtocol": @3, @"command": command, @"tabId": @(sessionId), @"level": level,
+  if (![document hasPrefix:@"agent5:"]) return completion(@"{\"error\":\"unsupported\"}");
+  NSDictionary *request = @{@"agentProtocol": @5, @"command": command, @"tabId": @(sessionId), @"level": level,
                             @"window": window, @"profileId": profileId, @"createdAt": @(createdAt),
                             @"tab": key, @"document": document, @"lease": lease, @"arguments": arguments};
   if (![NSJSONSerialization isValidJSONObject:request]) return completion(@"{\"error\":\"invalid_arguments\"}");

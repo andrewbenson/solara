@@ -6,6 +6,8 @@ import SwiftUI
 public protocol ExtensionsServices: AnyObject {
   var focusedWindowProfileId: String? { get }
   var ownershipGeneration: Int? { get }
+  func offers(_ profile: String) -> [String]
+  func dismiss(_ id: String, profile: String)
   func listExtensions(profile: String) async throws -> [InstalledExtension]
   func setExtensionEnabled(_ id: String, enabled: Bool, profile: String) async throws
   func uninstallExtension(_ id: String, profile: String) async throws
@@ -206,6 +208,12 @@ public final class ExtensionsPaneModel: SettingsPaneProvider {
     if services.ownershipGeneration == generation { await refreshAfterChange(removal.profile) }
   }
 
+  func offers(_ profile: String) -> [String] {
+    guard let list = lists[profile] else { return [] }
+    let installed = Set(list.map(\.id))
+    return services.offers(profile).filter { ExtensionWebStore.isExtensionId($0) && !installed.contains($0) }
+  }
+
   func openWebStore() {
     services.openInNewTab(ExtensionWebStore.categoryURL)
   }
@@ -344,6 +352,22 @@ struct ExtensionsList: View {
               Task { await model.setEnabled(profile, ext.id, on) }
             } open: {
               if let navigation = context?.navigation { model.openDetail(ext, profileId: profileId, navigation: navigation) }
+            }
+          }
+        }
+      }
+
+      let offers = model.offers(profile)
+      if !offers.isEmpty {
+        SettingsSection("On your other Macs", description: "Turn On opens the Chrome Web Store to review permissions and install. Dismiss hides the offer on this Mac.") {
+          ForEach(offers, id: \.self) { id in
+            HStack {
+              Button(ExtensionWebStore.detailURL(id)) { model.addFromLink(id, profile: profile) }
+                .buttonStyle(.link)
+                .lineLimit(2)
+              Spacer()
+              Button("Dismiss") { model.services.dismiss(id, profile: profile) }
+              Button("Turn On") { model.addFromLink(id, profile: profile) }
             }
           }
         }

@@ -1,0 +1,10 @@
+--- a/extensions/browser/extension_prefs.cc
++++ b/extensions/browser/extension_prefs.cc
+@@ -2303,6 +2303,7 @@
+                              user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
+   registry->RegisterListPref(pref_names::kDeletedComponentExtensions);
+   registry->RegisterDictionaryPref(kExtensionsBlocklistUpdate);
++  registry->RegisterDictionaryPref("solara.extension_intents");
+   registry->RegisterListPref(pref_names::kInstallAllowList);
+   registry->RegisterListPref(pref_names::kInstallDenyList);
+   registry->RegisterDictionaryPref(pref_names::kInstallForceList);

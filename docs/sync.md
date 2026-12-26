@@ -449,7 +449,7 @@ Profiles).
 | `pgh:<pin key>` | profile | the home URL of a tab in a pinned group, as a string (the page it was on when it joined, or the one Replace Pin or Edit Pinned Page set) | Tiles and rows keep their home in `pin:t:`'s `u`; a member's `pin:t:` still sends its current page, as 0.2.38 reads it, so this record carries the home beside it. No released version's prefix starts it (their pin adapter claims every `pin…` key, so it can't be one), so older Macs keep the records unapplied in their replica and snapshots and never delete them. The homes adapter runs before `pin:`: a tab that lands in the same pull as its home gets that home, and one already here is updated, unless its home was changed here since the last sync (that edit is published and wins). A Mac that gets a member before its home takes the page as its home, and publishes a home only over its own last synced one or when the scope has no live record for it, and only after a pull with nothing downloading or damaged this session, so a guess never replaces a home chosen elsewhere that it has seen. A member that leaves its pinned groups here deletes the record, and so does an unpin from any Mac, an older one included (its `pin:t:` tombstone). A deletion pulled from elsewhere changes no tab; the `pin:` adapter decides where the tab goes. Known residual: a home chosen in a Mac's first cycle of a session goes out in the batch after its pin's, and a Mac that has read the pin and not that batch, with no download pending, sends its guess (the pin's page, usually the same URL). Tested with a member arriving with its home, an edit, and the 0.2.40 adapters (sync/pinned.test.mjs) |
 | `pord:g:<group key>` | profile | `{ a }`: the pin key of the row a top-level pinned group follows in the pinned section, or `null` above every row | Since 0.2.40 rows and pinned groups share one order. The `pin:` records keep the older shape and order (tiles, then rows, then groups, each in the user's order), so Macs on older versions, which sort rows ahead of groups, find nothing to correct and never publish their sorted order back; the interleaving lives only in these records, which they don't read, own or tombstone (no key of theirs starts with `pord`). Applying sorts rows and groups by `pin:` and then puts each group after its row, so an older Mac's reorder among rows or among groups still comes through and the groups follow their rows; a group with no record, or whose row is gone, goes after the last row. Published from the profile's frontmost window, or from its parked pins when no window shows it, and applied to both. A record whose group hasn't arrived yet is kept, and so is one whose row isn't a row here yet: it is never republished while it waits, with no deadline and nothing read from the local clock. The row counts as arrived only as a row (a tile that another Mac turned into a row waits for its `pinrow:` marker), and the wait ends early only on evidence, newer than the order record, that the row stopped being one: its `pin:t:` tombstone, a `pin:t:` record putting it in a group, or a `pinrow:` marker saying it's a tile. Any other change to the row (its title, its icon) and anything older than the order record leave the wait alone. Meanwhile every group whose record names a row this Mac doesn't have goes after the last row, in `pin:` order, so Macs holding the same records show the same order; a group with no record at all keeps the place `pin:` gives it. Only an explicit local choice replaces it: moving a pinned group or row on this Mac (a drag, Move Up/Down, a menu command, pinning or unpinning into a place) marks the groups whose place among the rows changed as chosen (`order:<group>` in `pinChoices`; rows added or removed, sync's own changes and the waiting fallback never do), and the next sync republishes their records with a fresh timestamp and clears the mark. A row deleted for good, whose tombstone was compacted away, leaves its record waiting until someone moves the group. Known and accepted: a Mac that was away past tombstone retention gets that deletion from a snapshot, which leaves no tombstone, so it can't tell the departed row from one still on its way and keeps the group waiting after the last row, so the group can sit in a different place there than on Macs that saw the tombstone, until someone moves it (skipped test in sync/adapters.test.mjs). Only the group's own `pin:g:` tombstone removes a record, never not finding it (tested against a pre-0.2.40 adapter, 0.2.38, out-of-order delivery and parked pins) |
 | `pw:<origin>\n<username>` | profile | `{ o, u, p }` | see below |
-| `ext:<id>`, `ext:v:<id>` | profile | an extension: `{ on, inc, pin }`, or `{ removed: true }` once the user removes it; and the newest version approved anywhere with its permissions, `{ v, fps }` | Chrome Web Store extensions only; see below |
+| `ext:i:<id>`, `ext:s:<id>`, `ext:on:<id>`, `ext:pin:<id>` | profile | Web Store install or removal, initial inventory, on/off and toolbar pin | Old `ext:<id>` records are read only. See Extensions below. |
 
 Native pin publication settlement waits behind a held user transaction and compares stamps when it runs,
 preserving a newer local choice. The 10 s hold limit has no timer: a stale hold is closed by the next relevant
@@ -458,40 +458,44 @@ can therefore survive a restart and be published again.
 
 ### Extensions
 
-What Chrome Sync does for extensions, through our folder (`native/SolaraKit/Sources/SolaraSync/Extensions.swift`, Chrome's side in `engine/chromium/…/solara/ac_extensions_sync.cc`).
-- **What syncs.** Extensions from the Chrome Web Store that Chrome itself would sync (`sync_util::ShouldSync`:
-  installed by the user from the store, not by default, policy or a component, not blocklisted, no other update
-  URL), and not themes or apps. Unpacked extensions, Solara Scripts and uBlock Origin (bundled) stay on their Mac. Per
-  extension: on or off (the user's choice, Chrome's `DISABLE_USER_ACTION`), allowed in private windows, pinned to
-  the toolbar (Chrome's saved pin, not whether it shows now). Not synced: its data and settings (`storage.sync`
-  included), site access.
-- **Installing.** A record for an extension this Mac lacks hands Chrome a sync install
-  (`PendingExtensionManager::AddFromSync`, as `ExtensionSyncService` does); its updater fetches it from the Web
-  Store with no prompt. Chrome 155's updater would grant the permissions of whatever version it fetched, so the
-  install goes in with no version and Chrome installs it disabled whenever it has permission warnings. It is turned
-  on only when the fetched version is the one approved on another Mac and its permissions (Chrome's permission ids
-  and their hosts, `fps`) are among those approved for it (`ext:v:`); otherwise it stays off for its new permissions
-  and the user turns it on with Chrome's prompt. A Mac publishes `ext:v:` only for a version whose permissions are
-  granted there: a newer version replaces the record, the same version read with other permissions (another Chrome
-  version) adds its reading to `fps`. The record is last-writer-wins, so two Macs approving different versions at
-  once can briefly regress it; the newer Mac republishes its version on its next cycle. A record that arrives while
-  an install is pending changes it before it lands, and an install isn't published until it has taken the synced
-  state (its pin, which Chrome may have set by default). One that never lands is retried once per session, then
-  hourly.
-- **Removing.** Only the user's own removal (Settings › Extensions, the extension's menu, the Web Store, Chrome's
-  extension page) is recorded, from the event Chrome reports (never from an extension going missing), with a
-  revision Chrome's side mints so a quick remove and reinstall isn't lost. The record becomes `{ removed: true }`, a
-  live value rather than a tombstone, so compaction and older Macs keep it. Sync never uninstalls anything: the
-  other Macs keep their copy, stop installing it, cancel a sync install of it that's still waiting, and don't
-  publish their copy back. An install of it that was already downloading still lands there, and isn't counted as
-  the user's. Installing it again anywhere writes a newer record, which wins.
-- **Joining** is a union: a joining Mac takes the synced state for extensions both have, keeps its own (and
-  publishes them, also one the record says was removed). A Mac that was already syncing before this version
-  doesn't publish an extension it holds a record for until it has applied that record.
-- **Older Macs** (0.2.38, the 0.2.39 nightlies) keep `ext:` records in their replica and snapshots without
-  applying them. A build whose engine lacks `ac_extensions_sync_*` publishes and applies nothing for extensions.
-- Settings › Sync › What Syncs › Extensions turns it off; a profile that shares another's data has its owner's
-  extensions.
+Settings › Sync › What Syncs › Extensions covers user-installed Chrome Web Store extensions eligible
+for Chrome sync. Unpacked extensions, scripts, bundled components, themes, site access and extension
+data stay local. A profile sharing another profile’s data uses its owner’s extensions.
+
+- **On your other Macs.** Settings › Extensions lists missing items by Web Store link. Turn On opens
+  that listing in the selected profile. Choose Add to Solara and answer Chrome’s permission question.
+  Cancel leaves the offer. Dismiss hides that ID locally for this profile, including after a restart.
+  Browsing the offers never downloads an extension. Installation needs a connection.
+- **Already installed.** Updating Solara keeps installed copies and their settings. Changes to the
+  user’s on/off choice and toolbar pin sync independently. Chrome still enforces policy and local approval
+  for increased permissions. Private window access stays local. A change to it makes no sync edit.
+- **Joining and upgrading.** A joining Mac takes shared choices for installed copies and sees offers
+  for the rest. Before Chrome finishes delayed installations, Solara clears old sync requests, delayed
+  install information and presets for IDs without an installed path. The next sync rebuilds offers from
+  the replica, including after restore. No grant or installer runs from a sync record.
+- **Removal.** Removing an extension hides the offer everywhere on updated Macs. Other Macs keep
+  installed copies and stop publishing edits for them. Only a new manual install can revive a removed
+  item. Missing files, loading, enabling, updates and joining with a copy never count as a reinstall.
+
+The adapter in `SolaraSync/Extensions.swift` reads a live `{on,pin}` or `{removed:true}` at
+`ext:i:<id>`. Only user install and uninstall events write this key. An existing copy with no record
+can seed `ext:s:<id>` with `{on,pin}`. The seed cannot override a removal. Subsequent edits write
+individual booleans at `ext:on:<id>` and `ext:pin:<id>`. Each wins over the corresponding initial
+value if its hybrid clock is newer than the last explicit install. A pull compares each field with
+its applied base before applying incoming changes. Removal stays a live value through compaction.
+
+For mixed versions, a new removal wins over any legacy live triple. A legacy removal wins unless a
+new explicit install has a later clock. With no explicit install, a valid legacy triple supplies
+defaults ahead of the initial inventory. New field keys override their own defaults. Unknown shapes
+are left alone. Updated Macs never write legacy triples or use their private setting or `ext:v:`
+approvals. Older versions ignore the new keys, so they miss installs, removals and edits from updated
+Macs. They can still auto-install and exchange private access among themselves. Update every Mac to
+get the new behavior throughout.
+
+Chrome’s `ac_extensions_sync.cc` records user events with a revision in a profile preference outside
+the extension entry that uninstall deletes. Swift saves them in `sync-extensions.json` before
+acknowledging matching revisions. It retires only the published generation after durable publication.
+The Settings uninstall reply waits for Chrome’s preference writes.
 
 ### Passwords
 
@@ -734,11 +738,10 @@ unlock restores eligibility without making automatic identical-key recovery call
   iCloud Drive. The driver uses the Debug probe for app and Sync actions. Its checks include
   pinned rows, tiles and a pinned group, an unpin, and B quit and relaunched.
   - Extensions, with real Chrome Web Store extensions over the network (Picture-in-Picture by Google, Google
-    Translate): A installs one through Chrome's updater with no prompt; it comes in off for its permissions until
-    A's user accepts Chrome's prompt; then it reaches B approved and on (same version, same permissions). A's
-    disable turns it off on B; B's enable and pin reach A. B quit while an install was pending installs it after
-    relaunching. B's removal makes the record `{ removed: true }` on both; B doesn't install it again, and A keeps its
-    copy without publishing it back.
+    Translate). A installs through the Store. B sees an offer with no pending install, cancels Chrome’s
+    prompt, then installs locally. Disable, enable and pin converge while private access stays local.
+    B dismisses the second offer, restarts and checks it stayed hidden. Kill B after uninstall returns,
+    start it again and check that the removal reaches A without uninstalling A’s copy.
   - B rejects four wrong phrases: someone else's valid phrase ("mismatch"), two words swapped
     (checksum), a word not on the list, and 23 words. Then it joins with the kit's numbered, upper-case lines.
   - After joining: A's bookmarks, history, pinned tab (unloaded) and password (in Chrome's password

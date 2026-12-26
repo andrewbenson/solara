@@ -32,13 +32,13 @@ chromium chromium-accept-language-first-only.patch
 chromium chromium-noise-stable-tokens.patch
 chromium chromium-extension-omaha-attributes.patch
 chromium chromium-extension-management-policy-hook.patch
-chromium chromium-extension-sync-installer-hook.patch
 chromium chromium-unpacked-load-path-hook.patch
 chromium chromium-extension-window-hidden.patch
 chromium chromium-profile-script-wait.patch
 chromium chromium-component-extension-restricted-urls.patch
 chromium chromium-component-extension-messages-from-disk.patch
 chromium chromium-helium-ublock-off.patch
+chromium chromium-extension-sync-intents.patch
 chromium chromium-helium-onboarding-off.patch
 chromium chromium-helium-services-page-off.patch
 chromium chromium-helium-search-assets-off.patch

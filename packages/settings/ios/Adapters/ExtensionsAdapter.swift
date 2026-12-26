@@ -5,6 +5,7 @@ import Observation
 import os
 import SolaraUI
 import SolaraStore
+import SolaraSyncAdapter
 
 @MainActor
 @Observable
@@ -63,6 +64,14 @@ final class ExtensionsAdapter: ExtensionsServices {
   isolated deinit {
     if let observer { NativeStoreHandle.unsubscribeLifecycle(observer) }
     if let subscription { observed?.unsubscribe(subscription) }
+  }
+
+  func offers(_ profile: String) -> [String] {
+    NativeExtensionOffers.shared.list(profile, store: observed)
+  }
+
+  func dismiss(_ id: String, profile: String) {
+    NativeExtensionOffers.shared.dismiss(id, engine: profile, store: observed)
   }
 
   func listExtensions(profile: String) async throws -> [InstalledExtension] {

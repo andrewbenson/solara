@@ -139,6 +139,7 @@ final class NativeStringAdapter: SyncAdapter {
         return keys.compactMap(NativeWireKeys(keys).native)
       },
       unapplied: { wire.unapplied(encode($0)) })
+    native.incoming = { wire.incoming(encode($0)) }
     native.peers = wire.peers
     native.caughtUp = wire.caughtUp
     guard var result = try await inner.extract(native) else { return nil }

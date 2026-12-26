@@ -430,7 +430,7 @@ private final class NativeCycle {
       pending += state.pending
       guard progress != .deferred else { continue }
       if progress == .applied, let extensions {
-        try await extensions.reconcile(BookmarkWire.nativeEntries(visible(state, "ext:"), value: { $0 }), snapshot.now)
+        try await extensions.reconcile(BookmarkWire.nativeEntries(visible(state, "ext:"), value: { $0 }), snapshot.now) { state.records[BookmarkString.encode($0)]?.h }
         try Task.checkCancellation()
       }
       if retire {

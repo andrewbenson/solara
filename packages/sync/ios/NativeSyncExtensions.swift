@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import SolaraModel
 import SolaraShell
 import SolaraStore
@@ -148,21 +149,32 @@ final class NativeSyncExtensions: ExtensionsHost, Sendable {
     let reply: JSONValue
     do { reply = try await nativeSyncEngineCall("ac_extensions_sync_state", engine: engine, admitted: active) }
     catch NativeSyncEngineFailure.refused { return nil }
+    guard reply["offersOnly"] == true else { return nil }
     guard let ready = reply["ready"]?.bool, let items = reply["extensions"]?.array, let intents = reply["intents"]?.array else {
       throw SyncSession.Failure.interrupted
     }
+    var revisions = JSONObject()
     let changes: [(String, ExtensionIntent.Kind)] = try intents.map { item in
-      guard let id = item["id"]?.string, Self.isID(id),
+      guard let id = item["id"]?.string, Self.isID(id), let revision = item["revision"]?.string,
         let kind = item["kind"]?.string.flatMap(ExtensionIntent.Kind.init(rawValue:)) else { throw SyncSession.Failure.interrupted }
+      revisions[id] = .string(revision)
       return (id, kind)
     }
     try saved.record(changes, engine: engine, admitted: active)
+    if !revisions.isEmpty {
+      let receipt = try await nativeSyncEngineCall("ac_extensions_sync_state", engine: engine,
+        arguments: ["saved": .object(revisions)], admitted: active)
+      guard receipt["intents"]?.array?.isEmpty == true else { throw SyncSession.Failure.interrupted }
+    }
     let extensions = try items.map { value in
       guard let id = value["id"]?.string, Self.isID(id), let syncable = value["syncable"]?.bool else {
         throw SyncSession.Failure.interrupted
       }
-      return LocalExtension(id: id, syncable: syncable, version: value["version"]?.string, approved: value["approved"]?.bool,
-        fingerprint: value["fingerprint"]?.string, userDisabled: value["userDisabled"]?.bool, incognito: value["incognito"]?.bool, pinned: value["pinned"]?.bool)
+      guard !syncable || (value["userDisabled"]?.bool != nil && value["pinned"]?.bool != nil) else {
+        throw SyncSession.Failure.interrupted
+      }
+      return LocalExtension(id: id, syncable: syncable, version: value["version"]?.string,
+        userDisabled: value["userDisabled"]?.bool, pinned: value["pinned"]?.bool)
     }
     return try LocalExtensions(
       ready: ready, extensions: extensions, pending: Self.ids(reply["pending"]),
@@ -178,9 +190,11 @@ final class NativeSyncExtensions: ExtensionsHost, Sendable {
     switch change {
     case .cancel:
       arguments["record"] = ["removed": true]
-    case .install(_, let record, let approval), .reconcile(_, let record, let approval):
-      arguments["record"] = record.json
-      arguments["approval"] = approval?.json
+    case .reconcile(_, let on, let pin):
+      var record = JSONObject()
+      record["on"] = on.map(JSONValue.bool)
+      record["pin"] = pin.map(JSONValue.bool)
+      arguments["record"] = .object(record)
     }
     defer { if active(), !Task.isCancelled { services.refreshExtensions(engine) } }
     do {
@@ -198,8 +212,43 @@ final class NativeSyncExtensions: ExtensionsHost, Sendable {
     saved.settle(published, engine: binding.engine, admitted: { self.active })
   }
 
-  func keepInstalled(_ id: String) {
-    guard Self.isID(id), active, !Task.isCancelled else { return }
-    try? saved.record([(id, .installed)], engine: binding.engine, admitted: { self.active })
+  @MainActor func offers(_ ids: [String]) async {
+    guard active, !Task.isCancelled else { return }
+    NativeExtensionOffers.shared.update(ids.filter(Self.isID), engine: binding.engine, store: store)
+  }
+}
+
+@MainActor @Observable
+public final class NativeExtensionOffers {
+  public static let shared = NativeExtensionOffers()
+  private weak var owner: Store?
+  private var lists = [String: [String]]()
+
+  private func key(_ engine: String) -> String? {
+    guard let root = try? DocumentStore.directoryURL() else { return nil }
+    return "dismissedExtensions.\(root.path).\(engine)"
+  }
+
+  func update(_ ids: [String], engine: String, store: Store) {
+    if owner !== store {
+      owner = store
+      lists.removeAll()
+    }
+    guard let key = key(engine) else { return }
+    let dismissed = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
+    let visible = ids.filter { !dismissed.contains($0) }.sorted()
+    if lists[engine] != visible { lists[engine] = visible }
+  }
+
+  public func list(_ engine: String, store: Store?) -> [String] {
+    guard let store, owner === store else { return [] }
+    return lists[engine] ?? []
+  }
+
+  public func dismiss(_ id: String, engine: String, store: Store?) {
+    guard list(engine, store: store).contains(id), let key = key(engine) else { return }
+    let defaults = UserDefaults.standard
+    defaults.set((defaults.stringArray(forKey: key) ?? []) + [id], forKey: key)
+    lists[engine]?.removeAll { $0 == id }
   }
 }

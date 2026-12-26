@@ -225,15 +225,15 @@ private final class RecordedCycleHost: SyncCycleHost, BookmarkSyncHost, HistoryH
         seq: try #require(UInt64(fact["seq"]?.string ?? "")), at: try #require(fact["at"]?.number),
         after: fact["after"]?.string, link: try #require(fact["link"]?.string))
     }
-    let local = try #require(fixture.input["localExtensions"])
+    let local = try #require(fixture.input["localExtensions"].flatMap(NativeWireKeys.decodeValue))
     extensionsInput = LocalExtensions(
       ready: local["ready"]?.bool == true, extensions: try #require(local["extensions"]?.array).map { entry in
         LocalExtension(
-          id: try #require(entry["id"]?.string), syncable: entry["syncable"]?.bool == true, version: entry["version"]?.string.map(BookmarkString.display),
-          approved: entry["approved"]?.bool, fingerprint: entry["fingerprint"]?.string.map(BookmarkString.display), userDisabled: entry["userDisabled"]?.bool,
+          id: try #require(entry["id"]?.string), syncable: entry["syncable"]?.bool == true, version: entry["version"]?.string,
+          approved: entry["approved"]?.bool, fingerprint: entry["fingerprint"]?.string, userDisabled: entry["userDisabled"]?.bool,
           incognito: entry["incognito"]?.bool, pinned: entry["pinned"]?.bool)
       }, pending: strings(local["pending"]))
-    intentsInput = try #require(fixture.input["extensionIntents"]?.object).mapValues { entry in
+    intentsInput = try #require(fixture.input["extensionIntents"].flatMap(NativeWireKeys.decodeValue)?.object).mapValues { entry in
       ExtensionIntent(kind: try #require(ExtensionIntent.Kind(rawValue: entry["kind"]?.string ?? "")), g: try #require(entry["g"]?.number))
     }
   }
@@ -426,16 +426,17 @@ private final class RecordedCycleHost: SyncCycleHost, BookmarkSyncHost, HistoryH
     for id in published.keys { intentsInput.removeValue(forKey: id) }
   }
 
-  func keepInstalled(_ id: String) { calls.append(["kind": "keepExtension", "id": .string(id)]) }
+  private var offered: [String] = []
+
+  func offers(_ ids: [String]) async {
+    if let ledger = passwordAdapter as? LedgerPasswordsAdapter { _ = await ledger.finishWrites() }
+    for id in ids where !offered.contains(id) { calls.append(["kind": "extensionOffer", "id": .string(id)]) }
+    offered = ids
+  }
 
   func change(_ change: ExtensionChange) async throws -> Bool {
-    let intent: JSONValue = switch change {
-    case let .install(id, record, approval): ["kind": "install", "id": .string(id), "record": record.json, "approval": approval?.json ?? .null]
-    case let .reconcile(id, record, approval): ["kind": "reconcile", "id": .string(id), "record": record.json, "approval": approval?.json ?? .null]
-    case let .cancel(id): ["kind": "cancel", "id": .string(id)]
-    }
+    let intent = changeJSON(change)
     calls.append(["kind": "extensionChange", "intent": intent, "ok": true])
-    if case .install(let id, _, _) = change { extensionsInput.pending.append(id) }
     return true
   }
 }
@@ -517,7 +518,7 @@ struct NativeCycleTests {
       let calls = host.hostCalls
       func encoded(_ native: JSONValue) throws -> JSONValue { try JSONValue.parseBookmark(native.text()) }
       let wireCalls = try calls.map { call in
-        let nativeCalls = ["bookmarkLinks", "historyAdd", "historyDelete", "readLogins", "readMarked", "saveSealed", "extensionChange", "settleExtensions", "keepExtension", "nativePins"]
+        let nativeCalls = ["bookmarkLinks", "historyAdd", "historyDelete", "readLogins", "readMarked", "saveSealed", "extensionChange", "settleExtensions", "extensionOffer", "nativePins"]
         return nativeCalls.contains(call["kind"]?.string ?? "") ? try encoded(call) : call
       }
       let results: JSONObject = [
@@ -1184,8 +1185,8 @@ private func expectedAtNativeKeyBoundary(_ fixture: FrozenCycleCase) throws -> J
     let key: String?
     if fixture.description == "wrapped-ledger", call["kind"] == "saveSealed" {
       key = call["username"]?.string
-    } else if fixture.description == "wrapped-keys", call["kind"] == "extensionChange" {
-      key = call["intent"]?["id"]?.string
+    } else if fixture.description == "wrapped-keys", call["kind"] == "extensionOffer" {
+      key = call["id"]?.string
     } else {
       key = nil
     }

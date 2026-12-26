@@ -8,6 +8,10 @@ import Testing
 final class FakeExtensionsServices: ExtensionsServices {
   var focusedWindowProfileId: String?
   var ownershipGeneration: Int? = 0
+  var offered = [String: [String]]()
+  func offers(_ profile: String) -> [String] { offered[profile] ?? [] }
+  func dismiss(_ id: String, profile: String) { offered[profile]?.removeAll { $0 == id } }
+
   var onList: (() -> Void)?
   var onInstall: (() -> Void)?
   var lists: [String: [InstalledExtension]] = ["default": ExtensionsFixture.installed, "work": []]
@@ -199,6 +203,21 @@ struct ExtensionsPaneTests {
     #expect(services.calls.last == "store https://chromewebstore.google.com/detail/cjpalhdlnbpafiamejdnhcphjbkeiagm work")
     model.openWebStore()
     #expect(services.calls.last == "tab https://chromewebstore.google.com/category/extensions")
+  }
+
+  @Test func offersOpenTheStoreInTheirProfileAndDismissLocally() async {
+    let (model, _, services) = await model()
+    let id = String(repeating: "a", count: 32)
+    services.offered = ["work": [id, "bad"], "default": [id, ExtensionsFixture.installed[0].id]]
+    await model.refresh("work")
+    await model.refresh("default")
+    #expect(model.offers("work") == [id])
+    model.addFromLink(id, profile: "work")
+    #expect(services.calls.last == "store https://chromewebstore.google.com/detail/\(id) work")
+    #expect(model.offers("work") == [id])
+    services.dismiss(id, profile: "work")
+    #expect(model.offers("work").isEmpty)
+    #expect(model.offers("default") == [id])
   }
 
   @Test func loadsAnUnpackedFolderAndInstallsIt() async {

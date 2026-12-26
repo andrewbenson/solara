@@ -106,7 +106,12 @@ public enum SyncSuiteProbe {
     case "extensions":
       let name = args["method"] as? String ?? ""
       let id = args["id"] as? String ?? ""
-      guard name == "state" || extensions.contains(id) else { return ["error": "unknown extension fixture"] }
+      guard name == "state" || name == "offers" || extensions.contains(id) else { return ["error": "unknown extension fixture"] }
+      if name == "offers" { return ["ids": NativeExtensionOffers.shared.list("", store: store)] }
+      if name == "dismiss" {
+        NativeExtensionOffers.shared.dismiss(id, engine: "", store: store)
+        return ["ok": true]
+      }
       if ["state", "apply"].contains(name) {
         let payload: [String: Any]? = name == "state" ? nil : ["id": id, "record": ["on": true, "inc": false, "pin": false]]
         let serialized = try payload.map { String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self) }
@@ -116,16 +121,16 @@ public enum SyncSuiteProbe {
         }
         return try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] ?? [:]
       }
-      if name == "accept" {
+      if name == "accept" || name == "cancel" {
         guard let receipt = NativeExtensionSheets.dev("read", nil, nil)?["requestId"] as? String else { return ["accepted": false] }
-        return ["accepted": NativeExtensionSheets.dev("accept", receipt, nil)?["answered"] as? Bool == true]
+        return ["accepted": NativeExtensionSheets.dev(name, receipt, nil)?["answered"] as? Bool == true]
       }
       let ok: Bool = await withCheckedContinuation { reply in
         switch name {
         case "enabled":
           SolaraCoreServices.setExtension(id, enabled: args["value"] as? Bool == true, profile: "") { reply.resume(returning: $0["ok"] as? Bool == true) }
-        case "pinned":
-          SolaraCoreServices.configureExtension(id, profile: "", options: ["pinned": args["value"] as? Bool == true]) { reply.resume(returning: $0["ok"] as? Bool == true) }
+        case "pinned", "incognito":
+          SolaraCoreServices.configureExtension(id, profile: "", options: [name: args["value"] as? Bool == true]) { reply.resume(returning: $0["ok"] as? Bool == true) }
         case "uninstall":
           SolaraCoreServices.uninstallExtension(id, profile: "") { reply.resume(returning: $0["ok"] as? Bool == true) }
         default: reply.resume(returning: false)

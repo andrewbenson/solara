@@ -215,6 +215,7 @@ public struct ExtractContext {
   public let downloading: () -> Bool
   public let agreedKeys: () -> [String]
   public let unapplied: (String) -> Bool
+  var incoming: (String) -> Bool = { _ in false }
   public var peers: () -> JSMap<Double> = { [:] }
   public var caughtUp: () -> Bool = { false }
   var bookmarkWire = false
@@ -427,7 +428,7 @@ func stampedHLC(_ clock: Clock, _ device: String, _ stamped: Stamped, _ original
   return h
 }
 
-func publishAdapter(_ state: ScopeState, _ adapter: SyncAdapter, _ clock: Clock, _ device: String, _ now: Double, beforePull: Bool = false) async throws
+func publishAdapter(_ state: ScopeState, _ adapter: SyncAdapter, _ clock: Clock, _ device: String, _ now: Double, beforePull: Bool = false, incoming: OrderedSet<String> = OrderedSet()) async throws
   -> OrderedSet<String>
 {
   var published = OrderedSet<String>()
@@ -444,6 +445,8 @@ func publishAdapter(_ state: ScopeState, _ adapter: SyncAdapter, _ clock: Clock,
     stamp: { state.records[$0]?.h }, downloading: { state.downloadingRecently != false },
     agreedKeys: { state.base.keys.filter { key in key.jsStartsWith(adapter.prefix) && !state.unapplied.contains(where: { $0.jsEquals(key) }) } },
     unapplied: { key in state.unapplied.contains(where: { $0.jsEquals(key) }) })
+  let pendingApply = beforePull ? OrderedSet(state.unapplied) : incoming
+  context.incoming = { pendingApply.contains($0) }
   context.bookmarkWire = state.bookmarkWire
   context.peers = {
     var heard = JSMap<Double>()
@@ -1075,7 +1078,7 @@ public func syncScope(
   var unapplied: [String] = []
   var resolvedRefusals = Set<JSKey>()
   for adapter in adapters {
-    let late = try await publishAdapter(state, adapter, clock, device, now())
+    let late = try await publishAdapter(state, adapter, clock, device, now(), incoming: keys)
     published += late.count
     for key in state.unapplied where key.jsStartsWith(adapter.prefix) { keys.insert(key) }
     for key in late.elements {

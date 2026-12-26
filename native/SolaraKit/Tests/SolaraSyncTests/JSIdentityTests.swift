@@ -74,7 +74,6 @@ struct JSIdentityTests {
       ("Scope.swift", "state.journal!.removeFirst()"),
       ("Scope.swift", "let written: Set<JSKey>? = if writtenKeysOnly, case .written(let keys) = outcome { Set(keys.map(JSKey.init)) } else { nil }"),
       ("Extensions.swift", "units = units.dropFirst()"),
-      ("Extensions.swift", "return ExtensionApproval(v: known.v, fps: Array((known.fps + [fingerprint]).sorted(by: jsKeyPrecedes).suffix(maxFingerprints))).json"),
       ("PasswordLedger.swift", "let older = entry.d.dropFirst().contains(where: { $0.jsEquals(mine) })"),
       ("PasswordLedger.swift", "out.keys[key] = LedgerEntry(d: Array(([digest] + was.filter { !$0.jsEquals(digest) }).prefix(digestsKept)), h: records[key]?.h, m: jsMin(here.modified, mark.t))"),
     ]

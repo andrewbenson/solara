@@ -2,6 +2,8 @@
 
 #include "chrome/browser/solara/ac_scripts_policy.h"
 
+#include "chrome/browser/solara/ac_extensions_sync.h"
+
 #include <limits.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -531,12 +533,13 @@ bool UnpackedPathAllowed(const base::FilePath& requested,
 
 }
 
-void RegisterManagementPolicyProviders(Profile*,
+void RegisterManagementPolicyProviders(Profile* profile,
                                        extensions::ManagementPolicy* policy) {
   if (!g_solara_unpacked_path_allowed) {
     g_solara_unpacked_path_allowed = &UnpackedPathAllowed;
   }
   policy->RegisterProvider(&Scripts());
+  PrepareExtensionSync(profile);
 }
 
 void AddScriptsPagesThrottle(content::NavigationThrottleRegistry& registry) {

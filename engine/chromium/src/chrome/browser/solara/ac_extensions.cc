@@ -31,6 +31,7 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "chrome/common/extensions/api/developer_private.h"
+#include "components/prefs/pref_service.h"
 #include "content/public/browser/web_contents.h"
 #include "extensions/browser/install_prompt_data.h"
 #include "extensions/browser/api/management/management_api.h"
@@ -657,7 +658,8 @@ AC_ENGINE_CALL(ac_extensions_uninstall) {
     return call.TakeReply().Error(error.empty() ? std::string("Not removed")
                                                 : base::UTF16ToUTF8(error));
   }
-  call.TakeReply().Ok();
+  profile->GetPrefs()->CommitPendingWrite(
+      base::BindOnce([](Reply done) { done.Ok(); }, call.TakeReply()));
 }
 
 AC_ENGINE_CALL(ac_extensions_reload) {

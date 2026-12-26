@@ -608,25 +608,47 @@ suite: try {
   check("the later edit wins (bookmark, setting, password)", laterEditWon(a));
 
   check("the Extensions data type is on by default", (await peer("A").view()).sync.types.extensions === true);
-  await peer("A").extensions("apply", EXT);
-  let extA = await until("A installs the Web Store extension", () => extension("A"));
-  check("A installs a small Web Store extension through Chrome's updater, without a prompt", !!extA && extA.syncable, text(extA));
-  if (!extA.approved) {
-    void peer("A").extensions("enabled", EXT, true).catch(() => {});
-    await until("A approves Chrome's re-enable prompt", async () => (await peer("A").extensions("accept", EXT)).accepted);
-    extA = await until("A's permissions are approved", async () => ((await extension("A"))?.approved ? extension("A") : null));
-  }
-  check("A's approval: its permissions are granted and it's on", extA.approved && extA.enabled, text(extA));
-  let extB = await until("the extension reaches B", async () => ((await extension("B"))?.approved ? extension("B") : null), ["A", "B"]);
-  check("install on A appears on B, approved and on (same version, same permissions)", extB.enabled && extB.version === extA.version && extB.fingerprint === extA.fingerprint, text(extB));
+  const offered = async (name, id) => (await peer(name).extensions("offers")).ids.includes(id);
+  const storeInstall = async (name, id, answer = "accept") => {
+    const tab = await peer(name).open("https://chromewebstore.google.com/detail/" + id);
+    const page = await apps[name].page(id);
+    try {
+      await until(name + " sees the Store install button", () => page.eval(`
+        (() => {
+          const button = [...document.querySelectorAll("button")].find(b => /^Add to (Chrome|Solara)$/i.test(b.innerText.trim()) && !b.disabled);
+          if (!button) return false;
+          button.click();
+          return true;
+        })()
+      `, { userGesture: true }));
+      await until(name + " answers Chrome's install prompt", async () => (await peer(name).extensions(answer, id)).accepted);
+      if (answer === "accept") await until(name + " installs the extension", () => extension(name, id));
+    } finally {
+      page.close();
+      await peer(name).command("closeTab", tab);
+    }
+  };
+  check("a direct sync request cannot install", (await peer("A").extensions("apply", EXT)).state === "absent");
+  await storeInstall("A", EXT);
+  await peer("A").extensions("incognito", EXT, true);
+  let extA = await extension("A");
+  check("A installs locally and allows private windows", extA.syncable && extA.approved && extA.enabled && extA.incognito, text(extA));
+  await until("B sees the offer", () => offered("B", EXT), ["A", "B"]);
+  check("B has neither a copy nor a queued download", !(await extension("B")) && !(await peer("B").extensions("state")).pending.includes(EXT));
+  await storeInstall("B", EXT, "cancel");
+  await sync("B", "A", "B");
+  check("cancelling leaves the offer and A unchanged", await offered("B", EXT) && !(await extension("B")) && (await extension("A")).enabled);
+  await storeInstall("B", EXT);
+  await sync("B", "A");
+  let extB = await extension("B");
+  check("B approves locally without private access", extB.approved && extB.enabled && !extB.incognito && extB.version === extA.version && extB.fingerprint === extA.fingerprint && !(await offered("B", EXT)), text(extB));
   await peer("A").extensions("enabled", EXT, false);
   extB = await until("B follows A's disable", async () => ((await extension("B"))?.userDisabled ? extension("B") : null), ["A", "B"]);
   check("disable on A turns it off on B", !extB.enabled && extB.userDisabled, text(extB));
   const EXT2 = "aapbdbdomjkkjkaonfhkkikfgjllcleb";
-  await peer("A").extensions("apply", EXT2);
-  await until("A installs a second extension", () => extension("A", EXT2));
-  await sync("A", "B");
-  const pendingOnB = (await peer("B").extensions("state")).pending ?? [];
+  await storeInstall("A", EXT2);
+  await until("B sees the second offer", () => offered("B", EXT2), ["A", "B"]);
+  await peer("B").extensions("dismiss", EXT2);
   const quietTab = await peer("B").open();
   await peer("B").command("settleNewTab", quietTab);
   allowPageVisits = false;
@@ -637,15 +659,21 @@ suite: try {
     const current = await peer("B").view();
     return current.active === quietTab && current.tabs.some(({ id, url }) => id === quietTab && !url) && (await history("B")).length > 0;
   }, [], 30000);
-  const secondB = await until("B installs the second extension after a restart mid-install", () => extension("B", EXT2), ["B"]);
-  check("B quit while an install was pending installs it after relaunching", !!secondB, text({ pendingOnB, secondB }));
+  await sync("B", "A");
+  check("dismissal survives relaunch only here", !(await offered("B", EXT2)) && !(await extension("B", EXT2)) && !!(await extension("A", EXT2)));
   await peer("B").extensions("enabled", EXT, true);
   await peer("B").extensions("pinned", EXT, true);
   extA = await until("A follows B's enable and pin", async () => { const e = await extension("A"); return e?.enabled && e.pinned ? e : null; }, ["B", "A"]);
   check("enable and pin on B reach A", extA.enabled && extA.pinned, text(extA));
-  await peer("B").extensions("uninstall", EXT);
+  check("private access stays local after pin and enable", extA.incognito && !(await extension("B")).incognito);
+  check("uninstall commits before returning", (await peer("B").extensions("uninstall", EXT)).ok);
+  apps.B.kill();
+  await until("B exits after uninstall", () => !apps.B.alive, [], 15000);
+  await apps.B.quit();
+  delete apps.B;
+  await start("B");
   const removed = async (name) => (await peer(name).folderEvidence("default")).batches.some((batch) =>
-    batch.operations.some(({ key, value }) => key === `ext:${EXT}` && value?.removed === true));
+    batch.operations.some(({ key, value }) => key === `ext:i:${EXT}` && value?.removed === true));
   await until("B publishes removal and A observes it after cycling", async () =>
     await removed("A") && !(await extension("B")) && !!(await extension("A")), ["B", "A"]);
   for (let i = 0; i < 3; i++) await sync("A", "B");

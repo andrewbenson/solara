@@ -5,6 +5,7 @@ import Testing
 
 final class ExtensionFolder: @unchecked Sendable {
   var files = OrderedDict<String, String>()
+  var duringPull: (() -> Void)?
   var counter = 0
   var now: Double = 1_000_000
   var store = OrderedDict<String, (version: String, fingerprint: String)>()
@@ -69,9 +70,11 @@ struct InstalledEntry {
 func changeJSON(_ change: ExtensionChange) -> JSONValue {
   switch change {
   case .cancel(let id): return ["kind": "cancel", "id": .string(id)]
-  case .install(let id, let record, let approval), .reconcile(let id, let record, let approval):
-    let kind: JSONValue = if case .install = change { "install" } else { "reconcile" }
-    return ["kind": kind, "id": .string(id), "record": record.json, "approval": approval?.json ?? .null]
+  case .reconcile(let id, let on, let pin):
+    var record = JSONObject()
+    record["on"] = on.map(JSONValue.bool)
+    record["pin"] = pin.map(JSONValue.bool)
+    return ["kind": "reconcile", "id": .string(id), "record": .object(record)]
   }
 }
 
@@ -83,6 +86,7 @@ final class FakeChrome: @unchecked Sendable {
   var pending = OrderedDict<String, ExtensionChange>()
   var intents = JSMap<ExtensionIntent>()
   var generation: Double = 0
+  var offers: [String] = []
   var ready = true
   var settling: [String] = []
   var queued: [String] = []
@@ -111,14 +115,6 @@ final class FakeChrome: @unchecked Sendable {
   }
 
   func finishInstalls() {
-    for (id, change) in pending {
-      guard case .install(_, let record, let approval) = change else { continue }
-      let s = folder.store[id]!
-      let matches = approval.map { $0.v == s.version && $0.fps.contains(s.fingerprint) } ?? false
-      installed[id] = InstalledEntry(
-        id: id, syncable: true, version: s.version, fingerprint: s.fingerprint, approved: matches, userDisabled: !record.on, incognito: record.inc,
-        pinned: record.pin)
-    }
     pending = OrderedDict()
   }
 }
@@ -145,15 +141,11 @@ final class FakeChromeHost: ExtensionsHost {
     case .cancel(let id):
       chrome.pending[id] = nil
       chrome.queued.removeAll { $0 == id }
-    case .install(let id, _, _):
-      chrome.pending[id] = change
-    case .reconcile(let id, let record, let approval):
+      chrome.settling.removeAll { $0 == id }
+    case .reconcile(let id, let on, let pin):
       var e = chrome.installed[id]!
-      let grant = approval.map { $0.v == e.version && e.fingerprint.map($0.fps.contains) == true } ?? false
-      e.userDisabled = !record.on
-      e.incognito = record.inc
-      e.pinned = record.pin
-      e.approved = (e.approved ?? false) || grant
+      if let on { e.userDisabled = !on }
+      if let pin { e.pinned = pin }
       chrome.installed[id] = e
     }
     return true
@@ -165,9 +157,9 @@ final class FakeChromeHost: ExtensionsHost {
     for (id, g) in published where chrome.intents[id]?.g == g { chrome.intents.removeValue(forKey: id) }
   }
 
-  func keepInstalled(_ id: String) {
-    chrome.generation += 1
-    chrome.intents[id] = ExtensionIntent(kind: .installed, g: chrome.generation)
+  func offers(_ ids: [String]) async {
+    if chrome.offers != ids { chrome.trace.push(["offers": .string(chrome.mac), "ids": JSONValue(ids)]) }
+    chrome.offers = ids
   }
 }
 
@@ -199,6 +191,8 @@ struct ExtensionTransport: SyncTransport, @unchecked Sendable {
   }
 
   func read(_ scope: String, _ known: [String]) async throws -> Listing {
+    folder.duringPull?()
+    folder.duringPull = nil
     let knownSet = Set(known)
     return Listing(
       files: folder.files.filter { !knownSet.contains($0.key) }.map { ($0.key, $0.value) }, pending: [], damaged: [], present: folder.files.keys)
@@ -233,18 +227,25 @@ final class Mac: @unchecked Sendable {
 
   var transport: ExtensionTransport { ExtensionTransport(folder: folder, mac: id, trace: trace) }
 
-  func sync() async {
+  func sync(duringPull: (() -> Void)? = nil) async {
     folder.now += 10
     do {
       let adapters: [SyncAdapter] = legacy ? [OtherAdapter(device: id)] : [adapter, OtherAdapter(device: id)]
       let folder = folder
+      folder.duringPull = duringPull
       let result = try await syncScope(scope: "p", state: state, transport: transport, adapters: adapters, clock: clock, device: id, now: { folder.now })
-      if !legacy { try await adapter.reconcile(visible(state, "ext:"), folder.now) }
+      if !legacy { try await adapter.reconcile(visible(state, "ext:"), folder.now) { self.state.records[$0]?.h } }
       trace.push(["sync": .string(id), "result": resultJSON(result)])
     } catch {
       trace.push(["sync": .string(id), "error": .string("\(error)")])
     }
     if !hold { chrome.finishInstalls() }
+  }
+
+  func inject(_ key: String, _ value: JSONValue) {
+    let h = clock.tick()
+    state.records[key] = SyncRecord(h: h, v: value, o: Origin(id, state.seq + 1))
+    state.outbox.append(Op(k: key, h: h, v: value))
   }
 
   func record() -> JSONValue {
@@ -290,12 +291,7 @@ func runExtensionScenario(_ script: JSONValue) async throws -> [JSONValue] {
     case "adapter": m!.adapter = ExtensionsAdapter(host: FakeChromeHost(m!.chrome, nullRead: step["nullRead"]?.truthy ?? false))
     case "legacy": m!.legacy = step["value"]?.truthy ?? false
     case "inject":
-      let mac = m!
-      let key = step["key"]?.string ?? ""
-      let value = step["value"] ?? .null
-      let h = mac.clock.tick()
-      mac.state.records[key] = SyncRecord(h: h, v: value, o: Origin(mac.id, mac.state.seq + 1))
-      mac.state.outbox.append(Op(k: key, h: h, v: value))
+      m!.inject(step["key"]?.string ?? "", step["value"] ?? .null)
     case "compact":
       let mac = m!
       var options = ScopeOptions()
@@ -316,7 +312,7 @@ func runExtensionScenario(_ script: JSONValue) async throws -> [JSONValue] {
 }
 
 @Suite struct ExtensionScenarioTests {
-  @Test func everyExtensionScenarioTracesAsTheTypeScriptAdapterDoes() async throws {
+  @Test func everyExtensionScenarioMatchesItsTrace() async throws {
     let cases = try Scenarios.load("extensions")
     #expect(!cases.isEmpty)
     var bad = 0
@@ -336,5 +332,232 @@ func runExtensionScenario(_ script: JSONValue) async throws -> [JSONValue] {
     #expect(compareVersions("2", "10") == -1)
     #expect(compareVersions("x.1", "0.1") == 0)
     #expect(compareVersions(" 3a", "3") == 0)
+  }
+}
+
+@Suite struct ExtensionOfferTests {
+  let id = "a".repeated(32)
+  let folder = ExtensionFolder()
+  let trace = Trace()
+  var legacy: String { "ext:" + id }
+  var install: String { "ext:i:" + id }
+
+  func mac(_ name: String, joining: Bool = false) -> Mac {
+    Mac(id: name, folder: folder, joining: joining, trace: trace)
+  }
+
+  @Test func offersSurviveRestartAndNeverCreateAManagerTarget() async throws {
+    let a = mac("A"), b = mac("B", joining: true)
+    a.chrome.userInstall(id, ["incognito": true])
+    await a.sync()
+    b.chrome.queued = [id]
+    b.chrome.pending[id] = .cancel(id: id)
+    b.hold = true
+    await b.sync()
+    #expect(b.chrome.queued.isEmpty && b.chrome.pending.isEmpty)
+    #expect(b.chrome.offers == [id])
+    a.chrome.installed[id]?.pinned = true
+    a.chrome.installed[id]?.userDisabled = true
+    await a.sync()
+    b.adapter = ExtensionsAdapter(host: FakeChromeHost(b.chrome, nullRead: false))
+    b.chrome.offers = []
+    await b.sync()
+    #expect(b.chrome.offers == [id])
+    #expect(b.chrome.installed.isEmpty && b.chrome.pending.isEmpty)
+    _ = try await compact(a.state, a.transport, "p", "A", folder.now, force: true)
+    let c = mac("C", joining: true)
+    await c.sync()
+    #expect(c.chrome.offers == [id] && c.chrome.installed.isEmpty)
+    b.chrome.userInstall(id, [:])
+    await b.sync()
+    #expect(b.chrome.offers.isEmpty && b.chrome.installed[id]?.incognito == false)
+    #expect(!folder.files.values.contains { $0.contains("incognito") || $0.contains("\"inc\"") || $0.contains("tabs") })
+  }
+
+  @Test(arguments: [true, false]) func pinAndPowerMergeDuringPull(disabled: Bool) async {
+    let a = mac("A"), b = mac("B", joining: true)
+    a.chrome.userInstall(id, ["userDisabled": .bool(!disabled)])
+    await a.sync()
+    b.chrome.installed[id] = a.chrome.installed[id]
+    await b.sync()
+    a.chrome.installed[id]?.pinned = true
+    await a.sync()
+    await b.sync { b.chrome.installed[self.id]?.userDisabled = disabled }
+    await a.sync()
+    for m in [a, b] {
+      #expect(m.chrome.installed[id]?.userDisabled == disabled)
+      #expect(m.chrome.installed[id]?.pinned == true)
+    }
+    a.chrome.installed[id]?.userDisabled = !disabled
+    await a.sync()
+    await b.sync { b.chrome.installed[self.id]?.pinned = false }
+    await a.sync()
+    for m in [a, b] {
+      #expect(m.chrome.installed[id]?.userDisabled == !disabled)
+      #expect(m.chrome.installed[id]?.pinned == false)
+    }
+  }
+
+  @Test(arguments: [true, false]) func oldRevocationNeverTravelsBack(duringPull: Bool) async {
+    let a = mac("old"), b = mac("B", joining: true)
+    a.legacy = true
+    a.inject(legacy, ["on": true, "inc": true, "pin": false])
+    a.inject("ext:v:" + id, ["v": "1.0", "fps": ["tabs"]])
+    await a.sync()
+    b.chrome.installed[id] = InstalledEntry(id: id, syncable: true, version: "1.0", fingerprint: "tabs", approved: false, userDisabled: false, incognito: false, pinned: false)
+    await b.sync()
+    #expect(b.chrome.installed[id]?.approved == false && b.chrome.installed[id]?.incognito == false)
+    a.inject(legacy, ["on": true, "inc": false, "pin": false])
+    await a.sync()
+    if !duringPull { b.chrome.installed[id]?.pinned = true }
+    await b.sync { b.chrome.installed[self.id]?.pinned = true }
+    b.chrome.installed[id]?.incognito = true
+    let writes = folder.counter
+    for _ in 0..<12 { await a.sync(); await b.sync() }
+    #expect(folder.counter == writes)
+    #expect(a.state.records[legacy]?.v["inc"] == false)
+    #expect(a.state.records["ext:pin:" + id]?.v == true)
+    #expect(b.chrome.installed[id]?.incognito == true)
+    a.inject(legacy, ["removed": true])
+    await a.sync()
+    await b.sync()
+    b.chrome.installed[id]?.pinned = false
+    await b.sync()
+    #expect(b.state.records[install] == nil)
+    b.chrome.userInstall(id, [:])
+    await b.sync()
+    let c = mac("C", joining: true)
+    await c.sync()
+    #expect(c.chrome.offers == [id])
+    a.inject(legacy, ["removed": true])
+    await a.sync()
+    await c.sync()
+    #expect(c.chrome.offers.isEmpty)
+  }
+
+  @Test func removalBeatsLateCopiesJoinAndEditsUntilManualReinstall() async {
+    let a = mac("A"), b = mac("B", joining: true)
+    a.chrome.userInstall(id, [:])
+    await a.sync()
+    b.chrome.installed[id] = a.chrome.installed[id]
+    await b.sync()
+    a.chrome.userUninstall(id)
+    a.chrome.installed[id] = b.chrome.installed[id]
+    a.chrome.queued = [id]
+    await a.sync()
+    await b.sync { b.chrome.installed[self.id]?.userDisabled = true }
+    #expect(a.chrome.intents.isEmpty && a.state.records[install]?.v["removed"] == true)
+    let c = mac("C", joining: true)
+    c.chrome.installed[id] = b.chrome.installed[id]
+    await c.sync()
+    await c.sync()
+    c.inject(legacy, ["on": true, "inc": true, "pin": true])
+    await c.sync()
+    await b.sync()
+    #expect(b.state.records[install]?.v["removed"] == true)
+    #expect(b.chrome.installed[id]?.userDisabled == true)
+    a.chrome.userInstall(id, [:])
+    await a.sync()
+    await b.sync()
+    #expect(b.chrome.installed[id]?.userDisabled == false)
+    #expect(b.chrome.intents.isEmpty)
+  }
+
+  @Test func idleCopyDoesNotRepublishOffAcrossEqualReinstall() async {
+    let a = mac("A"), b = mac("B", joining: true)
+    a.chrome.userInstall(id, [:])
+    await a.sync()
+    b.chrome.installed[id] = a.chrome.installed[id]
+    await b.sync()
+    a.chrome.installed[id]?.userDisabled = true
+    await a.sync()
+    await b.sync()
+    #expect(b.chrome.installed[id]?.userDisabled == true)
+    a.chrome.userUninstall(id)
+    await a.sync()
+    a.chrome.userInstall(id, [:])
+    await a.sync()
+    await b.sync()
+    await a.sync()
+    #expect(b.chrome.installed[id]?.userDisabled == false)
+    #expect(a.chrome.installed[id]?.userDisabled == false)
+  }
+
+  @Test func upgradeAndOpaqueRecordsAreQuiet() async {
+    let a = mac("A")
+    a.chrome.installed[id] = InstalledEntry(id: id, syncable: true, version: "1", userDisabled: false, incognito: true, pinned: false)
+    let old: JSONValue = ["on": true, "inc": false, "pin": false]
+    a.inject(legacy, old)
+    a.state.base[legacy] = syncCanonical(old)
+    await a.sync()
+    let writes = folder.counter
+    await a.sync()
+    #expect(folder.counter == writes && a.state.records[install] == nil)
+    #expect(a.chrome.installed[id]?.incognito == true)
+    for value: JSONValue in [["on": false, "pin": true], ["on": false, "pin": true, "inc": false, "extra": 1]] {
+      a.inject(legacy, value)
+      await a.sync()
+      await a.sync()
+      #expect(a.state.records[legacy]?.v == value && a.state.records["ext:on:" + id] == nil)
+      #expect(a.chrome.installed[id]?.userDisabled == false)
+    }
+  }
+}
+
+extension ExtensionOfferTests {
+  @Test func staleReceiptAndInterruptedPublicationPreserveRemoval() async throws {
+    let a = mac("A")
+    a.chrome.userInstall(id, [:])
+    let stale = a.chrome.generation
+    a.chrome.userUninstall(id)
+    FakeChromeHost(a.chrome, nullRead: false).settleIntents(JSMap([(id, stale)]))
+    var options = ScopeOptions()
+    options.persist = { _ in throw TransportError(description: "interrupted") }
+    do {
+      _ = try await syncScope(scope: "p", state: a.state, transport: a.transport, adapters: [a.adapter], clock: a.clock,
+        device: a.id, now: { folder.now }, options: options)
+      Issue.record("A failed save must interrupt publication")
+    } catch is TransportError {}
+    #expect(a.chrome.intents[id]?.kind == .uninstalled)
+    a.state = ScopeState()
+    a.state.joined = true
+    a.adapter = ExtensionsAdapter(host: FakeChromeHost(a.chrome, nullRead: false))
+    await a.sync()
+    #expect(a.state.records[install]?.v["removed"] == true && a.chrome.intents.isEmpty)
+  }
+
+  @Test func equalPinCancelsStaleQueueAndNewPermissionsStayLocal() async {
+    let a = mac("A"), b = mac("B", joining: true)
+    a.chrome.userInstall(id, ["pinned": true])
+    await a.sync()
+    b.chrome.queued = [id]
+    b.chrome.settling = [id]
+    b.chrome.installed[id] = InstalledEntry(id: id, syncable: true, version: "2", fingerprint: "hosts", approved: false, userDisabled: false, incognito: true, pinned: false)
+    a.chrome.installed[id]?.pinned = false
+    await a.sync()
+    await b.sync()
+    #expect(b.chrome.queued.isEmpty && b.chrome.settling.isEmpty)
+    a.inject("ext:v:" + id, ["v": "2", "fps": ["hosts"]])
+    await a.sync()
+    await b.sync()
+    #expect(b.chrome.installed[id]?.approved == false && b.chrome.installed[id]?.incognito == true)
+    #expect(b.chrome.installed[id]?.pinned == false && a.chrome.installed[id]?.pinned == false)
+  }
+}
+
+extension ExtensionOfferTests {
+  @Test func upgradeLeavesFiveHundredExistingCopiesAlone() async throws {
+    let a = mac("A")
+    for n in 0..<500 {
+      let id = String(n)
+      a.chrome.installed[id] = InstalledEntry(id: id, syncable: true, version: "1", userDisabled: false, incognito: n.isMultiple(of: 2), pinned: false)
+      let old: JSONValue = ["on": true, "inc": false, "pin": false]
+      a.state.records["ext:" + id] = SyncRecord(h: a.clock.tick(), v: old, o: Origin("old", 1))
+      a.state.base["ext:" + id] = syncCanonical(old)
+    }
+    let writes = try await publish(a.state, [a.adapter], a.clock, a.id, folder.now)
+    #expect(writes.isEmpty && a.state.outbox.isEmpty)
+    #expect(a.chrome.installed.values.allSatisfy { $0.userDisabled == false })
+    #expect(a.chrome.installed.values.filter { $0.incognito == true }.count == 250)
   }
 }

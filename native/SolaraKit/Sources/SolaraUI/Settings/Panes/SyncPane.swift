@@ -45,7 +45,7 @@ public enum SyncDataType: String, CaseIterable, Sendable, Identifiable {
     case .tabs: "Your other devices’ tabs show in the tab overflow menu."
     case .pinned: "Pinned tabs and pinned tab groups."
     case .passwords: "Saved passwords. Turning sync off never removes them from this Mac."
-    case .extensions: "Extensions from the Chrome Web Store, whether they’re on, and whether they’re pinned."
+    case .extensions: "On, off and pinned. New ones from your other Macs wait in Settings › Extensions."
     case .settings: "Search engine, appearance, tab and keyboard settings."
     }
   }

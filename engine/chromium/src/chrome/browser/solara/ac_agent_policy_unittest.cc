@@ -5,7 +5,9 @@
 #include <utility>
 #include <vector>
 
+#include "base/files/scoped_temp_dir.h"
 #include "base/json/json_writer.h"
+#include "chrome/browser/solara/ac_agent_recording.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace solara {
@@ -56,7 +58,7 @@ TEST(AgentPolicyTest, OnlyReviewedOperationsAtEachLevel) {
     for (auto name : {"type_text", "fill_form", "click", "back_tab", "forward_tab",
                       "select_option", "check_box", "uncheck_box", "scroll_page"})
       EXPECT_EQ(act, AgentAllows(level, name, false));
-    for (auto name : {"emulate", "evaluate", "capture_page", "capture_element", "print_pdf"})
+    for (auto name : {"page_memory", "heap_snapshot", "cpu_profile", "emulate", "evaluate", "capture_page", "capture_element", "print_pdf"})
       EXPECT_EQ(developer, AgentAllows(level, name, false));
     EXPECT_EQ(developer, AgentAllows(level, "type_text", false, true));
     EXPECT_FALSE(AgentAllows(level, "click", false, true));
@@ -507,8 +509,32 @@ TEST(AgentPolicyTest, ExplicitInsertionPosition) {
   EXPECT_FALSE(AgentExpression("type_text", args));
 }
 
+TEST(AgentPolicyTest, RecordingNeedsPrivateUnlinkedEmptyFile) {
+  base::ScopedTempDir dir;
+  ASSERT_TRUE(dir.CreateUniqueTempDir());
+  auto path = dir.GetPath().AppendASCII("recording");
+  int fd = open(path.value().c_str(), O_RDWR | O_CREAT | O_EXCL, 0600);
+  ASSERT_GE(fd, 0);
+  EXPECT_FALSE(AgentRecording(fd).ready());
+  ASSERT_EQ(unlink(path.value().c_str()), 0);
+  ASSERT_EQ(fchmod(fd, 0644), 0);
+  EXPECT_FALSE(AgentRecording(fd).ready());
+  ASSERT_EQ(fchmod(fd, 0600), 0);
+  AgentRecording writer(fd);
+  ASSERT_TRUE(writer.ready());
+  EXPECT_EQ(writer.remaining(), 128u * 1024 * 1024);
+  EXPECT_FALSE(writer.Append(""));
+  EXPECT_TRUE(writer.Append(R"({"snapshot":{"node_)"));
+  EXPECT_TRUE(writer.Append(R"(count":2},)"));
+  EXPECT_TRUE(writer.Append(R"("nodes":[]})"));
+  EXPECT_EQ(writer.SnapshotHeader(), R"({"snapshot":{"node_count":2}})");
+  EXPECT_FALSE(AgentRecording(fd).ready());
+  EXPECT_EQ(close(fd), 0);
+  EXPECT_TRUE(writer.Append(" "));
+}
+
 TEST(AgentPolicyTest, TimeAndSampleBudgets) {
-  for (auto name : {"console", "network"}) {
+  for (auto name : {"console", "network", "heap_snapshot", "cpu_profile"}) {
     EXPECT_EQ(29000, AgentDeadlineMs(name));
     EXPECT_TRUE(AgentDuration(name, 25000));
     EXPECT_FALSE(AgentDuration(name, 25001));

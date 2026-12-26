@@ -256,7 +256,8 @@ optional = {"ac_downloads_begin_private", "ac_downloads_end_private"}
 require("return false;" in native_text.split("bool SolaraPrivateDownloadSourceFenceAvailable() {", 1)[1].split("}", 1)[0], "private download guard")
 for symbol in optional:
     require(re.search(r'if \(!SolaraPrivateDownloadSourceFenceAvailable\(\)\) return;\s*\[self call:@"' + symbol, native_text), symbol)
-required = (set(after["engine"]) | commands) - optional - {"ac_downloads_"}
+require("ac_agent_record_v1" in exports and 'if (!record) return completion(' in native_text, "optional recording entry point")
+required = (set(after["engine"]) | commands) - optional - {"ac_downloads_", "ac_agent_record_v1"}
 require(not required - exports, f"missing engine definitions {required - exports}")
 after["requiredEngineExports"] = sorted(required)
 after["disabledEngineCalls"] = sorted(optional)

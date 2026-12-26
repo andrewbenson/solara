@@ -88,6 +88,7 @@ public final class ControlSocket {
   public init(root: URL, resources: URL, state: @escaping @MainActor () -> BrowserState?, text: @escaping TextReader) throws {
     grants = AgentGrants(root: root)
     directory = root.appending(path: "Control")
+    RecordingFile.removeAbandoned(in: directory)
     wire = try ControlWire(resources)
     self.state = state
     self.text = text
@@ -261,6 +262,8 @@ public final class ControlSocket {
     var buffer = Data()
     var length: Int?
     var dispatched = false
+    var recording: RecordingFile?
+    var sendRecording = false
     private var activity: UUID?
     var working: Bool { activity != nil }
     private var cancel: (@MainActor (String) -> Void)?
@@ -295,6 +298,7 @@ public final class ControlSocket {
     guard connections[connection.fd] === connection else { return }
     connections[connection.fd] = nil
     connection.endWork()
+    connection.recording = nil
     connection.timer.cancel()
     connection.reader.cancel()
     shutdown(connection.fd, SHUT_RDWR)
@@ -455,7 +459,9 @@ public final class ControlSocket {
       switch work {
       case .page(let page):
         if handler.pageTool || (handler == .screenshot_tab && !rawPicture) {
-          if handler == .wait_tab {
+          if [.performance, .page_memory, .heap_snapshot, .cpu_profile, .audit_page].contains(handler) {
+            try diagnose(page, request, c, level: pageLevel, authorizedState: authorizedState)
+          } else if handler == .wait_tab {
             try startWait(page, request, c, level: pageLevel, authorizedState: authorizedState)
           } else {
             try serveTool(page, request, c, level: pageLevel, permitted: permitted)
@@ -654,6 +660,97 @@ public final class ControlSocket {
         try? await Task.sleep(for: .milliseconds(50))
       }
       if let c { self?.reply(requestID, c, error: .denied) }
+    }
+  }
+
+  private func diagnose(_ page: ControlPage, _ request: ControlWire.Request, _ c: Connection, level: AgentAccess,
+    authorizedState: @escaping @MainActor (Bool) -> BrowserState?) throws {
+    guard level == .developer, request.access == .developer else { throw ControlRefusal.denied }
+    guard let initial = toolTarget(page.id, page.window, page.profile), initial.current() else { throw ControlRefusal.no_page }
+    let reloading = request.arguments["reload"] == true
+    let lease = c.beginWork(tabId: page.id, cancel: cancelTool)
+    c.allowed = { authorizedState(!reloading) != nil && (reloading || initial.current()) }
+
+    @MainActor func measure(_ target: ToolTarget) {
+      guard c.working, c.allowed(), target.current() else { closeConnection(c); return }
+      c.allowed = { authorizedState(!reloading) != nil && target.current() }
+      let now = DispatchTime.now()
+      guard now < c.deadline else { closeConnection(c); return }
+      let remaining = Int((c.deadline.uptimeNanoseconds - now.uptimeNanoseconds) / 1_000_000)
+      let recording = request.command == "heap_snapshot" || request.command == "cpu_profile"
+      let reading = request.command == "page_memory"
+      var probe: JSONObject = [:]
+      if recording {
+        do {
+          let file = try RecordingFile(in: directory)
+          c.recording = file
+          probe["descriptor"] = JSONValue(Int(file.fd))
+          if request.command == "cpu_profile" { probe["seconds"] = request.arguments["seconds"] ?? 3 }
+        } catch {
+          c.endWork(lease)
+          reply(request.id, c, error: .recording_failed)
+          return
+        }
+      } else if !reading {
+        probe["expression"] = .string(PageDiagnostics.expression(request))
+      }
+      let operation = recording || reading ? request.command : "evaluate"
+      target.run(operation, probe, level, lease, remaining, c.allowed) { [weak self, weak c] raw in
+        guard let self, let c, c.working else { return }
+        guard c.allowed() else { self.closeConnection(c); return }
+        @MainActor func finish(_ build: () throws -> JSONValue) {
+          guard c.endWork(lease) else { return }
+          guard c.allowed() else { self.closeConnection(c); return }
+          do {
+            let value = try build()
+            let result = try self.wire.toolResult(value.text(), for: request)
+            if recording {
+              guard let file = c.recording, file.complete else { throw ControlRefusal.recording_failed }
+              c.sendRecording = c.client == "terminal"
+            }
+            self.reply(request.id, c, result: result)
+          } catch {
+            self.reply(request.id, c, error: error as? ControlRefusal ?? .page_error)
+          }
+        }
+        if reading {
+          self.memory([page.id]) { readings in
+            finish { try PageDiagnostics.memory(raw, bytes: readings[page.id], baseline: request.arguments["baseline_bytes"]?.int) }
+          }
+        } else {
+          finish {
+            if recording { return try self.wire.toolResult(raw, for: request) }
+            let response = try self.wire.toolResult(raw, for: request, evaluating: true)
+            guard let value = response["value"], value["summary"]?.string != nil, value["error"] == nil,
+              (value["artifact"] != nil) == (request.arguments["artifact"] == true),
+              value["artifact"] == nil || value["artifact"]?["traceEvents"]?.array != nil else { throw ControlRefusal.page_error }
+            return value
+          }
+        }
+      }
+    }
+
+    if reloading {
+      guard c.allowed(), reload(page.id, false) else { c.endWork(lease); throw ControlRefusal.no_page }
+      @MainActor func poll() {
+        guard c.working else { return }
+        guard let live = authorizedState(false) else { closeConnection(c); return }
+        if DispatchTime.now() + .seconds(2) >= c.deadline {
+          c.endWork(lease)
+          reply(request.id, c, error: .timeout)
+        } else if !initial.current(), live.live[page.id]?.isLoading == false,
+          let next = toolTarget(page.id, page.window, page.profile), next.current() {
+          c.allowed = { authorizedState(false) != nil && next.current() }
+          DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(500)) { measure(next) }
+        } else {
+          DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) { poll() }
+        }
+      }
+      DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) { poll() }
+    } else if request.command == "performance" {
+      DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(request.arguments["seconds"]?.int ?? 3)) { measure(initial) }
+    } else {
+      measure(initial)
     }
   }
 
@@ -861,6 +958,11 @@ public final class ControlSocket {
   private func flush(_ c: Connection) {
     guard connections[c.fd] === c else { return }
     guard DispatchTime.now() < c.deadline, c.allowed() else { closeConnection(c); return }
+    if c.sendRecording, let file = c.recording {
+      file.send(c.buffer, to: c.fd)
+      closeConnection(c)
+      return
+    }
     let n = c.buffer.withUnsafeBytes { write(c.fd, $0.baseAddress, $0.count) }
     if n > 0 { c.buffer.removeFirst(n) }
     else if errno != EAGAIN && errno != EINTR { closeConnection(c); return }

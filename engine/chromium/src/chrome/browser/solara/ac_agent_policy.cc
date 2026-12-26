@@ -205,7 +205,9 @@ bool AgentProtocol(const base::DictValue& request) {
 }
 
 int AgentDeadlineMs(std::string_view command) {
-  return command == "console" || command == "network" ? 29000 : 15000;
+  return command == "console" || command == "network" ||
+                 command == "heap_snapshot" || command == "cpu_profile"
+             ? 29000 : 15000;
 }
 
 bool AgentDuration(std::string_view command, int duration) {
@@ -361,7 +363,9 @@ bool AgentAllows(std::string_view level,
       command == "select_option" || command == "check_box" || command == "uncheck_box")
     return level != "read";
   return level == "developer" &&
-         (command == "evaluate" || command == "emulate" || command == "probe_element" ||
+         (command == "page_memory" || command == "heap_snapshot" ||
+          command == "cpu_profile" || command == "evaluate" ||
+          command == "emulate" || command == "probe_element" ||
           command == "capture_page" || command == "capture_element" ||
           command == "print_pdf" || (kEnableAgentKeys && command == "send_keys") ||
           (kEnableAgentMouse && command == "send_mouse"));

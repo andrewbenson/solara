@@ -29,6 +29,8 @@ policy = root / "AgentGrants.json"
 terminal = directory / "cli.key"
 held = threading.Event()
 private_result = []
+blocked_markers = {name: name + uuid.uuid4().hex for name in ("OrdinarySeed", "PrivateSeed")}
+image_requests = []
 numbered_requests = []
 registration = str(uuid.uuid4()).upper()
 helper = app / "Contents/Helpers/solara-mcp"
@@ -136,6 +138,53 @@ class Page(http.server.BaseHTTPRequestHandler):
         if self.path == "/requests":
             body = b"""<script>setInterval(()=>console.log('https://me:hidden1!key=x@a.test/')||console.log('?password=x@y z')||console.log('Server=tcp://db.example;Password=p@hidden1')||console.log('https://a.test/?linksecret')||console.log('token is','logsecret')||fetch('/data?key=urlsecret',{method:'POST',headers:{Authorization:'Bearer headersecret',
             'Content-Type':'application/json'},body:'{"password":"bodysecret","note":"visible"}'}),700)</script>"""
+        if self.path.startswith("/ad_banner/"):
+            image_requests.append(self.path)
+        if self.path[1:] in blocked_markers:
+            name = self.path[1:]
+            body = f"""<!doctype html><body><img id="probe" src="/ad_banner/{blocked_markers[name]}.png">
+            <script>
+            const image=document.getElementById('probe')
+            const timer=setInterval(()=>{{
+              if(!image.complete || image.naturalWidth || getComputedStyle(image).display!=='none') return
+              if(!image.getAttributeNames().some(k=>k!=='id' && k!=='src')) return
+              clearInterval(timer)
+              fetch('/observed/{name}')
+            }},50)
+            </script>""".encode()
+        if self.path in ("/ForeignPeer", "/ForeignPrivate", "/ForeignProfile"):
+            marker = self.path[1:]
+            body = f"""<!doctype html><script>window.fixtureMarker="{marker}";fetch('/observed/{marker}')</script>""".encode()
+        if self.path.startswith("/recording"):
+            body = b"""<!doctype html><body>Recording<script>
+            window.holdMarker=(()=>{
+              class SolaraClosureMarker { value=1 }
+              const retained=new SolaraClosureMarker()
+              return function SolaraClosureWork(){
+                const end=performance.now()+15
+                while(performance.now()<end) retained.value=Math.sin(retained.value+1)
+                return retained.value
+              }
+            })()
+            window.benchmark=()=>{
+              const begin=performance.now()
+              let n=0
+              for(let i=0;i<600000;i++) n=Math.sin(n+i)
+              window.answer=n
+              return performance.now()-begin
+            }
+            addEventListener('click',window.holdMarker)
+            setInterval(window.holdMarker,35)
+            </script>"""
+        if self.path == "/ForeignFrame":
+            body = b"""<!doctype html><script>window.fixtureMarker='ForeignFrame';parent.postMessage(window.fixtureMarker,'*')</script>"""
+        if self.path == "/embedding":
+            body = f"""<!doctype html><script>window.frameReady=false;addEventListener('message',e=>{{
+              if(e.data==='ForeignFrame' && e.origin==='http://frame.localhost:{self.server.server_port}') window.frameReady=true
+            }})</script><iframe src="http://frame.localhost:{self.server.server_port}/ForeignFrame"></iframe>""".encode()
+        if self.path == "/diagnostics":
+            body = b"""<!doctype html><html lang="en"><title>Local</title><body>Chosen<script>
+            setInterval(()=>performance.mark('chosen-marker'),100)</script></body></html>"""
         if self.path == "/numbered":
             body = b"""<script>console.log('before-watch');let n=0;setInterval(()=>{
             console.log(++n);fetch('/tick/'+n);if(n%8===0)fetch('/hop/'+n)
@@ -189,10 +238,10 @@ def denial(level):
             "If both allow it, this item is off limits or just changed.")
 
 
-def register(enabled=True):
+def register(enabled=True, cap="read"):
     data = json.loads(policy.read_bytes())
     if enabled:
-        data["clients"]["fixture"] = dict(data["clients"]["terminal"], registration=registration, cap="read")
+        data["clients"]["fixture"] = dict(data["clients"]["terminal"], registration=registration, cap=cap)
     else:
         del data["clients"]["fixture"]
     temp = root / "registration"
@@ -242,7 +291,13 @@ class Listener(unittest.TestCase):
             subprocess.run(["node", "--input-type=module", "-e",
                             "import {session} from './scripts/lib/instance.mjs'; console.log(JSON.stringify(session({tabs:[{id:'a',url:process.argv[1]}]})))", cls.url],
                            cwd=repo, check=True, stdout=stream)
-        subprocess.run([ac, "launch", app, *isolated, "--session", fixture, "--data", root, "--onboarded", "--env", "SOLARA_TEST_AGENTS=1",
+        switches = []
+        if extension := os.environ.get("SOLARA_RECORDING_EXTENSION"):
+            switches = ["--switch", f"--load-extension={extension}", "--switch",
+                        "--disable-features=DisableLoadExtensionCommandLineSwitch"]
+            if os.environ.get("SOLARA_FORCE_SHARING"):
+                switches.extend(["--switch", "--process-per-site"])
+        subprocess.run([ac, "launch", app, *isolated, *switches, "--session", fixture, "--data", root, "--onboarded", "--env", "SOLARA_TEST_AGENTS=1",
                         "--env", f"SOLARA_CONFIG_DIR={root}", "--env", f"SOLARA_DOWNLOADS_DIR={root / 'downloads'}",
                         "--env", "SOLARA_LIVE_MOCK=http://127.0.0.1:1"], check=True, timeout=540)
         cls.addClassCleanup(subprocess.run, [ac, "quit", root], check=True, timeout=60)
@@ -275,7 +330,7 @@ class Listener(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(path.lstat().st_mode), mode)
         self.assertEqual(terminal.stat().st_nlink, 1)
 
-    def mcp(self, name, arguments=None):
+    def mcp(self, name, arguments=None, *, developer=False):
         lines = [
             dict(jsonrpc="2.0", id=1, method="initialize", params={"protocolVersion": "2025-06-18"}),
             dict(jsonrpc="2.0", method="notifications/initialized"),
@@ -292,7 +347,10 @@ class Listener(unittest.TestCase):
         self.assertEqual(init["result"]["serverInfo"]["version"], info["CFBundleShortVersionString"])
         tools = {row["name"] for row in listing["result"]["tools"]}
         self.assertIn("current_url", tools)
-        self.assertTrue(tools.isdisjoint({"open_tab", "config_get", "exec", "update_check"}))
+        self.assertTrue(tools.isdisjoint({"config_get", "exec", "update_check"}))
+        self.assertEqual("open_tab" in tools, developer)
+        for diagnostic in ("performance", "page_memory", "heap_snapshot", "cpu_profile", "audit_page"):
+            self.assertEqual(diagnostic in tools, developer)
         return call["result"]
 
     def test_03_current(self):
@@ -730,6 +788,343 @@ class Listener(unittest.TestCase):
         finally:
             update()
             command("closeTabs", [tab])
+
+    @unittest.skipUnless(os.environ.get("SOLARA_ORDINARY_RECORDINGS"), "requires the rebuilt engine in ordinary browsing")
+    def test_04_ordinary_recordings(self):
+        self.assertFalse(os.environ.get("SOLARA_RECORDING_EXTENSION"))
+        self.assertFalse(os.environ.get("SOLARA_FORCE_SHARING"))
+        wait(terminal.exists)
+        update("developer")
+        origin = self.url.replace("127.0.0.1", "ordinary.localhost")
+        def new(url):
+            return json.loads(command("newTab", "w1", {"url": url}))
+        def ready(tab, url):
+            wait(lambda: any(row["id"] == tab and row["url"] == url for row in self.invoke("tabs")["tabs"]))
+            self.invoke("tab", "wait", tab, "--loaded")
+        def record(label, tab, url):
+            ready(tab, url)
+            for name, ext in [("heap-snapshot", "heapsnapshot"), ("cpu-profile", "cpuprofile")]:
+                with self.subTest(case=label, recording=name):
+                    dest = root / (label + "." + ext)
+                    result = self.invoke("tab", name, tab, "--output", dest)
+                    self.assertTrue(result["summary"])
+                    self.assertGreater(dest.stat().st_size, 0)
+                    print(label, result["summary"], flush=True)
+        def link(url, path, target):
+            expression = f"""(()=>{{
+                const a=document.createElement('a')
+                a.href='{path}'
+                a.target='{target}'
+                a.textContent='Follow'
+                document.body.append(a)
+                a.click()
+                return true
+            }})()"""
+            subprocess.run([ac, "page", root, url, expression], check=True, timeout=15)
+        record("restored", "a", self.url)
+        seed = new(origin + "OrdinarySeed")
+        wait(lambda: "/observed/OrdinarySeed" in private_result)
+        self.assertEqual(image_requests, [])
+        command("closeTabs", [seed])
+        tab = new(origin + "recording-new")
+        record("new", tab, origin + "recording-new")
+        link(origin + "recording-new", "/recording-link", "_self")
+        record("link", tab, origin + "recording-link")
+        tab = new(origin + "recording-return")
+        ready(tab, origin + "recording-return")
+        self.invoke("tab", "navigate", tab, self.url + "away")
+        ready(tab, self.url + "away")
+        self.invoke("tab", "back", tab)
+        record("back", tab, origin + "recording-return")
+        link(origin + "recording-return", "/recording-child", "_blank")
+        child = origin + "recording-child"
+        def opened():
+            return next((row["id"] for row in self.invoke("tabs")["tabs"] if row["url"] == child), None)
+        wait(opened)
+        peer = opened()
+        self.assertNotEqual(tab, peer)
+        record("opened", peer, child)
+        command("closeTabs", [peer])
+        record("after-close", tab, origin + "recording-return")
+
+    @unittest.skipUnless(os.environ.get("SOLARA_RECORDING_GATE"), "requires the rebuilt engine")
+    def test_04_blocked_image_isolation(self):
+        wait(terminal.exists)
+        update("developer")
+        origin = self.url.replace("127.0.0.1", "cache.localhost")
+        def ordinary(path):
+            tab = json.loads(command("newTab", "w1", {"url": origin + path}))
+            self.invoke("tab", "wait", tab, "--loaded")
+            return tab
+        ordinary("OrdinarySeed")
+        wait(lambda: "/observed/OrdinarySeed" in private_result)
+        command("createWindow", {"incognito": True, "url": origin + "PrivateSeed"})
+        wait(lambda: "/observed/PrivateSeed" in private_result)
+        self.assertEqual(image_requests, [])
+        control = "PageControl" + uuid.uuid4().hex
+        tab = ordinary("recording-" + control)
+        self.assertTrue(self.invoke("tab", "evaluate", tab,
+            "window.pageControl=location.pathname.slice(11), typeof holdMarker==='function'")["value"])
+        heap, cpu = root / "cache.heapsnapshot", root / "cache.cpuprofile"
+        for name, output in [("heap-snapshot", heap), ("cpu-profile", cpu)]:
+            self.invoke("tab", name, tab, "--output", output)
+        subprocess.run([sys.executable, os.environ["SOLARA_RECORDING_GATE"], heap, cpu,
+                        control, *blocked_markers.values()], check=True, timeout=100)
+        subprocess.run(["node", os.environ["SOLARA_RECORDING_PARSER"], heap, cpu], check=True, timeout=100)
+        self.assertEqual(image_requests, [])
+
+    @unittest.skipUnless(os.environ.get("SOLARA_RECORDING_PARSER"), "requires the rebuilt engine and DevTools parsers")
+    def test_04_engine_recordings(self):
+        wait(terminal.exists)
+        update("developer")
+        origin = self.url.replace("127.0.0.1", "localhost")
+        def new(window, url):
+            return json.loads(command("newTab", window, {"url": url}))
+        def loaded(tab):
+            self.invoke("tab", "wait", tab, "--loaded")
+        def evaluate(tab, expression):
+            return self.invoke("tab", "evaluate", tab, expression)["value"]
+        def fixture(label):
+            url = origin + label
+            tab = new("w1", url)
+            loaded(tab)
+            self.assertTrue(evaluate(tab, "typeof window.holdMarker==='function'"))
+            return tab, url
+        def attached(url, expected):
+            probe = """
+                import {attach} from './scripts/lib/instance.mjs'
+                const browser=await attach(process.argv[1]).browser()
+                const end=Date.now()+10000
+                while(Date.now()<end){
+                  const {targetInfos}=await browser.send('Target.getTargets')
+                  const page=targetInfos.find(t=>t.type==='page' && t.url===process.argv[2])
+                  if (process.argv[3]==='gone' ? !page : page && String(page.attached)===process.argv[3]) {
+                    browser.close()
+                    process.exit(0)
+                  }
+                  await new Promise(r=>setTimeout(r,10))
+                }
+                process.exit(1)
+            """
+            subprocess.run(["node", "--input-type=module", "-e", probe, root, url, expected], cwd=repo, check=True, timeout=15)
+        def open_files():
+            pid = str(json.loads((root / "instance.json").read_bytes())["pid"])
+            lines = subprocess.check_output([os.environ["SOLARA_RECORDING_FILES"], pid], text=True, timeout=3)
+            return [line.split() for line in lines.splitlines()]
+        def streaming(before, process):
+            end = time.monotonic() + 25
+            while time.monotonic() < end and process.poll() is None:
+                files = open_files()
+                for key, size in files:
+                    if key not in before and int(size) > 0 and sum(row[0] == key for row in files) == 2:
+                        return key
+                time.sleep(.01)
+            self.fail("No partial snapshot observed in both app and engine")
+        def check_clean(tab, url, baseline):
+            attached(url, "false")
+            self.assertFalse(list(directory.glob("recording-*")))
+            self.assertEqual(evaluate(tab, "[innerWidth,innerHeight]"), baseline)
+            self.assertTrue(evaluate(tab, "window.holdMarker()>0"))
+            self.assertLess(evaluate(tab, "window.benchmark()"), max(80, 3 * speed))
+        def start(tab, name, output):
+            options = ["--seconds", "6"] if name == "cpu-profile" else []
+            return subprocess.Popen([sys.executable, "-m", "solara_cli", "tab", name, tab, *options,
+                                    "--data-dir", root, "--output", output], cwd=cli,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        def refused(tab):
+            self.assertNotIn("listeners", self.invoke("tab", "memory", tab))
+            for name, ext in [("heap-snapshot", "heapsnapshot"), ("cpu-profile", "cpuprofile")]:
+                dest = root / ("refused." + ext)
+                self.invoke("tab", name, tab, "--output", dest, error="shared_renderer")
+                self.assertFalse(dest.exists())
+        loaded("a")
+        self.assertEqual(evaluate("a", "document.body.dataset.fixture"), "injected")
+        refused("a")
+        other = json.loads(command("createProfile", {"name": "Recording fixture"}))
+        wait(lambda: other in json.loads(policy.read_bytes())["profiles"])
+        update("developer", profiles={other: "developer"})
+        second = self.invoke("window", "new", "--profile", other)["id"]
+        foreign = new(second, origin + "ForeignProfile")
+        wait(lambda: any(row["id"] == foreign and row["url"] == origin + "ForeignProfile"
+                         for row in self.invoke("tabs")["tabs"]))
+        loaded(foreign)
+        self.assertEqual(evaluate(foreign, "window.fixtureMarker"), "ForeignProfile")
+        update("developer", profiles={other: "off"})
+        private = json.loads(command("createWindow", {"incognito": True, "url": origin + "ForeignPrivate"}))
+        wait(lambda: "/observed/ForeignPrivate" in private_result)
+        tab, url = fixture("recording")
+        self.assertNotIn(private, json.dumps(self.invoke("tabs")))
+        self.assertNotIn(foreign, json.dumps(self.invoke("tabs")))
+        self.assertGreater(evaluate(tab, "window.holdMarker()"), 0)
+        with self.subTest(listeners=url):
+            counts = self.invoke("tab", "memory", tab)
+            self.assertIn("listeners", counts)
+            self.assertGreater(counts["listeners"], 0)
+        baseline = evaluate(tab, "[innerWidth,innerHeight]")
+        speed = evaluate(tab, "window.benchmark()")
+        heap, cpu = root / "page.heapsnapshot", root / "page.cpuprofile"
+        for name, output in [("heap-snapshot", heap), ("cpu-profile", cpu)]:
+            result = self.invoke("tab", name, tab, "--output", output)
+            self.assertEqual(set(result), {"summary"})
+            self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o600)
+            check_clean(tab, url, baseline)
+        subprocess.run(["node", os.environ["SOLARA_RECORDING_PARSER"], heap, cpu], check=True, timeout=100)
+        register(cap="developer")
+        try:
+            for name in ("heap_snapshot", "cpu_profile"):
+                result = self.mcp(name, {"target_id": tab}, developer=True)
+                self.assertTrue(result["_meta"]["untrusted"])
+                self.assertEqual(set(json.loads(result["content"][1]["text"])["result"]), {"summary"})
+                self.assertNotIn(str(root), json.dumps(result))
+        finally:
+            register(False)
+        self.assertTrue(evaluate(tab, "window.pressure=Array.from({length:450000},(_,i)=>({i,v:i*2})),true"))
+        for action in ("disconnect", "revoke", "close"):
+            output = root / (action + ".heapsnapshot")
+            before = {key for key, _ in open_files()}
+            with start(tab, "heap-snapshot", output) as process:
+                try:
+                    attached(url, "true")
+                    inode = streaming(before, process)
+                    self.assertIsNone(process.poll())
+                    if action == "disconnect":
+                        process.kill()
+                    elif action == "revoke":
+                        update("off")
+                    else:
+                        command("closeTabs", [tab])
+                    out, _ = process.communicate(timeout=35)
+                    self.assertNotEqual(process.returncode, 0)
+                    self.assertEqual(out, "")
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait(timeout=5)
+            self.assertFalse(output.exists())
+            wait(lambda: all(key != inode for key, _ in open_files()))
+            self.assertFalse(list(directory.glob("recording-*")))
+            if action == "close":
+                attached(url, "gone")
+            else:
+                attached(url, "false")
+                update("developer")
+                check_clean(tab, url, baseline)
+            print(action, "interrupted and cleaned up", flush=True)
+        origin = self.url.replace("127.0.0.1", "profile.localhost")
+        tab, _ = fixture("recording-first")
+        url = origin + "recording-next"
+        self.invoke("tab", "navigate", tab, url)
+        loaded(tab)
+        wait(lambda: evaluate(tab, "location.pathname==='/recording-next' && typeof holdMarker==='function'"))
+        self.assertTrue(evaluate(tab, """(()=>{
+            window.localWorker=new Worker(URL.createObjectURL(new Blob(["postMessage(1)"],{type:"text/javascript"})))
+            localWorker.onmessage=()=>window.workerReady=true
+            return true
+        })()"""))
+        wait(lambda: evaluate(tab, "window.workerReady===true"))
+        with self.subTest(listeners=url):
+            counts = self.invoke("tab", "memory", tab)
+            self.assertIn("listeners", counts)
+            self.assertGreater(counts["listeners"], 0)
+        baseline = evaluate(tab, "[innerWidth,innerHeight]")
+        speed = evaluate(tab, "window.benchmark()")
+        output = root / "interrupted.cpuprofile"
+        with start(tab, "cpu-profile", output) as process:
+            attached(url, "true")
+            peer = new("w1", origin + "ForeignPeer")
+            loaded(peer)
+            out, error = process.communicate(timeout=15)
+            self.assertEqual((process.returncode, out, error.strip()), (2, "", protocol["errors"]["shared_renderer"]))
+        self.assertFalse(output.exists())
+        self.assertEqual(evaluate(peer, "window.fixtureMarker"), "ForeignPeer")
+        refused(tab)
+        refused(peer)
+        command("closeTabs", [peer])
+        refused(tab)
+        check_clean(tab, url, baseline)
+        print("peer interrupted recording, both refused, refusal persisted after close", flush=True)
+        origin = self.url.replace("127.0.0.1", "frame.localhost")
+        tab, url = fixture("recording-frame")
+        with self.subTest(listeners=url):
+            counts = self.invoke("tab", "memory", tab)
+            self.assertIn("listeners", counts)
+            self.assertGreater(counts["listeners"], 0)
+        self.assertTrue(self.invoke("tab", "heap-snapshot", tab)["summary"])
+        parent = new("w1", self.url + "embedding")
+        loaded(parent)
+        wait(lambda: evaluate(parent, "window.frameReady"))
+        refused(tab)
+        attached(url, "false")
+        print("cross-site frame caused refusal", flush=True)
+
+    def test_04_diagnostics(self):
+        self.open("diagnostics")
+        update("developer")
+        tab = next(row["id"] for row in self.invoke("tabs")["tabs"] if row["url"] == self.url + "diagnostics")
+        other = json.loads(command("createProfile", {"name": "Other diagnostics"}))
+        wait(lambda: other in json.loads(policy.read_bytes())["profiles"])
+        update("developer", profiles={other: "developer"})
+        second = self.invoke("window", "new", "--profile", other)["id"]
+        peers = []
+        try:
+            for window, marker in [("w1", "foreign-tab-marker"), (second, "foreign-profile-marker")]:
+                peer = json.loads(command("newTab", window, {"url": self.url + marker}))
+                peers.append(peer)
+                self.invoke("tab", "wait", peer, "--loaded")
+                self.assertTrue(self.invoke("tab", "evaluate", peer,
+                    f"document.body.innerHTML='<{marker}></{marker}>',performance.mark('{marker}'),true")["value"])
+            rows = {row["id"]: row for row in self.invoke("tabs")["tabs"]}
+            self.assertEqual(rows[peers[1]]["profileId"], other)
+            self.assertEqual(rows[peers[0]]["profileId"], "default")
+            self.invoke("tab", "activate", tab)
+            update("developer", profiles={other: "off"})
+            def tool(name, *options):
+                result = self.invoke("tab", name, tab, *options)
+                self.assertNotIn("foreign-", json.dumps(result).lower())
+                return result
+            register(cap="developer")
+            try:
+                for name in ("audit_page", "page_memory", "performance"):
+                    args = dict(target_id=tab)
+                    if name == "performance":
+                        args["seconds"] = 1
+                    result = self.mcp(name, args, developer=True)
+                    self.assertTrue(result["_meta"]["untrusted"])
+                    self.assertIn("summary", json.loads(result["content"][1]["text"])["result"])
+                    self.assertNotIn("foreign-", json.dumps(result).lower())
+            finally:
+                register(False)
+            before = tool("evaluate", "[innerWidth,innerHeight]")["value"]
+            self.assertTrue(tool("evaluate", "window.retained=document.createElement('aside'),true")["value"])
+            audit = tool("audit")["summary"]
+            for label in ("Accessibility", "Best practices", "Search metadata", "Load speed"):
+                self.assertIn(label, audit)
+            if os.environ.get("SOLARA_TEST_OLD_ENGINE"):
+                for name, ext in [("cpu-profile", "cpuprofile"), ("heap-snapshot", "heapsnapshot")]:
+                    output = root / ("unsupported." + ext)
+                    self.invoke("tab", name, tab, "--output", output, error="recording_unavailable")
+                    self.assertFalse(output.exists())
+            report = tool("memory")
+            self.assertGreater(report["elements"], 0)
+            self.assertGreater(report["bytes"], 0)
+            self.assertNotIn("detached", report)
+            self.assertIn("change", tool("memory", "--baseline-bytes", str(report["bytes"]))["summary"])
+            trace = root / "trace.json"
+            self.assertIn("Long tasks", tool("performance", "--seconds", "1", "--output", trace)["summary"])
+            self.assertIn("chosen-marker", trace.read_text())
+            reload_trace = root / "reload.json"
+            self.assertIn("Navigation", tool("performance", "--reload", "--output", reload_trace)["summary"])
+            self.assertIn("navigation", reload_trace.read_text())
+            for path in (trace, reload_trace):
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+                self.assertNotIn("foreign-", path.read_text().lower())
+            self.assertEqual(before, tool("evaluate", "[innerWidth,innerHeight]")["value"])
+        finally:
+            update("developer", profiles={other: "developer"})
+            command("closeTabs", [tab, *peers])
+            self.invoke("window", "close", second)
+            command("deleteProfile", other)
+            update()
 
     def test_04_tools(self):
         self.open("tools")

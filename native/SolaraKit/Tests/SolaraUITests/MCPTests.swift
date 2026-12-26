@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import SolaraModel
 import SolaraStore
@@ -54,7 +55,15 @@ struct MCPTests {
         #expect((1...30000).contains(remaining))
         #expect(args["target_id"] == nil)
         started.append(lease)
-        if command == "protected_viewport" {
+        if command == "heap_snapshot" || command == "cpu_profile" {
+          #expect(level == .developer)
+          let fd = Int32(args["descriptor"]?.int ?? -1)
+          #expect(write(fd, "sensitive", 9) == 9)
+          done(#"{"summary":"Recording summary"}"#)
+        } else if command == "evaluate" && args["expression"]?.string?.contains("PerformanceObserver") == true {
+          #expect(level == .developer)
+          done(#"{"value":{"summary":"Page timings"}}"#)
+        } else if command == "protected_viewport" {
           #expect(level < .developer)
           #expect(args.isEmpty)
           if invalidatePicture { current = false }
@@ -205,7 +214,7 @@ struct MCPTests {
     }
     try server.refresh()
     let developer = try await request(b, "tools/list")
-    #expect(developer["tools"]?.array?.count == 64)
+    #expect(developer["tools"]?.array?.count == 69)
     for list in [act, developer] {
       #expect(list["tools"]?.array?.contains { $0["name"] == "open_download" } == false)
       #expect(list["tools"]?.array?.contains { $0["name"] == "reveal_download" } == true)
@@ -219,6 +228,20 @@ struct MCPTests {
     #expect(try properties(developer, "wait_tab")["present"] != nil)
     #expect(try properties(developer, "type_text")["append"] != nil)
     #expect(developer.text().contains("include_bodies"))
+    for name in ["performance", "page_memory", "heap_snapshot", "cpu_profile", "audit_page"] {
+      #expect(developer["tools"]?.array?.contains { $0["name"]?.string == name } == true)
+      #expect(act["tools"]?.array?.contains { $0["name"]?.string == name } == false)
+    }
+    for name in ["heap_snapshot", "cpu_profile"] {
+      let response = try await request(b, "tools/call", name, arguments: ["target_id": .string(tab)])
+      #expect(response["_meta"]?["untrusted"] == true)
+      #expect(response.text().contains("Recording summary"))
+      #expect(!response.text().contains("sensitive") && !response.text().contains(root.path))
+    }
+    let audit = try await request(b, "tools/call", "audit_page", arguments: ["target_id": .string(tab)])
+    #expect(audit["_meta"]?["untrusted"] == true)
+    #expect(audit.text().contains("Page timings"))
+    #expect(cancelled == started)
     #expect(developer.text().contains("evaluate"))
     for name in ["capture_page", "capture_element", "print_pdf"] {
       #expect(!act.text().contains(name))

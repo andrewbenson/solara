@@ -22,6 +22,7 @@ source_set("solara") {
   sources = [
     "ac_agent_policy.cc",
     "ac_agent_policy.h",
+    "ac_agent_recording.h",
     "ac_agent_tools.cc",
     "ac_autofill.cc",
     "ac_autofill.h",
@@ -208,6 +209,7 @@ test("solara_agent_unittests") {
     "ac_agent_policy.cc",
     "ac_agent_policy.h",
     "ac_agent_policy_unittest.cc",
+    "ac_agent_recording.h",
   ]
   deps = [
     "//base",

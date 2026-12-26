@@ -252,7 +252,7 @@ struct ControlSocketTests {
     #expect(calls == ["restart"])
   }
 
-  private func exchange(_ path: String, _ key: String, _ name: String, _ arguments: JSONValue) async throws -> JSONValue {
+  private func exchange(_ path: String, _ key: String, _ name: String, _ arguments: JSONValue, disconnectAfter: AsyncStream<Bool>? = nil) async throws -> JSONValue {
     let body: JSONValue = ["version": 1, "id": "a", "command": .string(name), "arguments": arguments, "key": .string(key)]
     let data = Data(body.text().utf8)
     let reply = try await Task.detached {
@@ -270,8 +270,12 @@ struct ControlSocketTests {
       let frame = withUnsafeBytes(of: UInt32(data.count).bigEndian) { Data($0) } + data
       var length: UInt32 = 0
       guard connected == 0, setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0,
-        frame.withUnsafeBytes({ send(fd, $0.baseAddress, $0.count, 0) }) == frame.count,
-        recv(fd, &length, 4, MSG_WAITALL) == 4, length.bigEndian < 1024 else { throw ControlRefusal.denied }
+        frame.withUnsafeBytes({ send(fd, $0.baseAddress, $0.count, 0) }) == frame.count else { throw ControlRefusal.denied }
+      if let disconnectAfter {
+        guard await disconnectAfter.first(where: { _ in true }) == true else { throw ControlRefusal.timeout }
+        return Data("null".utf8)
+      }
+      guard recv(fd, &length, 4, MSG_WAITALL) == 4, length.bigEndian < 1024 else { throw ControlRefusal.denied }
       let size = Int(length.bigEndian)
       var result = Data(count: size)
       guard result.withUnsafeMutableBytes({ recv(fd, $0.baseAddress, size, MSG_WAITALL) }) == size else { throw ControlRefusal.denied }
@@ -315,6 +319,16 @@ struct ControlSocketTests {
       let body: JSONValue = ["version": 1, "id": "a", "command": .string(name), "arguments": args, "key": "fixture"]
       return try #require(wire.request(Data(body.text().utf8)))
     }
+    for name in ["performance", "page_memory", "heap_snapshot", "cpu_profile", "audit_page"] {
+      let req = try request(name, ["target_id": "t"])
+      #expect(req.refusal == nil && req.access == .developer)
+      #expect(try request(name, ["target_id": "t", "output": "/tmp/foo"]).refusal == .invalid_arguments)
+      #expect(throws: ControlRefusal.denied) { try wire.toolResult(#"{"summary":"ok","extra":1}"#, for: req) }
+    }
+    for seconds in [0, 26] {
+      #expect(try request("performance", ["target_id": "t", "seconds": JSONValue(seconds)]).refusal == .invalid_arguments)
+    }
+    #expect(try request("performance", ["target_id": "t", "seconds": 1, "reload": true]).refusal == .invalid_arguments)
     #expect(try request("wait_tab", ["target_id": "t", "loaded": true]).access == .read)
     #expect(try request("wait_tab", ["target_id": "t", "url": "https://a.test/"]).access == .read)
     for key in ["visible", "present"] {
@@ -629,6 +643,271 @@ struct ControlSocketTests {
         Issue.record("Unexpected reply after private transition")
       } catch ControlRefusal.denied {}
       #expect(reads == 4)
+    }
+  }
+
+  @Test func restartCleansOnlyAbandonedRecordingFiles() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let dir = root.appending(path: "Control")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    let abandoned = dir.appending(path: "recording-" + UUID().uuidString)
+    let keep = dir.appending(path: "recording-other")
+    let link = dir.appending(path: "recording-" + UUID().uuidString)
+    for file in [abandoned, keep] {
+      try #require(FileManager.default.createFile(atPath: file.path, contents: Data(), attributes: [.posixPermissions: 0o600]))
+    }
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: keep)
+    _ = try ControlSocket(root: root, resources: resources, state: { nil }, text: { _, _ in })
+    #expect(!FileManager.default.fileExists(atPath: abandoned.path))
+    #expect(FileManager.default.fileExists(atPath: keep.path))
+    #expect(FileManager.default.fileExists(atPath: link.path))
+  }
+
+  @Test func recordingHasNoDirectoryEntryAndTransfersOnlyAnOpenFile() throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: dir) }
+    var file: RecordingFile? = try RecordingFile(in: dir)
+    let fd = try #require(file?.fd)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
+    #expect(file?.complete == false)
+    #expect(write(fd, "abcd", 4) == 4)
+    #expect(file?.complete == true)
+    var sockets = [Int32](repeating: -1, count: 2)
+    try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets) == 0)
+    defer { sockets.forEach { _ = close($0) } }
+    file?.send(Data([1]), to: sockets[0])
+    shutdown(sockets[0], SHUT_RDWR)
+    file = nil
+    var original = stat()
+    let reused = fstat(fd, &original) == 0
+    var control = (cmsghdr(), Int32(-1))
+    var byte: UInt8 = 0
+    let received = withUnsafeMutableBytes(of: &control) { rights in
+      withUnsafeMutablePointer(to: &byte) { data in
+        var vector = iovec(iov_base: data, iov_len: 1)
+        return withUnsafeMutablePointer(to: &vector) { pointer in
+          var message = msghdr()
+          message.msg_iov = pointer
+          message.msg_iovlen = 1
+          message.msg_control = rights.baseAddress
+          message.msg_controllen = socklen_t(rights.count)
+          return recvmsg(sockets[1], &message, MSG_DONTWAIT)
+        }
+      }
+    }
+    try #require(received == 1 && byte == 1 && control.0.cmsg_type == SCM_RIGHTS && control.1 >= 0)
+    defer { close(control.1) }
+    var info = stat()
+    #expect(fstat(control.1, &info) == 0 && info.st_mode == S_IFREG | 0o600 && info.st_nlink == 0 && info.st_size == 4)
+    #expect(!reused || original.st_dev != info.st_dev || original.st_ino != info.st_ino)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+    #expect(throws: ControlRefusal.recording_failed) { try RecordingFile(in: dir) }
+  }
+
+  @Test func recordingsRejectPartialFilesAndCancelOnLossOfAccess() async throws {
+    let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)))
+    let window = try #require(try store.dispatch(Command("createWindow", [["url": "https://one.test/"]])).result?.string)
+    let tab = try #require(store.state.activeTabId(window))
+    let profile = try #require(store.state.profiles["default"])
+    let root = FileManager.default.temporaryDirectory.appending(path: "rec\(getpid())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let grants = AgentGrants(root: root)
+    try grants.reconcile([profile], blocked: [])
+    var state = store.state
+    let server = try ControlSocket(root: root, resources: resources, state: { state }, text: { _, _ in })
+    defer { server.stop() }
+    let path = root.appending(path: "Control/v1.sock").path
+    for command in ["heap_snapshot", "cpu_profile"] {
+      for mode in ["shared_renderer", "recording_unavailable", "too_large", "timeout", "empty", "replace", "revoke", "close", "disconnect"] {
+        state = store.state
+        try grants.update {
+          $0.enabled = true
+          $0.clients["terminal"] = AgentClient(cap: .developer)
+          $0.setLevel(.developer, for: profile)
+        }
+        try server.refresh()
+        let key = try server.rotate("terminal")
+        let (started, signal) = AsyncStream<Bool>.makeStream()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { signal.finish() }
+        var current = true
+        var cancelled = [String]()
+        var issued = [String]()
+        var fd: Int32 = -1
+        var identity = stat()
+        server.cancelTool = { cancelled.append($0) }
+        server.toolTarget = { _, _, _ in
+          ControlSocket.ToolTarget(current: { current }) { name, args, level, lease, _, allowed, done in
+            #expect(name == command && level == .developer && allowed())
+            #expect(args["seconds"] == (command == "cpu_profile" ? 3 : nil))
+            fd = Int32(args["descriptor"]?.int ?? -1)
+            #expect(fstat(fd, &identity) == 0 && identity.st_nlink == 0)
+            issued.append(lease)
+            if mode != "empty" { #expect(write(fd, "partial", 7) == 7) }
+            if mode == "disconnect" { signal.yield(true); return }
+            if mode == "replace" { current = false }
+            if mode == "close" { state.tabs[tab] = nil }
+            if mode == "revoke" { try? grants.update { $0.setLevel(.read, for: profile) } }
+            if ["empty", "close", "replace", "revoke"].contains(mode) { done(#"{"summary":"recorded"}"#) }
+            else { done(JSONValue.object(["error": .string(mode)]).text()) }
+          }
+        }
+        do {
+          let answer = try await exchange(path, key, command, ["target_id": .string(tab)], disconnectAfter: mode == "disconnect" ? started : nil)
+          if mode != "disconnect" {
+            #expect(answer["error"]?["code"]?.string == (mode == "empty" ? "recording_failed" : mode))
+          }
+        } catch ControlRefusal.denied {
+          #expect(["replace", "revoke", "close"].contains(mode))
+        }
+        for _ in 0..<100 where cancelled.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(issued.count == 1 && issued == cancelled)
+        var currentFile = stat()
+        #expect(fstat(fd, &currentFile) == -1 || currentFile.st_dev != identity.st_dev || currentFile.st_ino != identity.st_ino)
+      }
+    }
+  }
+
+  @Test func diagnosticMemoryReading() throws {
+    let reading = try PageDiagnostics.memory(#"{"value":{"elements":5,"listeners":9}}"#, bytes: 110, baseline: 150)
+    #expect(reading["elements"] == 5 && reading["listeners"] == 9)
+    #expect(reading["summary"]?.string?.contains("change -40 bytes") == true)
+    #expect(reading["detached"] == nil && reading["artifact"] == nil)
+    let unavailable = try PageDiagnostics.memory(#"{"value":{"elements":5}}"#, bytes: nil, baseline: 10)
+    #expect(unavailable["listeners"] == nil && unavailable["bytes"] == nil)
+    #expect(throws: ControlRefusal.page_error) {
+      try PageDiagnostics.memory(#"{"value":{"elements":-1}}"#, bytes: 110, baseline: nil)
+    }
+  }
+
+  @Test func auditFlagsMissingMetadataAndSlowLoads() throws {
+    let context = try #require(JSContext())
+    context.evaluateScript("""
+      const document={documentElement:{lang:""},title:"",compatMode:"BackCompat",querySelectorAll:()=>[],
+        querySelector:s=>s.startsWith("img")?{}:s.includes("robots")?{content:"noindex"}:null}
+      const location={protocol:"http:"}
+      const PerformanceObserver={supportedEntryTypes:[]}
+      const performance={getEntriesByType:t=>t==="navigation"?[{responseStart:1200,loadEventEnd:2000}]:
+        [{name:"http://local.test",renderBlockingStatus:"blocking"}]}
+      """)
+    let req = ControlWire.Request(id: "fixture", key: "", command: "audit_page",
+      arguments: [:], access: .developer, refusal: nil)
+    let report = try #require(context.evaluateScript(PageDiagnostics.expression(req)))
+    let summary = try #require(report.forProperty("summary")?.toString())
+    for part in ["FAIL document language", "FAIL image alt", "FAIL HTTPS", "FAIL standards mode",
+      "FAIL description", "FAIL no robots", "FAIL first byte", "1 render blocking", "LCP unavailable"] {
+      #expect(summary.contains(part))
+    }
+  }
+
+  @Test func diagnosticMetricsUseOnlyTheSelectedInterval() throws {
+    let context = try #require(JSContext())
+    context.evaluateScript("""
+      const records = {
+        "largest-contentful-paint":[{startTime:700,url:"hero"}],
+        "layout-shift":[{startTime:40,value:1},{startTime:1200,value:.125},{startTime:1500,value:.5,hadRecentInput:true}],
+        "first-input":[{startTime:1300,processingStart:1340}],
+        longtask:[{startTime:1400,duration:85}],
+        "long-animation-frame":[{startTime:1400,scripts:[{startTime:1410,duration:60,sourceURL:"work.js"}]}]
+      }
+      const nav={type:"reload",startTime:0,responseStart:100,loadEventEnd:800}
+      const requests=[{name:"hero",startTime:200,responseEnd:500,duration:300},{name:"slow",startTime:1500,duration:250}]
+      const performance={now:()=>2000,getEntries:()=>[nav,...requests],getEntriesByType:t=>t==="resource"?requests:[nav]}
+      let active=0
+      class PerformanceObserver {
+        observe({type}) {this.type=type;active++}
+        takeRecords() {return records[this.type]}
+        disconnect() {active--}
+      }
+      PerformanceObserver.supportedEntryTypes=Object.keys(records)
+      for (const row of [nav,...requests,...Object.values(records).flat(),...records["long-animation-frame"][0].scripts])
+        row.toJSON=()=>({})
+      """)
+    let req = ControlWire.Request(id: "fixture", key: "", command: "performance",
+      arguments: ["seconds": 1, "artifact": true], access: .developer, refusal: nil)
+    let value = try #require(context.evaluateScript(PageDiagnostics.expression(req)))
+    let summary = try #require(value.forProperty("summary")?.toString())
+    for part in ["LCP 700 ms", "resource wait 100 ms", "fetch 300 ms", "render 200 ms", "CLS 0.125",
+      "input delay 40 ms", "Long tasks 1 totaling 85 ms", "60 ms work.js", "250 ms slow"] {
+      #expect(summary.contains(part))
+    }
+    #expect(!summary.contains("hero"))
+    #expect(context.evaluateScript("active")?.toInt32() == 0)
+    #expect(value.forProperty("artifact")?.forProperty("traceEvents")?.toArray().count == 8)
+  }
+
+  @Test func diagnosticLeaseAndScope() async throws {
+    let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)))
+    let window = try #require(try store.dispatch(Command("createWindow", [["url": "https://one.test/"]])).result?.string)
+    let id = try #require(store.state.activeTabId(window))
+    let profile = try #require(store.state.profiles["default"])
+    let root = FileManager.default.temporaryDirectory.appending(path: "d\(getpid())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let grants = AgentGrants(root: root)
+    try grants.reconcile([profile], blocked: [])
+    var state = store.state
+    let server = try ControlSocket(root: root, resources: resources, state: { state }, text: { _, _ in })
+    defer { server.stop() }
+    let path = root.appending(path: "Control/v1.sock").path
+    let args: JSONValue = ["target_id": .string(id)]
+    for mode in ["client", "profile", "private", "close", "revoke", "replace", "ok"] {
+      state = store.state
+      try grants.update {
+        $0.enabled = true
+        $0.clients["terminal"] = AgentClient(cap: mode == "client" ? .act : .developer)
+        $0.setLevel(mode == "profile" ? .act : .developer, for: profile)
+      }
+      try server.refresh()
+      var current = true
+      var started = [String]()
+      var stopped = [String]()
+      server.cancelTool = { stopped.append($0) }
+      server.toolTarget = { tab, host, owner in
+        #expect(tab == id && host == window && owner.id == profile.id)
+        return ControlSocket.ToolTarget(current: { current }) { command, probe, level, lease, remaining, allowed, done in
+          #expect(command == "evaluate" && level == .developer && allowed())
+          #expect(remaining > 0 && remaining <= 30000)
+          #expect((probe["expression"]?.string?.utf8.count ?? 99999) <= 16384)
+          started.append(lease)
+          if mode == "close" { state.tabs[id] = nil }
+          if mode == "revoke" { try? grants.update { $0.setLevel(.read, for: profile) } }
+          if mode == "replace" { current = false }
+          done(#"{"value":{"summary":"ok"}}"#)
+        }
+      }
+      let key = try server.rotate("terminal")
+      if mode == "private" { state.windows[window]?.incognito = true }
+      if ["client", "profile", "private"].contains(mode) {
+        for name in ["performance", "page_memory", "heap_snapshot", "cpu_profile", "audit_page"] {
+          let response = try await exchange(path, key, name, args)
+          #expect(response["error"] != nil && started.isEmpty)
+        }
+      } else if mode == "ok" {
+        #expect(try await exchange(path, key, "audit_page", args)["result"]?["summary"] == "ok")
+      } else {
+        do {
+          _ = try await exchange(path, key, "audit_page", args)
+          Issue.record("Stale diagnostic escaped")
+        } catch ControlRefusal.denied {}
+        #expect(started.count == 1)
+      }
+      #expect(started == stopped)
+      if mode == "ok" {
+        let (bound, signal) = AsyncStream<Bool>.makeStream()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { signal.finish() }
+        server.toolTarget = { _, _, _ in
+          ControlSocket.ToolTarget(current: { signal.yield(true); return true }) { _, _, _, lease, _, _, _ in
+            started.append(lease)
+          }
+        }
+        _ = try await exchange(path, key, "performance", ["target_id": .string(id), "seconds": 1], disconnectAfter: bound)
+        for _ in 0..<50 where stopped.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(stopped.count == 2)
+        try await Task.sleep(for: .milliseconds(1100))
+        #expect(started.count == 1)
+      }
     }
   }
 

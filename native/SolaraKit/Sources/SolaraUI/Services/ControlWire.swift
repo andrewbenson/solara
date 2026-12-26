@@ -5,7 +5,7 @@ import SolaraStore
 enum ControlRefusal: String, Error, CaseIterable {
   case wait_url, wait_load, wait_present, wait_visible
   case stale_ref, ambiguous, no_match, not_checkable, no_option, no_back, no_forward, no_scroll
-  case page_error
+  case page_error, shared_renderer, recording_unavailable, recording_failed
   case unsafe_capture, busy, timeout, denied, unauthorized, unsupported, invalid_arguments, no_page, too_large, not_found, asleep
 }
 
@@ -220,6 +220,8 @@ struct ControlWire {
     } else if command == "wait_tab", ["url", "loaded", "present", "visible"].filter({ arguments[$0] != nil && arguments[$0] != false }).count > 1 {
       refusal = .invalid_arguments
     } else if !valid(arguments, row?["inputSchema"] ?? .null) {
+      refusal = .invalid_arguments
+    } else if command == "performance", arguments["reload"] == true && arguments["seconds"] != nil {
       refusal = .invalid_arguments
     } else if command == "scroll_page", arguments.object?.count != 2 || arguments["by"] == 0 {
       refusal = .invalid_arguments

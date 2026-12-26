@@ -21,6 +21,12 @@ For the bundled helper, `wait_tab` accepts the Solara ID in `target_id` with `lo
 
 `open_tab` accepts a web `url`, a `search` string, or neither for New Tab. Pass a listed Solara tab ID as `target_id` to `console` and `network` (Read), `click`, `type_text` and `fill_form` (Act), or `evaluate`, `emulate`, `capture_page`, `capture_element` and `print_pdf` (Developer). Captures return untrusted PNG images. Printing returns a base64 PDF inside the untrusted result. Each allows 2 MiB decoded. Page handlers can observe capture and printing. Network headers and bodies require Developer and `include_bodies: true`. Console previews may run getters. Only grant Developer to trusted apps. They can read passwords, change the page and see sensitive network data.
 
+Developer also offers `performance`, `page_memory`, `heap_snapshot`, `cpu_profile` and
+`audit_page` for one target. Only the page timeline supports inline `artifact`.
+Heap and CPU recordings require an exclusive renderer and return summaries only.
+Treat all results as sensitive page contents. See [CLI diagnostics](cli.md#page-diagnostics).
+
+
 Use one `console` or `network` call per sample of 100–25000 ms. Inspect `coverageMs`, row `sequence`, `overflow` and `incomplete`. Each sample admits 100 rows, 2 MiB and 8192 protocol messages.
 
 ## Moving an existing client

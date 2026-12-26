@@ -105,6 +105,7 @@ chromium chromium-prompt-document-identity.patch
 chromium chromium-capture-scrollbar-layout.patch
 chromium chromium-capture-viewport-layout.patch
 chromium chromium-agent-viewport.patch
+chromium chromium-recording-isolation.patch
 
 layer engine/chromium
 layer engine/solaracore

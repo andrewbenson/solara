@@ -1,0 +1,159 @@
+diff --git a/content/public/browser/render_process_host.h b/content/public/browser/render_process_host.h
+--- a/content/public/browser/render_process_host.h
++++ b/content/public/browser/render_process_host.h
+@@ -563,6 +563,7 @@
+   // is included to allow MockRenderProcessHost to override them, and should not
+   // be called from outside of content/.
+   virtual int GetRenderFrameHostCount() const = 0;
++  virtual bool SoleRecordingTarget(RenderFrameHost* main) { return false; }
+
+   // Calls |on_frame| for every RenderFrameHost whose frames live in this
+   // process. Note that speculative RenderFrameHosts will be skipped.
+diff --git a/content/browser/renderer_host/render_process_host_impl.h b/content/browser/renderer_host/render_process_host_impl.h
+--- a/content/browser/renderer_host/render_process_host_impl.h
++++ b/content/browser/renderer_host/render_process_host_impl.h
+@@ -52,6 +52,7 @@
+ #include "content/common/renderer_variations_configuration.mojom.h"
+ #include "content/public/browser/browser_task_traits.h"
+ #include "content/public/browser/browser_thread.h"
++#include "content/public/browser/frame_tree_node_id.h"
+ #include "content/public/browser/process_allocation_context.h"
+ #include "content/public/browser/render_process_host.h"
+ #include "content/public/common/buildflags.h"
+@@ -320,6 +321,7 @@
+   std::string GetKeepAliveDurations() const override;
+   size_t GetShutdownDelayRefCount() const override;
+   int GetRenderFrameHostCount() const override;
++  bool SoleRecordingTarget(RenderFrameHost* main) override;
+   void RegisterRenderFrameHost(
+       const GlobalRenderFrameHostId& render_frame_host_id,
+       bool is_outermost_main_frame) override;
+@@ -1369,6 +1371,8 @@
+   // the process needs to be kept alive because it will be reused soon.
+   // Attached documents are tracked via |listeners_| below.
+   int keep_alive_ref_count_ = 0;
++  FrameTreeNodeId recording_root_;
++  bool shared_for_recording_ = false;
+   int worker_ref_count_ = 0;
+   int shutdown_delay_ref_count_ = 0;
+   int pending_reuse_ref_count_ = 0;
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -3127,6 +3127,32 @@
+   }
+ }
+
++bool RenderProcessHostImpl::SoleRecordingTarget(RenderFrameHost* main) {
++  if (!main || main->GetProcess() != this || shared_for_recording_ ||
++      !recording_root_ || recording_root_ != main->GetFrameTreeNodeId() ||
++      !render_frame_host_id_set_.contains(main->GetGlobalId())) {
++    return false;
++  }
++  for (const auto& id : render_frame_host_id_set_) {
++    auto* frame = RenderFrameHostImpl::FromID(id);
++    if (!frame || !frame->IsRenderFrameLive() ||
++        frame->GetBrowserContext() != GetBrowserContext() ||
++        frame->GetLastCommittedURL().SchemeIs("chrome-extension")) {
++      return false;
++    }
++    auto* outer = frame->GetOutermostMainFrame();
++    if (frame->IsInBackForwardCache()) {
++      if (!outer->IsInBackForwardCache() ||
++          outer->GetFrameTreeNodeId() != recording_root_) {
++        return false;
++      }
++    } else if (!frame->IsActive() || outer != main) {
++      return false;
++    }
++  }
++  return true;
++}
++
+ int RenderProcessHostImpl::GetRenderFrameHostCount() const {
+   return render_frame_host_id_set_.size();
+ }
+@@ -3169,6 +3195,11 @@
+
+   render_frame_host_id_set_.insert(render_frame_host_id);
+   RenderFrameHostImpl* rfh = RenderFrameHostImpl::FromID(render_frame_host_id);
++  const auto root = rfh->frame_tree()->root()->frame_tree_node_id();
++  if (!recording_root_)
++    recording_root_ = root;
++  if (recording_root_ != root)
++    shared_for_recording_ = true;
+   rfh->SetPrerenderStateChangedCallback(base::BindRepeating(
+       &RenderProcessHostImpl::OnRenderFrameHostPrerenderStateChanged,
+       instance_weak_factory_.GetWeakPtr()));
+@@ -3203,6 +3234,7 @@
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M152);
+   CHECK(!are_ref_counts_disabled_);
+   CHECK(!deleting_soon_);
++  shared_for_recording_ = true;
+   ++worker_ref_count_;
+ }
+
+diff --git a/extensions/browser/script_injection_tracker.h b/extensions/browser/script_injection_tracker.h
+--- a/extensions/browser/script_injection_tracker.h
++++ b/extensions/browser/script_injection_tracker.h
+@@ -75,6 +75,8 @@
+
+   // Only static methods.
+   ScriptInjectionTracker() = delete;
++  static bool HasOtherScripts(const content::RenderProcessHost& process,
++                              const ExtensionId& component_id);
+
+   // Answers whether the `process` has ever in the past run a content script
+   // from an extension with the given `extension_id`.
+diff --git a/extensions/browser/script_injection_tracker.cc b/extensions/browser/script_injection_tracker.cc
+--- a/extensions/browser/script_injection_tracker.cc
++++ b/extensions/browser/script_injection_tracker.cc
+@@ -120,6 +120,13 @@
+         ChromeTrackEvent::kChromeExtensionId,
+         ExtensionIdForTracing(extension_id));
+     GetScripts(script_type).insert(extension_id);
++    auto* registry = ExtensionRegistry::Get(process_->GetBrowserContext());
++    const auto* extension =
++        registry ? registry->enabled_extensions().GetByID(extension_id) : nullptr;
++    if (!extension ||
++        extension->location() != mojom::ManifestLocation::kComponent) {
++      non_component_script_ = true;
++    }
+   }
+
+   void AddPendingScript(content::GlobalRenderFrameHostId frame_id,
+@@ -158,6 +165,7 @@
+                                        extension_id}));
+   }
+
++  bool non_component_script() const { return non_component_script_; }
+   const ExtensionIdSet& content_scripts() const { return content_scripts_; }
+   const ExtensionIdSet& user_scripts() const { return user_scripts_; }
+
+@@ -199,6 +207,7 @@
+   // The sets of extension ids that have *ever* injected a content script or
+   // user script into this particular renderer process.  This is the core data
+   // maintained by the ScriptInjectionTracker.
++  bool non_component_script_ = false;
+   ExtensionIdSet content_scripts_;
+   ExtensionIdSet user_scripts_;
+
+@@ -779,6 +788,18 @@
+   return process_data->content_scripts();
+ }
+
++bool ScriptInjectionTracker::HasOtherScripts(
++    const content::RenderProcessHost& process,
++    const ExtensionId& component_id) {
++  const auto* data = RenderProcessHostUserData::Get(process);
++  if (!data)
++    return false;
++  if (data->non_component_script() || !data->user_scripts().empty())
++    return true;
++  const auto& ids = data->content_scripts();
++  return !ids.empty() && (ids.size() != 1 || !ids.contains(component_id));
++}
++
+ // static
+ bool ScriptInjectionTracker::DidProcessRunContentScriptFromExtension(
+     const content::RenderProcessHost& process,

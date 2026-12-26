@@ -76,8 +76,6 @@ EngineCallbacks& Callbacks() {
 
 bool g_browser_started = false;
 
-constexpr char kBundledContentBlockerId[] = "fajbdaomknpkicfjcpipdmcpoamdmilh";
-
 bool IsBundledComponentExtension(const extensions::ExtensionId& extension_id) {
   return extension_id == kBundledContentBlockerId;
 }

@@ -76,6 +76,8 @@ def entries(parser, path="", summary="Show help or print the version"):
     yield escape((summary[:1].upper() + summary[1:]).rstrip(".") + ".")
     if path == "window new":
         yield escape("--private: " + commands.TABLE["new_window"]["inputSchema"]["properties"]["private"]["description"])
+    if commands.TABLE.get(parser.get_default("control_command"), {}).get("result") == "diagnostic":
+        yield escape(parser.description)
     if path in ("power", "tabs"):
         row = commands.TABLE[parser.get_default("control_command")]
         yield escape(row["description"])

@@ -17,6 +17,7 @@
   "engine": [
     "ac_agent_cancel_v1",
     "ac_agent_document_v1",
+    "ac_agent_record_v1",
     "ac_agent_tools_v2",
     "ac_autofill_addresses",
     "ac_autofill_apply_v1",
@@ -129,6 +130,7 @@
   "engineDeclarations": [
     "ac_agent_cancel_v1",
     "ac_agent_document_v1",
+    "ac_agent_record_v1",
     "ac_agent_tools_v2",
     "ac_autofill_apply_v1",
     "ac_autofill_claim_v1",
@@ -412,10 +414,10 @@
     "apps/browser/macos/Solara-macOS/Solara-ICloudPasskeys.entitlements": "f21a255fa29bc2dc8c54b68ddec9a8f769976eb7425c46c50c787d6a4c139f6f",
     "apps/browser/macos/Solara-macOS/Solara.entitlements": "86dcdc44ef8e2a5d34c1c63b69d19abed566eaf5c218c54f8c908f02af8ae7e7",
     "apps/browser/macos/Solara-macOS/Solara.sdef": "bd3f200ad3c8955edaf537d51307298e148014ba0fb73783f36c7fd82fcda7d1",
-    "engine/chromium/src/chrome/browser/solara/public/ac_engine.h": "fa35fe5761bb6547bba3409965845fb6c65274c3a0f9294d6090924d85085c55",
+    "engine/chromium/src/chrome/browser/solara/public/ac_engine.h": "8148d358626121339b8fafe0171f238ba05130fadf08350623174af39a64819a",
     "engine/solaracore/src/solara/core/public/SolaraCore.h": "b4d6661cc46a66e04f7d742131c3014043053042e595d3c5678fd4114ebff0d3",
     "native/SolaraKit/Package.swift": "7d936860299dab9b786714383bf874601d835017bd71688a870a7470b3012ce1",
-    "native/SolaraKit/Sources/": "e79863d92173d49a3d43005bccde9a913a4ec94758b718c08e2b5e8c81c013a3",
+    "native/SolaraKit/Sources/": "3f1b4a7d54c3b7912e7b22611aeedbffe52660c0016c406f3d450d559e68b3ae",
     "native/SolaraKit/Sources/SolaraDurability/include/SolaraDurability.h": "ea0035d76c55857b501a7171e45f72fed3722d702189c35a6e256cb1f51a9c69",
     "native/SolaraKit/Sources/SolaraDurability/include/module.modulemap": "a337df04b92f71c2977f5b15502b1d69ba78c715b4867f2eb34c39f880f5a9b9",
     "packages/shell/docktile/": "3c662a494bdb10b69d16b141bcb420e568b8fd0a6bbfc4854a507e86c436d44f",

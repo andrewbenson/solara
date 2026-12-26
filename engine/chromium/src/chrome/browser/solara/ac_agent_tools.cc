@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <optional>
 #include <string>
@@ -21,6 +22,7 @@
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "chrome/browser/solara/ac_agent_policy.h"
+#include "chrome/browser/solara/ac_agent_recording.h"
 #include "chrome/browser/solara/ac_engine.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
@@ -43,6 +45,7 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "extensions/browser/process_map.h"
+#include "extensions/browser/script_injection_tracker.h"
 #include "third_party/blink/public/common/web_preferences/web_preferences.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size.h"
@@ -144,7 +147,7 @@ class Work final : public content::DevToolsAgentHostClient,
                    public base::RefCounted<Work> {
  public:
   Work(content::WebContents* tab, Call& call, base::TimeTicks deadline,
-       ac_agent_current_t current, void* context)
+       ac_agent_current_t current, void* context, int recording_fd)
       : WebContentsObserver(tab),
         lease_(call.String("lease")),
         command_(call.String("command")),
@@ -160,7 +163,8 @@ class Work final : public content::DevToolsAgentHostClient,
         deadline_(deadline),
         document_(tab->GetPrimaryMainFrame()->GetWeakDocumentPtr()),
         frame_(tab->GetPrimaryMainFrame()->GetDevToolsFrameToken().ToString()),
-        reply_(call.TakeReply()) {}
+        reply_(call.TakeReply()),
+        recording_(recording_fd) {}
 
   bool MayInput(content::RenderFrameHost* frame) {
     if (!frame || frame != document_.AsRenderFrameHostIfValid() || stopped_)
@@ -229,6 +233,8 @@ class Work final : public content::DevToolsAgentHostClient,
                     base::BindOnce(&Work::Start, weak_.GetWeakPtr()));
       return;
     }
+    if (Recording() && !Exclusive())
+      return Fail("shared_renderer");
     if (!host->AttachClient(this))
       return Stop(false);
     if (stopped_) {
@@ -238,6 +244,18 @@ class Work final : public content::DevToolsAgentHostClient,
     host_ = host;
     timeout_.Start(FROM_HERE, deadline_ - base::TimeTicks::Now(),
                    base::BindOnce(&Work::Expired, weak_.GetWeakPtr()));
+    if (Recording()) {
+      if (!recording_.ready())
+        return Fail("recording_failed");
+      if (command_ == "heap_snapshot")
+        return Send(kEnable, "HeapProfiler.enable", {});
+      return Send(kEnable, "Profiler.enable", {});
+    }
+    if (command_ == "page_memory") {
+      strict_document_ = true;
+      expression_ = "document.getElementsByTagName('*').length";
+      return IsolatedWorld();
+    }
     if (command_ == "back_tab" || command_ == "forward_tab") {
       if (!args.empty() || !Approved() || stopped_)
         return Stop(false);
@@ -357,6 +375,14 @@ class Work final : public content::DevToolsAgentHostClient,
         (command_ == "capture_page" || command_ == "capture_element"))
       RestoreCapture();
     success = success && ((acted_ && !strict_document_) || Approved());
+    if (success && Recording() && !Exclusive()) {
+      success = false;
+      error_ = "shared_renderer";
+    }
+    if (success && command_ == "page_memory" && !Exclusive()) {
+      if (auto* counts = value_.GetDict().FindDict("value"))
+        counts->Remove("listeners");
+    }
     Observe(nullptr);
     Running().erase(lease_);
     auto next = Queue().Leave(session_, lease_);
@@ -392,7 +418,116 @@ class Work final : public content::DevToolsAgentHostClient,
   friend class base::RefCounted<Work>;
   ~Work() override = default;
 
-  enum { kMetrics = 4, kArtifact, kDown, kUp, kMove };
+  enum { kMetrics = 4, kArtifact, kDown, kUp, kMove, kCounters,
+         kEnable, kStartProfiler, kFinishRecording, kEnableCounters };
+
+  bool Recording() const {
+    return command_ == "heap_snapshot" || command_ == "cpu_profile";
+  }
+
+  bool Exclusive() const {
+    auto* main = document_.AsRenderFrameHostIfValid();
+    auto* process = main ? main->GetProcess() : nullptr;
+    return process && web_contents() && main == web_contents()->GetPrimaryMainFrame() &&
+           process->GetBrowserContext() == web_contents()->GetBrowserContext() &&
+           IsWebProcess(process) && process->SoleRecordingTarget(main) &&
+           !extensions::ScriptInjectionTracker::HasOtherScripts(
+               *process, kBundledContentBlockerId);
+  }
+
+  void StopProfiler() {
+    Send(kFinishRecording, "Profiler.stop", {});
+  }
+
+  void RecordingResponse(int id, const base::DictValue* result) {
+    if (!Exclusive())
+      return Fail("shared_renderer");
+    if (!result || id != expected_)
+      return Fail("recording_failed");
+    expected_ = 0;
+    const bool heap = command_ == "heap_snapshot";
+    if (id == kEnable) {
+      if (heap)
+        return Send(kFinishRecording, "HeapProfiler.takeHeapSnapshot", {});
+      return Send(kStartProfiler, "Profiler.start", {});
+    }
+    if (id == kStartProfiler && !heap) {
+      auto delay = base::Seconds(args_.FindInt("seconds").value());
+      if (base::TimeTicks::Now() + delay >= deadline_)
+        return Fail("timeout");
+      sample_.Start(FROM_HERE, delay,
+                    base::BindOnce(&Work::StopProfiler, weak_.GetWeakPtr()));
+      return;
+    }
+    if (id != kFinishRecording)
+      return Fail("recording_failed");
+    std::string summary;
+    if (heap) {
+      auto header = base::JSONReader::ReadDict(recording_.SnapshotHeader(),
+                                               base::JSON_PARSE_RFC);
+      const auto* snapshot = header ? header->FindDict("snapshot") : nullptr;
+      if (!snapshot || !snapshot->FindDict("meta") ||
+          snapshot->FindInt("node_count").value_or(0) <= 0 ||
+          snapshot->FindInt("edge_count").value_or(0) <= 0)
+        return Fail("recording_failed");
+      summary = "V8 heap snapshot · " +
+                base::NumberToString(*snapshot->FindInt("node_count")) + " nodes, " +
+                base::NumberToString(*snapshot->FindInt("edge_count")) + " edges, " +
+                base::NumberToString(recording_.bytes()) + " file bytes";
+    } else {
+      const auto* profile = result->FindDict("profile");
+      if (!profile || !profile->FindList("nodes") || !profile->FindList("samples") ||
+          !profile->FindDouble("startTime") || !profile->FindDouble("endTime"))
+        return Fail("recording_failed");
+      auto json = base::WriteJson(*profile);
+      if (!json || !recording_.Append(*json))
+        return Fail("recording_failed");
+      summary = "CPU profile · " +
+                base::NumberToString(profile->FindList("samples")->size()) +
+                " samples, " + base::NumberToString(profile->FindList("nodes")->size()) +
+                " call tree nodes in " +
+                base::NumberToString(args_.FindInt("seconds").value()) + " seconds";
+    }
+    value_ = base::Value(base::DictValue().Set("summary", summary));
+    Stop(true);
+  }
+
+  void RecordingMessage(std::string_view message) {
+    scoped_refptr<Work> hold(this);
+    if (recording_failed_)
+      return;
+    auto reject = [&](std::string reason) {
+      recording_failed_ = true;
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(&Work::Fail, weak_.GetWeakPtr(), std::move(reason)));
+    };
+    const bool heap = command_ == "heap_snapshot";
+    if (message.size() > (heap ? 8 : 32) * 1024 * 1024)
+      return reject("too_large");
+    auto data = base::JSONReader::ReadDict(message, base::JSON_PARSE_RFC);
+    if (!data || data->Find("sessionId"))
+      return reject("recording_failed");
+    if (data->Find("id")) {
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(&Work::Response, weak_.GetWeakPtr(),
+                                    std::move(*data)));
+      return;
+    }
+    auto* method = data->FindString("method");
+    if (!method || *method != "HeapProfiler.addHeapSnapshotChunk")
+      return;
+    auto* chunk = data->FindStringByDottedPath("params.chunk");
+    if (!heap || expected_ != kFinishRecording || !chunk || chunk->empty())
+      return reject("recording_failed");
+    if (!Approved() || stopped_)
+      return reject("denied");
+    if (!Exclusive())
+      return reject("shared_renderer");
+    if (chunk->size() > recording_.remaining())
+      return reject("too_large");
+    if (!recording_.Append(*chunk))
+      return reject("recording_failed");
+  }
 
   bool MustFinishEffect() const {
     return (pending_effect_ == kDown || pending_effect_ == kUp) && host_ &&
@@ -566,7 +701,7 @@ class Work final : public content::DevToolsAgentHostClient,
   bool MayAttachToRenderFrameHost(content::RenderFrameHost* frame) override {
     return frame == document_.AsRenderFrameHostIfValid() && Live();
   }
-  bool IsTrusted() override { return false; }
+  bool IsTrusted() override { return Recording(); }
   bool MayReadLocalFiles() override { return false; }
   bool MayWriteLocalFiles() override { return false; }
   bool AllowUnsafeOperations() override { return false; }
@@ -602,6 +737,11 @@ class Work final : public content::DevToolsAgentHostClient,
       return;
     if (!host_ || (id == kUp ? !SameDocument() : !Approved()) || stopped_)
       return Stop(false);
+    if (Recording()) {
+      if (!Exclusive())
+        return Fail("shared_renderer");
+      expected_ = id;
+    }
     base::DictValue message;
     message.Set("id", id);
     message.Set("method", method);
@@ -620,6 +760,8 @@ class Work final : public content::DevToolsAgentHostClient,
     if (stopped_ || host != host_.get())
       return;
     auto message = base::as_string_view(bytes);
+    if (Recording())
+      return RecordingMessage(message);
     if (Sampling()) {
       if (sample_failed_)
         return;
@@ -716,7 +858,8 @@ class Work final : public content::DevToolsAgentHostClient,
     params.Set("timeout", 1000);
     scoped_refptr<Work> hold(this);
     Send(3, "Runtime.evaluate", std::move(params));
-    acted_ = !stopped_ && command_ != "evaluate" && command_ != "capture_element";
+    acted_ = !stopped_ && command_ != "evaluate" && command_ != "capture_element" &&
+             command_ != "page_memory";
   }
 
   void Response(base::DictValue data) {
@@ -740,6 +883,36 @@ class Work final : public content::DevToolsAgentHostClient,
     if (!(acted_ && id == 3 && !strict_document_) && (!Approved() || stopped_))
       return Stop(false);
     const auto* result = data.FindDict("result");
+    if (Recording()) {
+      if (!recording_failed_)
+        RecordingResponse(id, result);
+      return;
+    }
+    if (command_ == "page_memory" && id == kEnableCounters) {
+      if (!result || !Exclusive())
+        return Stop(true);
+      return Send(kCounters, "Performance.getMetrics", {});
+    }
+    if (command_ == "page_memory" && id == kCounters) {
+      auto* counts = value_.is_dict() ? value_.GetDict().FindDict("value") : nullptr;
+      if (!counts)
+        return Stop(false);
+      const auto* metrics = result ? result->FindList("metrics") : nullptr;
+      if (metrics && Exclusive()) {
+        for (const auto& metric : *metrics) {
+          const auto* entry = metric.GetIfDict();
+          const auto* name = entry ? entry->FindString("name") : nullptr;
+          if (!name || *name != "JSEventListeners")
+            continue;
+          const auto count = entry->FindDouble("value");
+          if (count && *count >= 0 && *count <= std::numeric_limits<int>::max() &&
+              static_cast<int>(*count) == *count)
+            counts->Set("listeners", static_cast<int>(*count));
+          break;
+        }
+      }
+      return Stop(true);
+    }
     if (id >= 10) {
       size_t index = id - 10;
       if (!bodies_ || index >= rows_.size() || !counts_.reading)
@@ -819,6 +992,17 @@ class Work final : public content::DevToolsAgentHostClient,
       const auto* object = result->FindDict("result");
       if (!object)
         return Stop(false);
+      if (command_ == "page_memory") {
+        auto elements = object->FindInt("value");
+        if (!elements || *elements < 0)
+          return Fail("page_error");
+        base::DictValue counts;
+        counts.Set("elements", *elements);
+        value_ = base::Value(base::DictValue().Set("value", std::move(counts)));
+        if (Exclusive())
+          return Send(kEnableCounters, "Performance.enable", {});
+        return Stop(true);
+      }
       if (command_ != "evaluate") {
         const auto* value = object->FindDict("value");
         if (value && (value->FindDict("matches") || command_ == "list_elements")) {
@@ -1022,6 +1206,9 @@ class Work final : public content::DevToolsAgentHostClient,
   double started_ = 0;
   std::string error_ = "denied";
   Reply reply_;
+  AgentRecording recording_;
+  int expected_ = 0;
+  bool recording_failed_ = false;
   scoped_refptr<Host> host_;
   base::CallbackListSubscription detach_;
   base::CallbackListSubscription discard_;
@@ -1103,7 +1290,7 @@ AC_ENGINE_CALL(ac_agent_document_v1) {
   call.TakeReply().Send(base::DictValue().Set("document", stamp));
 }
 
-extern "C" AC_ENGINE_EXPORT void ac_agent_tools_v2(
+static void StartAgentTool(std::optional<int> recording_fd,
     const char* profile_dir, const char* args_json, int remaining_ms,
     ac_agent_current_t current, ac_engine_reply_t reply, void* context) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
@@ -1129,6 +1316,14 @@ extern "C" AC_ENGINE_EXPORT void ac_agent_tools_v2(
                            args->FindBool("include_bodies").value_or(false),
                            args->Find("position") != nullptr))
     return call.TakeReply().Error("denied");
+  const bool heap = call.String("command") == "heap_snapshot";
+  const bool cpu = call.String("command") == "cpu_profile";
+  if (recording_fd.has_value() != (heap || cpu))
+    return call.TakeReply().Error("denied");
+  if (((heap || call.String("command") == "page_memory") && !args->empty()) ||
+      (cpu && (args->size() != 1 || args->FindInt("seconds").value_or(0) < 1 ||
+               args->FindInt("seconds").value_or(0) > 25)))
+    return call.TakeReply().Error("invalid_arguments");
   if (remaining_ms <= 0)
     return call.TakeReply().Error("timeout");
   if (solara::Running().size() >= 8)
@@ -1148,9 +1343,21 @@ extern "C" AC_ENGINE_EXPORT void ac_agent_tools_v2(
   auto deadline = began + base::Milliseconds(std::min(
       remaining_ms, solara::AgentDeadlineMs(call.String("command"))));
   auto work = base::MakeRefCounted<solara::Work>(tab, call, deadline, current,
-                                               context);
+                                               context, recording_fd.value_or(-1));
   solara::Running().emplace(lease, work);
   work->Admit();
+}
+
+extern "C" AC_ENGINE_EXPORT void ac_agent_tools_v2(
+    const char* profile_dir, const char* args_json, int remaining_ms,
+    ac_agent_current_t current, ac_engine_reply_t reply, void* context) {
+  StartAgentTool(std::nullopt, profile_dir, args_json, remaining_ms, current, reply, context);
+}
+
+extern "C" AC_ENGINE_EXPORT void ac_agent_record_v1(
+    int fd, const char* profile_dir, const char* args_json, int remaining_ms,
+    ac_agent_current_t current, ac_engine_reply_t reply, void* context) {
+  StartAgentTool(fd, profile_dir, args_json, remaining_ms, current, reply, context);
 }
 
 extern "C" AC_ENGINE_EXPORT void ac_agent_cancel_v1(const char* lease) {

@@ -160,6 +160,13 @@ AC_ENGINE_EXPORT void ac_agent_tools_v2(const char* profile_dir,
                                         ac_agent_current_t current,
                                         ac_engine_reply_t reply,
                                         void* context);
+AC_ENGINE_EXPORT void ac_agent_record_v1(int fd,
+                                         const char* profile_dir,
+                                         const char* args_json,
+                                         int remaining_ms,
+                                         ac_agent_current_t current,
+                                         ac_engine_reply_t reply,
+                                         void* context);
 AC_ENGINE_EXPORT void ac_agent_cancel_v1(const char* lease);
 
 typedef int (*ac_engine_abi_version_t)(void);

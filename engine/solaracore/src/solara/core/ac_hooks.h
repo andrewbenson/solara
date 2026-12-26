@@ -71,6 +71,8 @@ namespace web_app {
 class AppBrowserController;
 }
 
+inline constexpr char kBundledContentBlockerId[] = "fajbdaomknpkicfjcpipdmcpoamdmilh";
+
 extern bool g_solara_embedder;
 
 extern bool (*g_solara_bind_tab_badge)(

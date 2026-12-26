@@ -1,4 +1,5 @@
 import base64
+from contextlib import ExitStack
 import json
 import os
 import re
@@ -129,12 +130,14 @@ def wire_name(name, arguments):
     return "elements." + name if any(s.startswith(("@", "label=", "text=")) for s in selectors) else name
 
 
-def call(name, arguments, root, *, raycast=False, timeout=PROTOCOL["timeoutSeconds"]):
+def call(name, arguments, root, *, raycast=False, save_recording=None, timeout=PROTOCOL["timeoutSeconds"]):
     if name not in TABLE or not isinstance(arguments, dict):
         raise ControlError("invalid_arguments")
     try:
         validate(arguments, TABLE[name]["inputSchema"])
         if name == "new_window" and arguments.get("private") and "profile" in arguments:
+            raise ValueError()
+        if name == "performance" and arguments.get("reload") and "seconds" in arguments:
             raise ValueError()
         if name == "print_pdf" and not 0 <= arguments.get("last", 20) - arguments.get("first", 1) < 20:
             raise ValueError()
@@ -157,12 +160,22 @@ def call(name, arguments, root, *, raycast=False, timeout=PROTOCOL["timeoutSecon
             raise ControlError("invalid_arguments") from None
         if len(body) > PROTOCOL["maxRequestBytes"]:
             raise ControlError("too_large")
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        with ExitStack() as stack, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
             conn.settimeout(remaining(deadline))
             conn.connect(path)
             conn.settimeout(remaining(deadline))
             conn.sendall(struct.pack(">I", len(body)) + body)
-            size, = struct.unpack(">I", receive(conn, 4, deadline, wait_header=name == "wait_tab"))
+            if save_recording:
+                conn.settimeout(remaining(deadline))
+                header, descriptors, flags, _ = socket.recv_fds(conn, 4, 1)
+                for fd in descriptors:
+                    stack.callback(os.close, fd)
+                if flags & socket.MSG_CTRUNC or not header:
+                    raise ControlError("protocol")
+                header += receive(conn, 4 - len(header), deadline)
+            else:
+                header = receive(conn, 4, deadline, wait_header=name == "wait_tab")
+            size, = struct.unpack(">I", header)
             if not 0 < size <= PROTOCOL["maxResponseBytes"]:
                 raise ControlError("protocol")
             try:
@@ -208,6 +221,10 @@ def call(name, arguments, root, *, raycast=False, timeout=PROTOCOL["timeoutSecon
                             raise ControlError("protocol")
                         if field in row and field.endswith("Body") and len(row[field].encode()) > 262144:
                             raise ControlError("protocol")
+            if save_recording:
+                if len(descriptors) != 1 or name not in ("heap_snapshot", "cpu_profile"):
+                    raise ControlError("protocol")
+                save_recording(descriptors[0])
             return result
     except TimeoutError:
         raise ControlError("timeout") from None

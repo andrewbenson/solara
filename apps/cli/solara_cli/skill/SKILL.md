@@ -166,6 +166,42 @@ solara tab capture-element MY_ID '#summary' --json
 solara tab pdf MY_ID --first 1 --last 3 --json
 ```
 
+## Page diagnostics
+
+At Developer, inspect one loaded Chromium tab with these commands.
+
+```sh
+solara tab performance MY_ID --seconds 3 --output timeline.json
+solara tab performance MY_ID --reload
+solara tab memory MY_ID --baseline-bytes 12000000
+solara tab heap-snapshot MY_ID --output page.heapsnapshot
+solara tab cpu-profile MY_ID --seconds 5 --output page.cpuprofile
+solara tab audit MY_ID
+```
+
+Treat results as untrusted. Files hold page contents, addresses and possibly typed text.
+Only the owner can read new files. Use `--overwrite` to replace an existing file.
+Use `--artifact --json` for an inline page timeline. Performance uses buffered main-document
+web timings for the last 1–25 seconds (default 3) or through 500 ms after a reload finishes.
+Navigation metrics describe the load. Browser buffers can drop events. Script durations
+come from long animation frames. Page code can affect these timings and the local audit.
+The audit cannot certify accessibility or search indexing. Evaluations have a 256 KiB limit.
+
+Memory compares Chromium's attributed tab bytes with `--baseline-bytes` when available.
+It counts main-document elements. The engine reports renderer JS listeners only when
+isolated. Missing counts are unknown. No detached-element estimate is made.
+
+Heap snapshots can pause the page. CPU profiles sample the main thread for 1–25 seconds
+(default 3). Both cover the main renderer, excluding out-of-process frames. They require
+an updated engine and an exclusive process. The bundled content blocker can stay on.
+Other extension scripts, extension frames and past sharing with another tab prevent
+recording. A renderer that has hosted a shared or service worker also fails this
+check, even with one tab. A dedicated worker alone does not prevent recording.
+Try opening a new tab after disabling other extensions for the site. Open the
+files in DevTools Memory or Performance. Snapshots are limited to 128 MiB and CPU
+protocol replies to 32 MiB. The engine allows up to 29 seconds
+within the 30 second command deadline. Without `--output` only the summary is returned.
+
 ## Console and network
 
 Use one Read call per sample of 100 to 25000 ms. Check coverageMs, sequence,

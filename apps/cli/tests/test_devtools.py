@@ -16,7 +16,7 @@ class PageTools(Peer):
         read = visible()
         act = visible(allow_actions=True)
         developer = visible(developer=True)
-        self.assertEqual(developer.keys() - act.keys(), {"evaluate", "emulate", "capture_page", "capture_element", "print_pdf"})
+        self.assertEqual(developer.keys() - act.keys(), {"performance", "page_memory", "heap_snapshot", "cpu_profile", "audit_page", "evaluate", "emulate", "capture_page", "capture_element", "print_pdf"})
         self.assertTrue({"console", "network", "list_elements"} <= read.keys())
         self.assertTrue({"back_tab", "forward_tab", "check_box", "uncheck_box", "scroll_page", "select_option"} <= act.keys() - read.keys())
         self.assertNotIn("probe_element", developer)

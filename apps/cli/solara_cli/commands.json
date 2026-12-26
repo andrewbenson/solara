@@ -1102,6 +1102,270 @@
     "developerArguments": ["include_bodies"]
   },
   {
+    "name": "performance",
+    "cli": "tab performance",
+    "socket": true,
+    "access": "developer",
+    "result": "diagnostic",
+    "title": "Record page performance",
+    "description": "Measure the main document for 1 to 25 seconds (default 3) or across a reload. Request artifact for a page timeline of buffered web timings. Files hold page contents, addresses and possibly typed text.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "target_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 25
+        },
+        "reload": {
+          "type": "boolean"
+        },
+        "artifact": {
+          "type": "boolean",
+          "description": "Include the recording in the JSON response."
+        }
+      },
+      "required": [
+        "target_id"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        },
+        "artifact": {
+          "x-maxJsonBytes": 262144
+        }
+      },
+      "required": [
+        "summary"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "Record page performance",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "fileExtension": ".json"
+  },
+  {
+    "name": "page_memory",
+    "cli": "tab memory",
+    "socket": true,
+    "access": "developer",
+    "result": "diagnostic",
+    "title": "Read page memory",
+    "description": "Read attributed tab bytes and main-document elements. Renderer listener counts require an exclusive renderer. Compare with a previous byte reading.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "target_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "baseline_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "Compare with a previous total in bytes."
+        }
+      },
+      "required": [
+        "target_id"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "elements": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "listeners": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        }
+      },
+      "required": [
+        "summary"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "Read page memory",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "heap_snapshot",
+    "cli": "tab heap-snapshot",
+    "socket": true,
+    "access": "developer",
+    "result": "diagnostic",
+    "title": "Take a V8 heap snapshot",
+    "description": "Capture the main renderer heap, including closures. This can pause the page. Requires an exclusive renderer. Files hold page contents, addresses and possibly typed text.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "target_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "target_id"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        }
+      },
+      "required": [
+        "summary"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "Take a V8 heap snapshot",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "fileExtension": ".heapsnapshot"
+  },
+  {
+    "name": "cpu_profile",
+    "cli": "tab cpu-profile",
+    "socket": true,
+    "access": "developer",
+    "result": "diagnostic",
+    "title": "Record a CPU profile",
+    "description": "Sample main-thread JavaScript for 1 to 25 seconds (default 3). Requires an exclusive renderer. Files hold page contents, addresses and possibly typed text.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "target_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 25
+        }
+      },
+      "required": [
+        "target_id"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        }
+      },
+      "required": [
+        "summary"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "Record a CPU profile",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "fileExtension": ".cpuprofile"
+  },
+  {
+    "name": "audit_page",
+    "cli": "tab audit",
+    "socket": true,
+    "access": "developer",
+    "result": "diagnostic",
+    "title": "Audit a page",
+    "description": "Check accessibility, best practices, search metadata and load speed locally in the main document.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "target_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "target_id"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        }
+      },
+      "required": [
+        "summary"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "Audit a page",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
     "name": "evaluate",
     "cli": "tab evaluate",
     "socket": true,

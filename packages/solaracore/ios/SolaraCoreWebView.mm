@@ -4230,6 +4230,21 @@ static NSString *LinkKeyAction(NSString *key) {
       ![[NSUUID alloc] initWithUUIDString:lease] || !current(window, profileId, createdAt, key))
     return completion(@"{\"error\":\"denied\"}");
   if (![document hasPrefix:@"agent5:"]) return completion(@"{\"error\":\"unsupported\"}");
+  auto record = (decltype(&ac_agent_record_v1))dlsym(RTLD_DEFAULT, "ac_agent_record_v1");
+  BOOL recording = [command isEqualToString:@"heap_snapshot"] || [command isEqualToString:@"cpu_profile"];
+  int descriptor = -1;
+  if (recording) {
+    if (!record) return completion(@"{\"error\":\"recording_unavailable\"}");
+    if (![level isEqualToString:@"developer"] || ![arguments[@"descriptor"] isKindOfClass:NSNumber.class])
+      return completion(@"{\"error\":\"denied\"}");
+    descriptor = [arguments[@"descriptor"] intValue];
+    NSMutableDictionary *options = [arguments mutableCopy];
+    [options removeObjectForKey:@"descriptor"];
+    arguments = options;
+  } else if (!record && [command isEqualToString:@"page_memory"]) {
+    command = @"evaluate";
+    arguments = @{@"expression": @"({elements:document.getElementsByTagName('*').length})"};
+  }
   NSDictionary *request = @{@"agentProtocol": @5, @"command": command, @"tabId": @(sessionId), @"level": level,
                             @"window": window, @"profileId": profileId, @"createdAt": @(createdAt),
                             @"tab": key, @"document": document, @"lease": lease, @"arguments": arguments};
@@ -4246,16 +4261,21 @@ static NSString *LinkKeyAction(NSString *key) {
            createdAt == birth && [key isEqualToString:k] && current(w, p, birth, k);
   };
   BOOL sample = [command isEqualToString:@"console"] || [command isEqualToString:@"network"];
-  double left = MIN(remainingMillis, sample ? 29000 : 15000) - std::ceil((CACurrentMediaTime() - began) * 1000);
+  double left = MIN(remainingMillis, (sample || recording) ? 29000 : 15000) - std::ceil((CACurrentMediaTime() - began) * 1000);
   if (left <= 0) return completion(@"{\"error\":\"timeout\"}");
-  start(tab.profile.path.UTF8String, json.UTF8String, static_cast<int>(left),
-        [](void *context, const char *w, const char *p, double birth, const char *k) -> int {
+  ac_agent_current_t check = [](void *context, const char *w, const char *p, double birth, const char *k) -> int {
           ACAgentCall *active = (__bridge ACAgentCall *)context;
           return active.current(@(w), @(p), birth, @(k));
-        }, [](void *context, const char *result) {
+        };
+  ac_engine_reply_t answer = [](void *context, const char *result) {
           ACAgentCall *active = (__bridge_transfer ACAgentCall *)context;
           active.completion(result ? @(result) : @"{}");
-        }, (__bridge_retained void *)call);
+        };
+  void *context = (__bridge_retained void *)call;
+  if (recording)
+    record(descriptor, tab.profile.path.UTF8String, json.UTF8String, static_cast<int>(left), check, answer, context);
+  else
+    start(tab.profile.path.UTF8String, json.UTF8String, static_cast<int>(left), check, answer, context);
 }
 
 + (void)cancelAgentTool:(NSString *)lease {

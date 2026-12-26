@@ -4,7 +4,7 @@ import re
 import sys
 from urllib.parse import urlsplit
 
-from solara_cli import commands, control, inventory, sidebar, tab_memory, terminal
+from solara_cli import commands, control, diagnostics, inventory, sidebar, tab_memory, terminal
 from solara_cli.endpoint import data_root
 
 RAYCAST = {"search_history", "list_bookmarks", "list_tabs", "list_profiles", "activate_tab", "close_tab", "reload_tab", "switch_profile", "open_tab", "new_window",
@@ -63,6 +63,8 @@ def generated_parser(actions, groups, existing, row):
     parser = actions.add_parser(words[-1], help=row["title"], description=row["description"], allow_abbrev=False)
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--data-dir", metavar="DIR")
+    if "fileExtension" in row:
+        diagnostics.options(parser, row)
     schema = row["inputSchema"]
     for key, field in schema["properties"].items():
         if (row["name"], key) in (("run_command", "name"), ("reopen_tabs", "count")):
@@ -89,7 +91,7 @@ def generated_parser(actions, groups, existing, row):
             options["action"] = "store_true"
             if key in row.get("localArguments", ()):
                 options.update(default=None, help=field["description"])
-            if key == "append":
+            if key in ("append", "artifact"):
                 options["default"] = None
         elif field["type"] == "array":
             options["nargs"] = "+"
@@ -197,6 +199,8 @@ def check_listing(result, sections):
 
 
 def format_result(kind, result, args):
+    if kind == "diagnostic":
+        return "Untrusted page data\n" + result["summary"]
     if kind == "power":
         return format_power(result)
     if kind == "elements":
@@ -341,7 +345,21 @@ def run_once(args):
             raise control.ControlError("denied")
         if args.raycast and name in ("delete_group", "close_duplicates", "sleep_idle") and args.apply and "preview" not in arguments:
             raise control.ControlError("denied")
-        result = control.call(name, arguments, data_root(args.data_dir), raycast=args.raycast)
+        if "fileExtension" in row:
+            try:
+                diagnostics.prepare(args, arguments)
+            except (OSError, ValueError, RecursionError):
+                raise control.ControlError("invalid_arguments", "Check the output path and recording options.") from None
+        recording = name in ("heap_snapshot", "cpu_profile") and args.output
+        if recording:
+            result = control.call(name, arguments, data_root(args.data_dir), save_recording=lambda fd: diagnostics.export(args, fd))
+        else:
+            result = control.call(name, arguments, data_root(args.data_dir), raycast=args.raycast)
+        if name == "performance" and args.output:
+            try:
+                diagnostics.save(args, result)
+            except (OSError, ValueError):
+                raise control.ControlError("invalid_arguments", "Could not save the recording. Check the destination and --overwrite.") from None
         try:
             text = format_result(row["result"], result, args)
         except (KeyError, TypeError, AttributeError, ValueError):

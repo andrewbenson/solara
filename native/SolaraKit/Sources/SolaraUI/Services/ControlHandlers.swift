@@ -12,14 +12,14 @@ enum ControlHandler: String, CaseIterable {
   case list_bookmarks, add_bookmark, move_bookmark, rename_bookmark, remove_bookmark
   case list_downloads, open_download, reveal_download, pause_download, resume_download, cancel_download
   case list_elements, back_tab, forward_tab, select_option, check_box, uncheck_box, scroll_page
-  case wait_tab, click, type_text, fill_form, console, network, evaluate, emulate, capture_page, capture_element, print_pdf, send_keys, send_mouse
+  case wait_tab, click, type_text, fill_form, console, network, evaluate, emulate, performance, page_memory, heap_snapshot, cpu_profile, audit_page, capture_page, capture_element, print_pdf, send_keys, send_mouse
   case scripts_test, scripts_install, scripts_uninstall, scripts_list
   case config_get, config_list, config_set, bug
 
   var pageTool: Bool {
     switch self {
     case .list_elements, .back_tab, .forward_tab, .select_option, .check_box, .uncheck_box, .scroll_page,
-      .wait_tab, .click, .type_text, .fill_form, .console, .network, .evaluate, .emulate, .capture_page, .capture_element, .print_pdf, .send_keys, .send_mouse: true
+      .wait_tab, .click, .type_text, .fill_form, .console, .network, .evaluate, .emulate, .performance, .page_memory, .heap_snapshot, .cpu_profile, .audit_page, .capture_page, .capture_element, .print_pdf, .send_keys, .send_mouse: true
     default: false
     }
   }
@@ -32,7 +32,7 @@ enum ControlHandler: String, CaseIterable {
     switch self {
     case .scripts_uninstall: .off
     case .scripts_list: .read
-    case .scripts_test, .scripts_install, .evaluate, .emulate, .capture_page, .capture_element, .print_pdf, .send_keys, .send_mouse: .developer
+    case .scripts_test, .scripts_install, .evaluate, .emulate, .performance, .page_memory, .heap_snapshot, .cpu_profile, .audit_page, .capture_page, .capture_element, .print_pdf, .send_keys, .send_mouse: .developer
     case .list_elements, .wait_tab, .console, .network, .current_url, .current_text, .power, .list_tabs, .list_windows, .list_profiles, .list_sidebar, .list_pins, .search_history, .find,
       .read_tab, .screenshot_tab, .list_bookmarks, .list_downloads, .config_get, .config_list, .bug: .read
     default: .act
@@ -132,7 +132,7 @@ struct ControlPlan {
       profiles = [profile]
       return .commands([Command("createWindow", [["small": true, "url": url, "profileId": .string(profile), "background": .bool(!wantsFocus)]])], nil)
     case .current_url, .current_text, .read_tab, .screenshot_tab, .list_elements, .back_tab, .forward_tab, .select_option, .check_box, .uncheck_box, .scroll_page,
-      .wait_tab, .click, .type_text, .fill_form, .console, .network, .evaluate, .emulate, .capture_page, .capture_element, .print_pdf, .send_keys, .send_mouse:
+      .wait_tab, .click, .type_text, .fill_form, .console, .network, .evaluate, .emulate, .performance, .page_memory, .heap_snapshot, .cpu_profile, .audit_page, .capture_page, .capture_element, .print_pdf, .send_keys, .send_mouse:
       if handler.pageTool && id.isEmpty { throw ControlRefusal.invalid_arguments }
       if !id.isEmpty {
         let target = try tab(id)

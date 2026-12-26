@@ -105,7 +105,12 @@ class Catalog(unittest.TestCase):
         self.assertEqual(page_tools, catalog)
         policy = (root / "engine/chromium/src/chrome/browser/solara/ac_agent_policy.cc").read_text()
         allows = policy.split("bool AgentAllows(")[1].split("\n}")[0]
-        self.assertEqual(set(re.findall(r'command == "(\w+)"', allows)), catalog - {"wait_tab"} | {"probe_element", "protected_viewport"})
+        diagnostics = {"performance", "page_memory", "heap_snapshot", "cpu_profile", "audit_page"}
+        socket = (swift / "Sources/SolaraUI/Services/ControlSocket.swift").read_text()
+        routing = socket.split(".contains(handler) {\n            try diagnose(")[0].split("if [")[-1]
+        self.assertEqual(set(re.findall(r"\.(\w+)", routing)), diagnostics)
+        self.assertIn('recording || reading ? request.command : "evaluate"', socket.split("private func diagnose(")[1].split("private func startWait(")[0])
+        self.assertEqual(set(re.findall(r'command == "(\w+)"', allows)), catalog - {"performance", "audit_page", "wait_tab"} | {"probe_element", "protected_viewport"})
         tests = (swift / "Tests/SolaraUITests/MCPTests.swift").read_text()
         for level, options in [("read", {}), ("act", {"allow_actions": True}), ("developer", {"developer": True})]:
             tools = commands.tools(**options)

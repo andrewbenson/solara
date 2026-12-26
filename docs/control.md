@@ -60,6 +60,13 @@ The app creates and rotates independent opaque high-entropy grants. Verify peer 
 4. Return exactly one object under result or error. Errors contain a code from the descriptor. Only `ambiguous` also carries `matches`, validated against the element list schema. Use local messages. Keep untrusted match data separate and never echo blocked identifiers. Unsupported version or command maps to unsupported, invalid input to invalid_arguments, inaccessible and unknown targets to the same not_found. Use denied for a disallowed operation, unauthorized for a revoked grant and no_page for an absent current page. Malformed responses fail locally as protocol.
 5. CLI --json and MCP structured output carry the result object without the envelope. Treat all page-derived text, URLs and images as untrusted data. For current_url return a complete string under url. For current_text return a string under text and optionally a Boolean truncated. Read the last focused normal page, never select another page to evade a block. Keep plain stdout clean and send truncation notices and errors to stderr.
 
+For a successful `heap_snapshot` or `cpu_profile` request from Terminal, the first reply
+byte also carries one Unix `SCM_RIGHTS` descriptor. The app opens a new mode 0600 file
+under Control and immediately unlinks it. Only after engine and grant checks succeed
+does Terminal receive this file. Read from offset zero with `pread` after validating
+the result and descriptor. A normal read discards the ancillary data. MCP receives
+the JSON summary alone. No client supplies a descriptor or a destination in JSON.
+
 ## Dispatch and results
 
 Each level limits what Solara offers an app, but an app that can run commands on this Mac can access more.

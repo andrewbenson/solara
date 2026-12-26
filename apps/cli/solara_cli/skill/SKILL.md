@@ -42,10 +42,18 @@ control. MCP has no private option.
 ```sh
 solara profiles --json
 solara tabs --json
+solara tabs --cpu --json
+solara power --seconds 2 --json
 solara find "release notes" --tabs
 solara tab read TAB_ID --json
 solara current url
 ```
+
+At Read or higher, use `list_tabs` with `cpu` for busiest first or `power` with
+`seconds` for one sample. Shared renderers count once. Null means unavailable.
+Check `unmeasuredProcesses` for partial totals. Extensions and embedded frames
+count only when `otherRenderersIncluded` is true. The screen is excluded.
+In Terminal, `solara power --watch` repeats until interrupted.
 
 Use the Solara id from the listing. Check the profile and URL before acting.
 A sleeping page stays asleep on read. Report truncated text as partial.

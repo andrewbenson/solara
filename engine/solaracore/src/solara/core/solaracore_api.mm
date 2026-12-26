@@ -2989,6 +2989,16 @@ TabSharingInfoBarDelegate* TabSharingDelegateFor(content::WebContents* contents,
                    : nil;
 }
 
+- (int)rendererPID {
+  if (!_contents || _contents->IsBeingDestroyed() || _contents->WasDiscarded())
+    return 0;
+  auto* frame = _contents->GetPrimaryMainFrame();
+  if (!frame || !frame->IsActive() || !frame->IsRenderFrameLive())
+    return 0;
+  const auto& process = frame->GetProcess()->GetProcess();
+  return process.IsValid() ? process.Pid() : 0;
+}
+
 - (int)tabId {
   return _contents ? sessions::SessionTabHelper::IdForTab(_contents).id() : -1;
 }

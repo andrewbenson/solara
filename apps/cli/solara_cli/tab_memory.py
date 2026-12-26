@@ -49,13 +49,15 @@ def host_first(url):
     return url
 
 
-def table(rows, full=False):
+def table(rows, full=False, *, cpu=False):
     width = max(1, shutil.get_terminal_size((100, 24)).columns)
-    ordered = sorted(rows, key=lambda row: row["bytes"] if row["bytes"] is not None else -1, reverse=True)
-    values = [("Memory", "Title", "URL", "Profile")]
+    key = "cpuPercent" if cpu else "bytes"
+    ordered = sorted(rows, key=lambda row: row[key] if row[key] is not None else -1, reverse=True)
+    values = [("CPU" if cpu else "Memory", "Title", "URL", "Profile")]
     values.extend(
         (
-            "—" if row["discarded"] else "?" if row["bytes"] is None else memory(row["bytes"]),
+            "—" if row["discarded"] else "?" if row[key] is None else
+            f"{row[key]:.1f}%" if cpu else memory(row[key]),
             clean(row["title"]),
             clean(row["url"]) if full else clean(host_first(row["url"])),
             clean(row["profile"]),
@@ -75,6 +77,8 @@ def table(rows, full=False):
         cells = [shorten(value, size) for value, size in zip(row, widths)]
         line = "  ".join(value + " " * (size - cell_width(value)) for value, size in zip(cells, widths)).rstrip()
         lines.append(line if full else shorten(line, width))
+    if cpu:
+        return "\n".join(lines)
     total = sum(row["bytes"] or 0 for row in rows)
     asleep = sum(row["discarded"] for row in rows)
     unknown = sum(row["bytes"] is None and not row["discarded"] for row in rows)

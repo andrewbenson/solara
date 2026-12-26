@@ -76,6 +76,12 @@ def entries(parser, path="", summary="Show help or print the version"):
     yield escape((summary[:1].upper() + summary[1:]).rstrip(".") + ".")
     if path == "window new":
         yield escape("--private: " + commands.TABLE["new_window"]["inputSchema"]["properties"]["private"]["description"])
+    if path in ("power", "tabs"):
+        row = commands.TABLE[parser.get_default("control_command")]
+        yield escape(row["description"])
+        for key, field in row["inputSchema"]["properties"].items():
+            if "description" in field:
+                yield escape("--" + key + " " + field["description"])
     if path in ("bookmarks", "pins", "sidebar", "tab elements", "tab back", "tab forward", "tab select", "tab check",
                 "tab uncheck", "tab scroll", "tab click", "tab fill-form", "tab wait", "tab type", "tab evaluate", "tab console", "tab network", "tab capture-page", "tab capture-element", "tab pdf", "tab keys", "tab mouse"):
         yield escape(parser.description)

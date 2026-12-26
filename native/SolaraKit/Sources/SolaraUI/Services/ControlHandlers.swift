@@ -5,7 +5,7 @@ import SolaraOmnibox
 import SolaraStore
 
 enum ControlHandler: String, CaseIterable {
-  case current_url, current_text, list_tabs, list_windows, list_profiles, list_sidebar, list_pins, search_history, find
+  case current_url, current_text, power, list_tabs, list_windows, list_profiles, list_sidebar, list_pins, search_history, find
   case read_tab, screenshot_tab, open_tab, navigate_tab, activate_tab, close_tab, reload_tab, duplicate_tab, mute_tab, sleep_tab
   case pin_tab, unpin_tab, close_duplicates, sleep_idle, new_window, close_window, move_tab, switch_profile, sidebar_edit, delete_group, delete_folder
   case list_bookmarks, add_bookmark, move_bookmark, rename_bookmark, remove_bookmark
@@ -32,7 +32,7 @@ enum ControlHandler: String, CaseIterable {
     case .scripts_uninstall: .off
     case .scripts_list: .read
     case .scripts_test, .scripts_install, .evaluate, .emulate, .capture_page, .capture_element, .print_pdf, .send_keys, .send_mouse: .developer
-    case .list_elements, .wait_tab, .console, .network, .current_url, .current_text, .list_tabs, .list_windows, .list_profiles, .list_sidebar, .list_pins, .search_history, .find,
+    case .list_elements, .wait_tab, .console, .network, .current_url, .current_text, .power, .list_tabs, .list_windows, .list_profiles, .list_sidebar, .list_pins, .search_history, .find,
       .read_tab, .screenshot_tab, .list_bookmarks, .list_downloads, .config_get, .config_list, .bug: .read
     default: .act
     }
@@ -113,7 +113,8 @@ struct ControlPlan {
       let page = try ControlPage(state, tabID: id.isEmpty ? nil : id)
       profiles.insert(page.profile.id)
       return .page(page)
-    case .list_tabs, .list_windows, .list_profiles, .list_sidebar, .list_pins, .search_history, .find:
+    case .power, .list_tabs, .list_windows, .list_profiles, .list_sidebar, .list_pins, .search_history, .find:
+      guard args["memory"] != true || args["cpu"] != true else { throw ControlRefusal.invalid_arguments }
       guard args["awake"] != true || args["asleep"] != true else { throw ControlRefusal.invalid_arguments }
       profiles = try selector().map { [$0] } ?? available
       return .listing(profiles, blockedCount)

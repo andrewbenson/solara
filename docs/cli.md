@@ -172,6 +172,26 @@ Developer requires separate approval for the app and profile. Page JavaScript ca
   Private tabs have no copy action. A selection copies one ID per line.
 - `solara tabs --memory [--full] [--json]` adds available memory readings. The table shows sleeping tabs as
   `—` and unavailable readings as `?`. JSON keeps the Solara ID and exact byte counts.
+- `solara tabs --cpu [--full] [--json]` samples Chromium page CPU for one second, busiest first.
+  One core is 100%. Chromium estimates each page's share of a shared renderer, so a quiet
+  tab may receive some CPU time from a busy neighbor. The same filters and Read grants apply as for memory. Sleeping tabs show
+  `—`, missing readings show `?`, and both have a null `cpuPercent`. MCP uses `list_tabs` with `cpu`.
+- `solara power [--seconds N] [--watch] [--json]` averages macOS CPU energy over 2 seconds
+  by default (0.25 to 25). Watch repeats until interrupted, printing one JSON object per sample.
+  The MCP `power` tool takes a single sample. The screen is excluded. This is CPU energy,
+  not a battery discharge estimate. App and helper readings cover shared browser services.
+  Tab readings cover visible, awake main-frame renderers. Tabs sharing a renderer appear
+  together, heaviest first. Hidden tabs are never named and mixed-access groups are unmeasured.
+  Text rounds to whole mW and uses W above 1000 mW. JSON keeps readings in mW.
+  An unchanged positive energy count means idle (0 mW). A missing, zero or reset count,
+  a reused process ID or sleep makes a reading unavailable (null).
+  The total requires an app reading and adds only measured processes. `unmeasuredProcesses`
+  counts distinct visible child process IDs skipped across the two reads, including both
+  sides of a renderer switch. Tabs without an ID for their renderer show as unavailable.
+  Extensions and embedded frames share one anonymous line (`otherRenderersMW`). With a
+  private window, a blocked profile or incomplete tab mapping, `otherRenderersIncluded`
+  is false and these renderers are omitted from the breakdown, total and skipped count.
+  Older engines without renderer IDs can still report app and helper power.
 - `solara find QUERY [--tabs] [--pins] [--history] [--profile ID|NAME] [--days N] [--limit N] [--json]`
   searches tab titles/URLs, pinned tabs and browsing history. No source flags selects all three; explicit flags
   select their union. Matching is literal and case-insensitive. JSON rows carry `source` (`tab`, `pin` or

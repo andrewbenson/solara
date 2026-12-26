@@ -59,6 +59,8 @@ public final class ControlSocket {
   public var changed: (BrowserState, BrowserState, String?) -> Void = { _, _, _ in }
   public var developerPicture: (String, @escaping @MainActor (Data?) -> Void) -> Void = { _, done in done(nil) }
   public var history: (String) -> [HistoryEntry] = { _ in [] }
+  public var cpu: ([String], @escaping @MainActor ([String: TabCPUSample]) -> Void) -> Void = { _, done in done([:]) }
+  public var renderers: () -> [String: pid_t] = { [:] }
   public var memory: ([String], @escaping @MainActor ([String: Double]) -> Void) -> Void = { _, done in done([:]) }
   private let instance = UUID().uuidString
   public var update: (String, String?) -> JSONObject = { _, _ in ["status": "unavailable"] }
@@ -449,6 +451,34 @@ public final class ControlSocket {
         }
       case .listing(let ids, let blocked):
         let result = try plan.listing(ids, blocked: blocked, history: history)
+        if let tabs = result["tabs"]?.array, handler == .power || request.arguments["cpu"] == true {
+          let awake = tabs.filter { $0["asleep"] == false }
+          let targets = awake.compactMap { $0["id"]?.string }
+          c.allowed = {
+            guard let state = authorizedState(true) else { return false }
+            return targets.allSatisfy { id in
+              guard let tab = state.tabs[id] else { return true }
+              return tab.profileId == snapshot.tabs[id]?.profileId && state.windows[tab.windowId]?.incognito == false
+            }
+          }
+          if handler == .power {
+            let visible = Set(targets)
+            func hasHiddenPages(_ state: BrowserState) -> Bool {
+              blocked > 0 || state.windows.values.contains(where: \.incognito)
+                || state.profiles.keys.contains { !Ids.isIncognitoProfile($0) && !ids.contains($0) }
+            }
+            let first = PowerSample.read(renderers(), visible: visible, hasHiddenPages: hasHiddenPages(snapshot))
+            let seconds = request.arguments["seconds"]?.number ?? 2
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self, weak c] in
+              guard let self, let c, c.allowed(), let state = self.state() else { return }
+              let last = PowerSample.read(self.renderers(), visible: visible, hasHiddenPages: hasHiddenPages(state))
+              self.reply(request.id, c, result: last.report(since: first, tabs: awake, blocked: blocked))
+            }
+          } else {
+            sampleCPU(request.id, c, tabs: tabs, ids: targets, blocked: blocked)
+          }
+          return
+        }
         guard request.arguments["memory"] == true, let tabs = result["tabs"]?.array else {
           reply(request.id, c, result: result)
           return
@@ -763,6 +793,27 @@ public final class ControlSocket {
           result["title"] = .string(String((self.state()?.tabs[page.id]?.title ?? "").unicodeScalars.prefix(4096)))
         }
         self.reply(request.id, c, result: .object(result))
+      }
+    }
+  }
+
+  private func sampleCPU(_ id: String, _ c: Connection, tabs: [JSONValue], ids: [String], blocked: Int) {
+    let clock = ResourceClock.now()
+    cpu(ids) { [weak self, weak c] first in
+      DispatchQueue.main.asyncAfter(deadline: .now() + (ids.isEmpty ? 0 : 1)) { [weak self, weak c] in
+        guard let self, let c, c.allowed() else { return }
+        self.cpu(ids) { [weak self, weak c] last in
+          guard let self, let c else { return }
+          let valid = ResourceClock.now().seconds(since: clock) != nil
+          var rows: [JSONValue] = tabs.map { tab in
+            guard var row = tab.object, let key = row["id"]?.string else { return tab }
+            let percent = valid ? last[key]?.percent(since: first[key]) : nil
+            row["cpuPercent"] = percent.map(JSONValue.number) ?? .null
+            return .object(row)
+          }
+          rows.sort { ($0["cpuPercent"]?.number ?? -1) > ($1["cpuPercent"]?.number ?? -1) }
+          self.reply(id, c, result: ["tabs": .array(rows), "blockedProfiles": JSONValue(blocked)])
+        }
       }
     }
   }

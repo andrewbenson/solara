@@ -6,7 +6,7 @@
     "access": "read",
     "result": "tabs",
     "title": "List tabs",
-    "description": "List normal-profile tabs by Solara ID with measured memory. Sleeping tabs stay asleep.",
+    "description": "List normal-profile tabs by Solara ID. Use --memory for bytes or --cpu for CPU percent over one second, busiest first. Sleeping tabs stay asleep.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -15,12 +15,33 @@
         "group": {"type": "string", "minLength": 1, "maxLength": 256},
         "asleep": {"type": "boolean", "default": false},
         "awake": {"type": "boolean", "default": false},
-        "memory": {"type": "boolean", "default": false}
+        "memory": {"type": "boolean", "default": false, "description": "Show measured tab memory"},
+        "cpu": {"type": "boolean", "default": false, "description": "Show CPU percent, busiest first (100 percent is one core)"}
       },
       "required": [],
       "additionalProperties": false
     },
     "annotations": {"title": "List tabs", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+  },
+  {
+    "name": "power",
+    "cli": "power",
+    "socket": true,
+    "access": "read",
+    "result": "power",
+    "title": "Measure Solara power",
+    "description": "Average CPU power for the app, visible tabs and helpers. Shared tabs count once. Totals add measured processes and require the app reading. Unmeasured processes are counted separately. Extensions and embedded frames count only with full visibility and known tab processes. The screen is excluded. Text uses whole mW or W above 1000 mW. JSON uses mW and null for unavailable readings.",
+    "localArguments": ["watch"],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "seconds": {"type": "number", "minimum": 0.25, "maximum": 25, "default": 2, "description": "Sample for 0.25 to 25 seconds (default 2)"},
+        "watch": {"type": "boolean", "description": "Repeat until interrupted, one JSON object per sample with --json"}
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {"title": "Measure Solara power", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
   },
   {
     "name": "list_sidebar",

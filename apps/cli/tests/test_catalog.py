@@ -12,7 +12,7 @@ class Catalog(unittest.TestCase):
         self.assertEqual(len(rows), len({row["name"] for row in rows.values()}))
         self.assertEqual(len(rows), len({row["cli"] for row in rows.values()}))
         expected = """
-            list_tabs list_windows list_profiles list_sidebar find search_history list_pins
+            power list_tabs list_windows list_profiles list_sidebar find search_history list_pins
             read_tab screenshot_tab current_url current_text open_tab navigate_tab activate_tab
             close_tab reload_tab duplicate_tab mute_tab sleep_tab close_duplicates sleep_idle
             sidebar_edit delete_group new_window close_window move_tab switch_profile

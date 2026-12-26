@@ -315,6 +315,7 @@ SOLARACORE_EXPORT
 @property(readonly) NSView* view;
 @property(readonly, weak) SolaraCoreProfile* profile;
 @property(readonly) int tabId;
+@property(readonly) int rendererPID;
 @property(readonly) NSString* url;
 @property(readonly) NSString* title;
 @property(readonly) BOOL loading;

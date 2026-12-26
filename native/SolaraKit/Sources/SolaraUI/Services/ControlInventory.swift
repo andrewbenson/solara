@@ -28,7 +28,7 @@ extension ControlPlan {
       row["bytes"] = .null
       return .object(row)
     }
-    if handler == .list_tabs { return collection("tabs", tabs) }
+    if handler == .list_tabs || handler == .power { return collection("tabs", tabs) }
     if handler == .list_sidebar {
       for key in ["windows", "profiles", "groups", "folders", "parkedPins"] { result[key] = .array(rows(key)) }
       return collection("tabs", tabs)

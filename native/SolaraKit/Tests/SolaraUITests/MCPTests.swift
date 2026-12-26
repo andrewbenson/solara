@@ -111,18 +111,29 @@ struct MCPTests {
     }
     let read = try await request(a, "tools/list")
     let act = try await request(b, "tools/list")
-    #expect(read["tools"]?.array?.count == 17)
-    #expect(act["tools"]?.array?.count == 53)
+    #expect(read["tools"]?.array?.count == 18)
+    #expect(act["tools"]?.array?.count == 54)
     func properties(_ list: JSONValue, _ name: String) throws -> JSONObject {
       let tool = try #require(list["tools"]?.array?.first { $0["name"] == .string(name) })
       return try #require(tool["inputSchema"]?["properties"]?.object)
     }
     for list in [read, act] {
+      #expect(try properties(list, "list_tabs")["cpu"]?["type"] == "boolean")
+      #expect(try properties(list, "power")["seconds"]?["type"] == "number")
+      #expect(try properties(list, "power")["watch"] == nil)
       #expect(list["tools"]?.array?.first { $0["name"] == "wait_tab" }?["annotations"]?["readOnlyHint"] == true)
       let fields = try properties(list, "wait_tab")
       #expect(fields["loaded"] != nil && fields["url"] != nil)
       #expect(fields["visible"] == nil && fields["present"] == nil)
     }
+    let power = try await request(a, "tools/call", "power", arguments: ["seconds": 0.25])
+    #expect(power["isError"] == nil)
+    #expect(power.text().contains("screenIncluded"))
+    let cpu = try await request(a, "tools/call", "list_tabs", arguments: ["cpu": true])
+    #expect(cpu["isError"] == nil)
+    #expect(cpu.text().contains("cpuPercent"))
+    let watch = try await request(a, "tools/call", "power", arguments: ["watch": true])
+    #expect(watch["isError"] == true)
     let waited = try await request(a, "tools/call", "wait_tab", arguments: ["target_id": .string(tab), "url": "https://example.org/"])
     #expect(waited["isError"] == nil)
     let refusedWait = try await request(b, "tools/call", "wait_tab", arguments: ["target_id": .string(tab), "visible": "a"])
@@ -171,7 +182,7 @@ struct MCPTests {
     }
     try server.refresh()
     let developer = try await request(b, "tools/list")
-    #expect(developer["tools"]?.array?.count == 58)
+    #expect(developer["tools"]?.array?.count == 59)
     for list in [act, developer] {
       #expect(list["tools"]?.array?.contains { $0["name"] == "open_download" } == false)
       #expect(list["tools"]?.array?.contains { $0["name"] == "reveal_download" } == true)

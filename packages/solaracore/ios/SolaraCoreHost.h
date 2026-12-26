@@ -63,6 +63,7 @@ NS_ASSUME_NONNULL_BEGIN
     NS_SWIFT_NAME(deleteProfileData(_:deletionAllowed:completion:));
 + (void)releaseProfile:(NSString *)profile;
 + (void)endPrivateSession:(NSString *)engineProfile aliases:(NSArray<NSString *> *)aliases NS_SWIFT_NAME(endPrivateSession(_:aliases:));
++ (int)rendererPID:(int)browserId NS_SWIFT_NAME(rendererPID(browserId:));
 + (int)chromeTabId:(int)browserId NS_SWIFT_NAME(chromeTabId(browserId:));
 + (BOOL)userSeesWindow:(nullable NSWindow *)window NS_SWIFT_NAME(userSees(_:));
 @property(class, readonly) NSNotificationName windowSeenDidChange;

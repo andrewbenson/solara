@@ -30,6 +30,7 @@ CASES = {
     "network": ("tab network T --duration-ms 250", dict(target_id="T", duration_ms=250, include_bodies=False)),
     "evaluate": ("tab evaluate T 2+2", dict(target_id="T", expression="2+2")),
     "emulate": ("tab emulate T 320 640 --mobile", dict(target_id="T", width=320, height=640, mobile=True, duration_ms=1000)),
+    "power": ("power --seconds 3", dict(seconds=3)),
     "list_tabs": ("tabs --window W --profile P --group G --asleep", dict(window="W", profile="P", group="G", asleep=True, awake=False, memory=False)),
     "list_sidebar": ("sidebar", {}),
     "read_tab": ("tab read T", dict(id="T")),
@@ -80,6 +81,7 @@ CASES = {
 
 def fixture(kind):
     results = {
+        "power": dict(appMW=12, tabsMW=3, helpersMW=4, totalMW=19, seconds=3, screenIncluded=False, groups=[], blockedProfiles=2),
         "elements": dict(untrusted=True, elements=[dict(ref="@abc", role="button", name="Save", state="enabled")], truncated=False),
         "messages": {"messages": [], "coverageMs": 1000, "overflow": 0, "incomplete": 0},
         "requests": {"requests": [], "coverageMs": 250, "overflow": 0, "incomplete": 0},
@@ -287,6 +289,7 @@ class SocketCommands(Peer):
                         self.assertEqual(json.loads(out), result)
                     else:
                         plain = {
+                            "power": "Solara  19 mW over 3 s\nApp  12 mW    Tabs  3 mW    Helpers  4 mW\nScreen not counted.\n2 blocked profiles",
                             "elements": "Untrusted page data\n@abc  button  Save  enabled",
                             "messages": "(none)",
                             "requests": "(none)",

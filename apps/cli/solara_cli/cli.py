@@ -27,14 +27,20 @@ def build_parser(*, raycast=False):
 
     lifecycle.register(commands, raycast=raycast)
     update.register(commands)
+    from solara_cli.commands import TABLE
+
+    tab_command = TABLE["list_tabs"]
     tabs = commands.add_parser(
         "tabs",
         help=f"list {identity.PRODUCT} tabs and sidebar IDs",
-        description=f"List {identity.PRODUCT} tabs using sidebar IDs. Use --memory for the memory inventory. Requires Allow agent access and Allow access from Terminal in Settings > Agents.",
+        description=tab_command["description"] + " Requires Allow agent access and Allow access from Terminal in Settings > Agents.",
     )
     tabs.add_argument("--data-dir", metavar="DIR", help=f"the {identity.PRODUCT} data dir (default: $SOLARA_DATA_DIR, else the installed app's)")
     tabs.add_argument("--json", action="store_true", help="print the listing as JSON")
-    tabs.add_argument("--memory", action="store_true", help="show memory readings for Solara tabs")
+    metrics = tabs.add_mutually_exclusive_group()
+    for key in ("memory", "cpu"):
+        field = tab_command["inputSchema"]["properties"][key]
+        metrics.add_argument("--" + key, action="store_true", default=False if key == "memory" else None, help=field["description"])
     from solara_cli import adapters, inventory
 
     inventory.add_tab_options(tabs)

@@ -143,6 +143,17 @@ final class NativeCliControl: AgentSettings {
         }
       }
       agents?.history = { NativeHistoryCatalog.catalog.history(engineProfile: $0).entries }
+      agents?.cpu = { ids, done in NativeHeavyTabs.sample(ids, false) { done($0?.cpu ?? [:]) } }
+      agents?.renderers = {
+        guard let store = NativeStoreHandle.store else { return [:] }
+        var result = [String: Int32]()
+        for (id, live) in store.state.live where !live.discarded {
+          guard let browser = store.pageFacts(id)?.ready?.browserId, let bridge = Int32(exactly: browser) else { continue }
+          let pid = SolaraCoreHost.rendererPID(browserId: bridge)
+          if pid > 0 { result[id] = pid }
+        }
+        return result
+      }
       agents?.memory = { ids, done in NativeHeavyTabs.sample(ids, true) { done($0?.memoryBytes ?? [:]) } }
       agents?.developerPicture = Self.readControlPicture
       agents?.bugURL = { NativeBugReport.shared.url(windowId: $0) }

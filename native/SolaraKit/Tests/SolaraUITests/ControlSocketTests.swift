@@ -70,6 +70,57 @@ struct ControlSocketTests {
     }
   }
 
+  @Test func resourceListingsFollowMemoryGrants() async throws {
+    let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)))
+    try store.dispatch(Command("createWindow", [["url": "https://visible.test/"]]))
+    let other = try #require(try store.dispatch(Command("createProfile", [["name": "Blocked"]])).result?.string)
+    try store.dispatch(Command("createWindow", [["profileId": .string(other), "url": "https://blocked.test/"]]))
+    try store.dispatch(Command("createWindow", [["incognito": true, "url": "https://private.test/"]]))
+    let normal = try #require(store.state.profiles["default"])
+    let hidden = try #require(store.state.profiles[other])
+    let root = FileManager.default.temporaryDirectory.appending(path: "p\(getpid())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let grants = AgentGrants(root: root)
+    try grants.reconcile([normal, hidden], blocked: [])
+    try grants.update {
+      $0.enabled = true
+      $0.clients["app"] = AgentClient(cap: .developer, registration: UUID())
+      $0.setLevel(.off, for: hidden)
+    }
+    let server = try ControlSocket(root: root, resources: resources, state: { store.state }, text: { _, done in done(nil) })
+    defer { server.stop() }
+    try server.refresh()
+    let key = try server.rotate("app")
+    let path = root.appending(path: "Control/v1.sock").path
+    let requests: [(String, JSONValue)] = [("list_tabs", ["memory": true]), ("list_tabs", ["cpu": true]), ("power", ["seconds": 0.25])]
+    for level in [AgentAccess.off, .read, .act, .developer] {
+      try grants.update {
+        $0.clients["app"]?.cap = level
+        $0.setLevel(.developer, for: normal)
+      }
+      for (command, args) in requests {
+        let reply = try await exchange(path, key, command, args)
+        if level == .off {
+          #expect(reply["error"]?["code"] == "denied")
+          continue
+        }
+        let result = try #require(reply["result"])
+        #expect(result["blockedProfiles"] == 1)
+        if command == "power" {
+          #expect(result["otherRenderersIncluded"] == false)
+          #expect(result["otherRenderersMW"] == nil)
+        }
+        #expect(result.text().contains("visible.test"))
+        #expect(!result.text().contains("blocked.test"))
+        #expect(!result.text().contains("private.test"))
+      }
+    }
+    try grants.update { $0.setLevel(.off, for: normal) }
+    for (command, args) in requests {
+      #expect(try await exchange(path, key, command, args)["error"]?["code"] == "denied")
+    }
+  }
+
   @Test func privateWindowIsAnActOnlyBlindRequest() async throws {
     let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)))
     try store.dispatch(Command("createWindow", [["url": "https://visible.test/"]]))

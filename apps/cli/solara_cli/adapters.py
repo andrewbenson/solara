@@ -76,6 +76,8 @@ def generated_parser(actions, groups, existing, row):
         options = {"metavar": key.upper()} if positional else {"dest": key}
         if "default" in field and field["type"] != "boolean":
             options["default"] = field["default"]
+        if "description" in field:
+            options["help"] = field["description"]
         if key == "focus":
             names.append("--activate")
         if key == "windowId":
@@ -148,6 +150,8 @@ def arguments_for(row, args):
     elif values.get("dry_run"):
         raise ValueError()
     result = {key: values[key] for key in fields if values.get(key) is not None}
+    if row["name"] == "power":
+        result.pop("watch", None)
     commands.validate(result, schema)
     if row["name"] in ("open_download", "reveal_download") and ("/" in result["id"] or "\\" in result["id"]):
         raise ValueError()
@@ -186,6 +190,8 @@ def check_listing(result, sections):
 
 
 def format_result(kind, result, args):
+    if kind == "power":
+        return format_power(result)
     if kind == "elements":
         rows = "\n".join("  ".join(tab_memory.clean(row[key]) for key in ("ref", "role", "name", "state"))
                        for row in result["elements"]) or "(none)"
@@ -202,6 +208,8 @@ def format_result(kind, result, args):
         count = check_listing(result, sections)
         if kind == "sidebar":
             text = sidebar.format_text(result)
+        elif kind == "tabs" and args.cpu:
+            text = tab_memory.table(result[kind], args.full, cpu=True)
         elif kind == "tabs" and args.memory and all(tab_memory.valid_row(row) for row in result[kind]):
             text = tab_memory.table(result[kind], args.full)
         elif kind == "downloads":
@@ -254,7 +262,61 @@ def format_result(kind, result, args):
     return "\n".join(lines) or "(none)"
 
 
+def format_power(result):
+    def reading(value):
+        if value is None:
+            return "unavailable"
+        mw = round(value)
+        if mw <= 1000:
+            return f"{mw} mW"
+        return f"{mw / 1000:.3f}".rstrip("0").rstrip(".") + " W"
+
+    count = result["blockedProfiles"]
+    seconds = result["seconds"]
+    duration = "(sample interrupted by sleep)"
+    if seconds is not None:
+        duration = "over " + f"{seconds:.2f}".rstrip("0").rstrip(".") + " s"
+    lines = [f"Solara  {reading(result['totalMW'])} {duration}",
+             "    ".join(f"{label}  {reading(result[key])}" for label, key in
+                         (("App", "appMW"), ("Tabs", "tabsMW"), ("Helpers", "helpersMW")))]
+    if result.get("otherRenderersIncluded"):
+        lines.append(f"Extensions and embedded frames  {reading(result['otherRenderersMW'])}")
+    elif result.get("otherRenderersIncluded") is False:
+        lines.append("Extensions and embedded frames not counted.")
+    for group in result["groups"]:
+        check_listing({"tabs": group["tabs"], "blockedProfiles": count}, ("tabs",))
+        names = [tab_memory.clean(tab.get("title") or tab.get("url") or tab["id"]) for tab in group["tabs"]]
+        lines.append(f"  {reading(group['mW'])}  " + " + ".join(names))
+    missing = result.get("unmeasuredProcesses", 0)
+    if missing:
+        lines.append(f"{missing} process{'es' if missing != 1 else ''} not measured.")
+    reason = result.get("unavailableReason")
+    if reason == "zeroEnergyCounter":
+        lines.append("macOS returned a zero energy count. Power is unavailable.")
+    elif result["totalMW"] is None and reason != "sleep":
+        lines.append("App energy unavailable.")
+    if reason == "missingRenderer":
+        lines.append("Renderer IDs are unavailable for one or more tabs.")
+    lines.append("Screen not counted.")
+    if count:
+        lines.append(f"{count} blocked profile" + ("s" if count != 1 else ""))
+    return "\n".join(lines)
+
+
 def run(args):
+    if getattr(args, "control_command", None) != "power" or not args.watch:
+        return run_once(args)
+    try:
+        while True:
+            status = run_once(args)
+            if status:
+                return status
+            sys.stdout.flush()
+    except (KeyboardInterrupt, BrokenPipeError):
+        return 0
+
+
+def run_once(args):
     name = getattr(args, "control_command", None)
     try:
         if args.raycast and (name not in RAYCAST or not args.json):

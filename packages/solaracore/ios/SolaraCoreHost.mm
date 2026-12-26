@@ -24,6 +24,10 @@
 #include <string>
 #include <vector>
 
+@interface SolaraCoreTab (RendererUsage)
+- (int)rendererPID;
+@end
+
 namespace {
 
 id<NSApplicationDelegate> (^gMakeDelegate)(void);
@@ -1290,6 +1294,11 @@ static void StartEarlyWindow() {
   [SolaraCoreFavicons forgetPrivateProfiles:privateAliases];
   [SolaraCoreServices endPrivateSession:engineProfile ?: @""];
   for (NSString *alias in privateAliases) [self releaseProfile:alias];
+}
+
++ (int)rendererPID:(int)browserId {
+  SolaraCoreTab *tab = solaracore_host::TabWithBrowserId(browserId);
+  return [tab respondsToSelector:@selector(rendererPID)] ? [tab rendererPID] : 0;
 }
 
 + (int)chromeTabId:(int)browserId {

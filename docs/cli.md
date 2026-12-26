@@ -85,7 +85,7 @@ Use `solara --help` to see what your installed version supports.
 | Reports | Owner-only `bug` prints the app-built link without opening it. `--no-open` remains accepted. |
 
 Bulk actions preview for everyone. Tab moves, sidebar edits and group or folder deletion apply immediately for the owner terminal and preview for other clients. Use `--apply` to commit
-or `--dry-run` to request a preview explicitly. Only `open`, `tab activate`, `window new` and
+or `--dry-run` to request a preview explicitly. Only `run`, `reopen`, `split`, `little`, `open`, `tab activate`, `window new` and
 `profile switch` accept `--focus` (alias `--activate`). Open defaults to the background.
 Web URLs must use HTTP or HTTPS without credentials.
 
@@ -99,6 +99,20 @@ extension. It requires JSON and uses only the Raycast grant.
 
 Page titles, URLs and text go to a terminal without control characters (`terminal.py`). Pipes and files get
 the exact text.
+
+### Menu and workspace actions
+
+These commands require at least Act for the client and affected profiles. MCP uses the same rules.
+
+- `solara run --list [--window ID]` shows names, titles, shortcuts and current availability. Use `solara run NAME [--window ID]` with the exact name or quoted title. For example, `solara run "Duplicate"`. The default target is the focused regular window.
+  - Try `solara run toggleSidebar`. For a submenu choice, use its full listed name, such as `solara run setAppearance:dark` or `solara run setSidebarPosition:right`.
+  - Availability reflects your grants. Saved preferences, including site mute and tab layout, require the same permission as `config set` (currently the owner's Terminal). Developer tools require Developer on both sides.
+  - Use `nextProfile`, `previousProfile` or a listed `switchProfile:ID`. A switch checks the actual destination and never skips over a blocked profile. Task Manager needs access to all profiles and no private windows.
+  - `findNext` and `findPrevious` need an existing query. Use `--focus` for `focusCommandBar` if the target window isn't key. Excluded commands explain why they can't run.
+- `solara reopen [COUNT]` restores up to 100 eligible closed tabs, newest first. The default is one.
+- `solara wake ID` wakes a sleeping tab without selecting it.
+- `solara split A B [C]` groups two or three tabs from the same window and profile. Use `solara split --separate A` with any member to take the split apart.
+- `solara little URL [--profile ID_OR_NAME]` opens an HTTP(S) address in Little Solara.
 
 ### Working inside a tab
 

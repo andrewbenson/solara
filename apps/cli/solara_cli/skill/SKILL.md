@@ -58,7 +58,22 @@ In Terminal, `solara power --watch` repeats until interrupted.
 Use the Solara id from the listing. Check the profile and URL before acting.
 A sleeping page stays asleep on read. Report truncated text as partial.
 
+Menu and workspace commands need at least Act. Use an enabled name or title from
+`run --list` for the target window, including any suffix such as `setAppearance:dark`.
+Saved preferences require `config set` permission. Developer tools need Developer.
+Profile switches require access to the destination. Wake leaves the selected tab alone. Reopen takes a
+count and skips inaccessible tabs. To separate a split, give one member's tab ID.
+Only add `--focus` when asked to bring Solara forward.
+
 ```sh
+solara run --list
+solara run toggleSidebar --window W
+solara run "Duplicate" --window W
+solara reopen 2
+solara wake TAB_ID
+solara split A B
+solara split --separate A
+solara little https://example.com
 solara open
 solara open --search "train times" --profile Work
 solara open https://example.com --profile Work --background --json

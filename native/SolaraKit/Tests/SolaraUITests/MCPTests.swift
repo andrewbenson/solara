@@ -112,7 +112,7 @@ struct MCPTests {
     let read = try await request(a, "tools/list")
     let act = try await request(b, "tools/list")
     #expect(read["tools"]?.array?.count == 18)
-    #expect(act["tools"]?.array?.count == 54)
+    #expect(act["tools"]?.array?.count == 59)
     func properties(_ list: JSONValue, _ name: String) throws -> JSONObject {
       let tool = try #require(list["tools"]?.array?.first { $0["name"] == .string(name) })
       return try #require(tool["inputSchema"]?["properties"]?.object)
@@ -126,6 +126,29 @@ struct MCPTests {
       #expect(fields["loaded"] != nil && fields["url"] != nil)
       #expect(fields["visible"] == nil && fields["present"] == nil)
     }
+    for name in ["run_command", "reopen_tabs", "wake_tab", "split_tabs", "little_window"] {
+      #expect(read["tools"]?.array?.contains { $0["name"] == .string(name) } == false)
+      #expect(act["tools"]?.array?.contains { $0["name"] == .string(name) } == true)
+    }
+    var invoked = [String]()
+    server.workspace = { store }
+    server.menuRows = { _ in [("reload", "Refresh", "⌘R", true), ("openSettings", "Settings", "", true), ("toggleFullUrl", "Full URL", "", true), ("devTools", "Developer Tools", "", true)] }
+    server.performMenu = { name, _ in invoked.append(name); return true }
+    let menu = try await request(b, "tools/call", "run_command", arguments: ["list": true])
+    #expect(menu.text().contains("Refresh") && !menu.text().contains("openSettings"))
+    let excluded = try await request(b, "tools/call", "run_command", arguments: ["name": "quit"])
+    #expect(excluded["isError"] == true && excluded.text().contains("quit is excluded"))
+    for name in ["toggleFullUrl", "devTools"] {
+      let denied = try await request(b, "tools/call", "run_command", arguments: ["name": .string(name)])
+      #expect(denied["isError"] == true && invoked.isEmpty)
+      #expect(denied.text().contains(name == "devTools" ? "Developer" : "config set"))
+    }
+    let unknown = try await request(b, "tools/call", "run_command", arguments: ["name": "refres"])
+    #expect(unknown["isError"] == true && unknown.text().contains("reload"))
+    let readOnly = try await request(a, "tools/call", "run_command", arguments: ["name": "reload"])
+    #expect(readOnly["isError"] == true && invoked.isEmpty)
+    let executed = try await request(b, "tools/call", "run_command", arguments: ["name": "Refresh"])
+    #expect(executed["isError"] == nil && invoked == ["reload"])
     let power = try await request(a, "tools/call", "power", arguments: ["seconds": 0.25])
     #expect(power["isError"] == nil)
     #expect(power.text().contains("screenIncluded"))
@@ -182,7 +205,7 @@ struct MCPTests {
     }
     try server.refresh()
     let developer = try await request(b, "tools/list")
-    #expect(developer["tools"]?.array?.count == 59)
+    #expect(developer["tools"]?.array?.count == 64)
     for list in [act, developer] {
       #expect(list["tools"]?.array?.contains { $0["name"] == "open_download" } == false)
       #expect(list["tools"]?.array?.contains { $0["name"] == "reveal_download" } == true)

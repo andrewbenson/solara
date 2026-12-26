@@ -1,5 +1,13 @@
 import SolaraModel
 
+extension BrowserState {
+  package func siteMuteTargets(_ tab: Tab, env: WebAddressing) -> [Tab] {
+    let host = Store.siteHost(tab.url, env)
+    guard !host.isEmpty else { return [tab] }
+    return tabs.values.filter { $0.profileId == tab.profileId && Store.siteHost($0.url, env) == host }
+  }
+}
+
 extension Store {
   public func canUndoSidebarClear(_ cleared: JSONValue) -> Bool {
     sequence {
@@ -220,7 +228,7 @@ extension Session {
       setMuted([tabId], muted)
       return
     }
-    setMuted(s.tabs.values.filter { $0.profileId == tab.profileId && hostOf($0.url) == host }.map(\.id), muted)
+    setMuted(s.siteMuteTargets(tab, env: env).map(\.id), muted)
     if Ids.isIncognitoProfile(tab.profileId) {
       var next = state
       var own = s.privateSiteMutes[tab.windowId] ?? JSMap()

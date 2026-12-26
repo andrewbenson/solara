@@ -136,7 +136,7 @@ final class NativeCliControl: AgentSettings {
         return store
       }
       agents?.changed = { before, after, focus in
-        NativeWorkspaceWindows.materializeChanges(before: before, after: after)
+        NativeWorkspaceCommands.materializeChanges(before: before, after: after)
         if let focus, let window = WindowHost.window(id: focus) {
           window.makeKeyAndOrderFront(nil)
           NSApp.activate(ignoringOtherApps: true)
@@ -159,6 +159,27 @@ final class NativeCliControl: AgentSettings {
       agents?.bugURL = { NativeBugReport.shared.url(windowId: $0) }
       agents?.downloadFile = { NativeDownloadActions.performFile($0, download: $1) }
       agents?.download = { action, id in NativeDownloadEngine.command(action.rawValue, id: id) }
+      agents?.menuWindowIsKey = { WindowHost.window(id: $0)?.isKeyWindow == true }
+      agents?.menuRows = { window in
+        let hints = Dictionary(ShellMenus.shortcutHints.map { ($0[0], $0[1]) }, uniquingKeysWith: { first, _ in first })
+        return ShellMenus.menuShortcuts().compactMap { row in
+          guard let name = row["id"] as? String, ControlSocket.recognizesMenuName(name), let title = row["title"] as? String else { return nil }
+          let parts = name.split(separator: ":", maxSplits: 1).map(String.init)
+          guard let command = parts.first, NativeMenuCommands.argumentHandlers[command] != nil || NativeMenuCommands.handlers[command] != nil else { return nil }
+          let arg = parts.count == 2 ? parts[1] : nil
+          let browser = NativeMenuCommands.browserRow?(command, arg, window)
+          let enabled = NativeMenuCommands.enabled(command, arg: arg, windowId: window, browserEnabled: browser?.enabled)
+          return (name, browser?.title ?? title, hints[name] ?? "", enabled)
+        }
+      }
+      agents?.performMenu = { name, window in
+        let parts = name.split(separator: ":", maxSplits: 1).map(String.init)
+        if parts.count == 1, let handler = NativeMenuCommands.handlers[name], NativeMenuCommands.argumentHandlers[name] == nil {
+          handler(window)
+          return true
+        }
+        return NativeMenuCommands.argumentHandlers[parts[0]]?(parts.count == 2 ? parts[1] : nil, window) == true
+      }
       agents?.reload = { id, bypass in
         guard let issuer = PageIssuer.shared, issuer.store === WorkspaceWrites.store else { return false }
         return issuer.store.sequence {

@@ -5,7 +5,7 @@ import SolaraModel
 #endif
 
 struct ControlClient {
-  enum Failure: Error { case closed, unavailable, invalid, refused(String), ambiguous(JSONValue) }
+  enum Failure: Error { case excluded(String), closed, unavailable, invalid, refused(String), ambiguous(JSONValue), menu(String, JSONValue) }
 
   let directory: URL
   let registration: UUID
@@ -85,6 +85,10 @@ struct ControlClient {
     let response = try JSONValue.parseUnique(receive(size))
     guard response["version"] == 1, response["id"]?.string == id, response.object?.count == 3 else { throw Failure.invalid }
     if let code = response["error"]?["code"]?.string, descriptor["errors"]?[code]?.string != nil {
+      if name == "run_command", code == "unsupported" || code == "denied", let reason = response["error"]?["reason"]?.string {
+        throw Failure.excluded(reason)
+      }
+      if name == "run_command", let commands = response["error"]?["commands"] { throw Failure.menu(code, commands) }
       if code == "ambiguous", let matches = response["error"]?["matches"] { throw Failure.ambiguous(matches) }
       throw Failure.refused(code)
     }

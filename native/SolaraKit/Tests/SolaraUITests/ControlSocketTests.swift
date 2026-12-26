@@ -288,6 +288,7 @@ struct ControlSocketTests {
       var args: JSONObject = [:]
       for key in row["inputSchema"]!["required"]!.array!.compactMap(\.string) {
         switch key {
+        case "tabs": args[key] = ["a", "b"]
         case "fields": args[key] = [["selector": "input", "value": "a"]]
         case "keys": args[key] = ["ArrowLeft"]
         case "action": args[key] = "move"
@@ -1185,5 +1186,305 @@ extension ControlSocketTests {
     try store.dispatch(Command("createWindow", [["incognito": true]]))
     var hidden = ControlPlan(handler: .scripts_test, args: web, state: store.state, available: ["default"], owner: true)
     #expect(throws: ControlRefusal.not_found) { try hidden.resolve() }
+  }
+}
+
+extension ControlSocketTests {
+  @Test func workspaceActions() throws {
+    let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)))
+    let window = try #require(try store.dispatch(Command("createWindow", [["url": "https://one.test"]])).result?.string)
+    let a = try #require(store.state.activeTabId(window))
+    let b = try #require(try store.dispatch(Command("newTab", [.string(window), ["url": "https://two.test"]])).result?.string)
+    func apply(_ handler: ControlHandler, _ args: JSONObject, state: BrowserState? = nil) throws {
+      var plan = ControlPlan(handler: handler, args: args, state: state ?? store.state, available: ["default"], owner: false)
+      guard case .commands(let commands, _) = try plan.resolve() else { throw ControlRefusal.unsupported }
+      #expect(plan.focus == nil)
+      #expect(plan.profiles == ["default"])
+      try store.dispatch(commands)
+    }
+    try apply(.split_tabs, ["tabs": JSONValue([a, b])])
+    #expect(Splits.splitOf(store.state, a)?.tabIds == [a, b])
+    try apply(.split_tabs, ["tabs": JSONValue([b]), "separate": true])
+    #expect(Splits.splitOf(store.state, a) == nil)
+    #expect(throws: ControlRefusal.invalid_arguments) { try apply(.split_tabs, ["tabs": JSONValue([a, a])]) }
+    var asleep = store.state
+    asleep.tabs[a]?.unloaded = true
+    let sleeping = Store(state: asleep)
+    var wake = ControlPlan(handler: .wake_tab, args: ["id": .string(a)], state: asleep, available: ["default"], owner: true)
+    guard case .commands(let commands, _) = try wake.resolve() else { throw ControlRefusal.unsupported }
+    try sleeping.dispatch(commands)
+    #expect(sleeping.state.tabs[a]?.unloaded != true)
+    #expect(sleeping.state.activeTabId(window) == b)
+    try store.dispatch(Command("closeTab", [.string(a)]))
+    var before = store.state
+    var hidden = try #require(before.closedTabs.last)
+    hidden.id = "blocked"
+    hidden.tab.profileId = "blocked"
+    before.closedTabs.append(hidden)
+    hidden.id = "private"
+    hidden.tab.profileId = Ids.incognitoProfileId(windowId: "private", originalProfileId: "default")
+    before.closedTabs.append(hidden)
+    try apply(.reopen_tabs, ["count": 3], state: before)
+    #expect(store.state.closedTabs.isEmpty)
+    #expect(store.state.tabs.values.contains { $0.url == "https://one.test" })
+    before.closedTabs.removeFirst()
+    #expect(throws: ControlRefusal.not_found) { try apply(.reopen_tabs, [:], state: before) }
+    try apply(.little_window, ["url": "https://little.test"])
+    #expect(store.state.windows.values.contains { $0.isSmall })
+    #expect(store.state.ui.focusedWindowId == window)
+    #expect(throws: ControlRefusal.invalid_arguments) { try apply(.little_window, ["url": "file:///bad"]) }
+    for handler in [ControlHandler.run_command, .reopen_tabs, .wake_tab, .split_tabs, .little_window] {
+      #expect(handler.minimum == .act)
+      for isPrivate in [false, true] {
+        var denied = asleep
+        denied.windows[window]?.incognito = isPrivate
+        if !isPrivate { denied.windows[window]?.profileId = "blocked" }
+        var plan = ControlPlan(handler: handler, args: ["list": true, "id": .string(a), "tabs": JSONValue([a, b]), "url": "https://little.test"],
+          state: denied, available: ["default"], owner: true)
+        #expect(throws: ControlRefusal.not_found) { try plan.resolve() }
+      }
+    }
+  }
+}
+
+extension ControlSocketTests {
+  @Test func menuClassificationAndResolution() throws {
+    let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)))
+    let w = try #require(try store.dispatch(Command("createWindow", [])).result?.string)
+    let rows = ControlMenuPolicy.rules.keys.map {
+      ControlMenuItem(name: $0, title: $0 == "newTab" ? "New Tab" : $0, shortcut: "⌘T", available: true)
+    }
+    func run(_ args: JSONObject) throws -> ControlPlan {
+      var plan = ControlPlan(handler: .run_command, args: args, state: store.state, available: ["default"], owner: false)
+      plan.menu = { window in
+        #expect(window == w)
+        return rows + [ControlMenuItem(name: "newWindow:secret", title: "Secret", shortcut: "", available: true)]
+      }
+      _ = try plan.resolve()
+      return plan
+    }
+    let list = try #require(try run(["list": true]).receipt["commands"]?.array)
+    let names = Set(list.compactMap { $0["name"]?.string })
+    #expect(!names.contains("newWindow:secret"))
+    #expect(list.first { $0["name"] == "reopenClosedTab" }?["available"] == false)
+    for (key, rule) in ControlMenuPolicy.rules {
+      switch rule {
+      case .allow(let level, let requirement, let choices):
+        #expect(level >= .act)
+        if choices.isEmpty && requirement != .profile(0) { #expect(names.contains(key)) }
+        if level == .developer || requirement == .settings {
+          #expect(!list.contains { $0["name"] == .string(key) && $0["available"] == true })
+        }
+      case .exclude(let reason):
+        #expect(!reason.isEmpty && !names.contains(key))
+        do {
+          _ = try run(["name": .string(key)])
+          Issue.record("Ran an excluded command")
+        } catch let error as ControlMenuError {
+          #expect(error.code == .unsupported && error.reason == "\(key) is excluded. \(reason)" && error.names.isEmpty)
+        }
+      }
+    }
+    #expect(try run(["name": "New Tab"]).receipt["name"] == "newTab")
+    #expect(try run(["name": "duplicateTab", "focus": true]).focus == w)
+    let ambiguous = ["one", "two"].map { ControlMenuItem(name: $0, title: "Same", shortcut: "", available: true) }
+    do {
+      _ = try ControlMenuItem.match("Same", in: ambiguous)
+      Issue.record("Accepted an ambiguous title")
+    } catch let error as ControlMenuError {
+      #expect(error.code == .ambiguous && error.names == ["one", "two"])
+    }
+    do {
+      _ = try run(["name": "newTa"])
+      Issue.record("Accepted a prefix")
+    } catch let error as ControlMenuError {
+      #expect(error.code == .no_match && error.names.first == "newTab")
+    }
+  }
+}
+
+extension ControlSocketTests {
+  @Test func menuPermissionsAndDestinations() throws {
+    let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)))
+    let window = try #require(try store.dispatch(Command("createWindow", [["url": "https://example.test"]])).result?.string)
+    let tab = try #require(store.state.activeTabId(window))
+    let other = try #require(try store.dispatch(Command("createProfile", [["name": "Hidden"]])).result?.string)
+    let settings = ["toggleSidebarIconsOnly", "toggleTabLayout", "toggleAddressBar", "toggleBookmarksBar", "toggleFullUrl",
+      "toggleMute", "setAppearance:dark", "setBookmarksBar:always", "setSidebarPosition:right"]
+    let developer = ["devTools", "toggleDevTools", "inspectElements", "javaScriptConsole"]
+    let views = ["toggleSidebar", "downloads", "showHistory", "manageBookmarks", "keyboardShortcuts", "focusCommandBar", "openSplitPane"]
+    let switches = ["nextProfile", "previousProfile", "switchProfile:" + other]
+    let find = ["findNext", "findPrevious"]
+    let names = settings + developer + views + switches + find + ["taskManager"]
+    func resolve(_ name: String? = nil, owner: Bool = false, dev: Bool = false, grant: Bool = false) throws -> ControlPlan {
+      let args: JSONObject = name.map { ["name": .string($0)] } ?? ["list": true]
+      var plan = ControlPlan(handler: .run_command, args: args, state: store.state,
+        available: grant ? ["default", other] : ["default"], owner: owner)
+      if dev { plan.developerProfiles = ["default"] }
+      plan.menu = { _ in names.map { ControlMenuItem(name: $0, title: $0.hasPrefix("switchProfile:") ? "Hidden" : $0, shortcut: "", available: true) } }
+      let work = try plan.resolve()
+      if let name, switches.contains(name) {
+        guard case .commands(let commands, _) = work else { Issue.record("Missing profile switch"); return plan }
+        #expect(commands == [Command("switchProfile", [.string(window), .string(other)])])
+      }
+      return plan
+    }
+    let list = try #require(try resolve().receipt["commands"]?.array)
+    #expect(!JSONValue.array(list).text().contains(other) && !JSONValue.array(list).text().contains("Hidden"))
+    for name in views {
+      #expect(try resolve(name).receipt["name"] == .string(name))
+      #expect(list.contains { $0["name"] == .string(name) && $0["available"] == true })
+    }
+    for name in settings + developer + find + switches.prefix(2) + ["taskManager"] {
+      #expect(list.contains { $0["name"] == .string(name) && $0["available"] == false })
+    }
+    for name in settings {
+      #expect(throws: ControlMenuError.self) { try resolve(name, dev: true) }
+      #expect(try resolve(name, owner: true, grant: true).receipt["success"] == true)
+    }
+    for name in developer {
+      #expect(throws: ControlMenuError.self) { try resolve(name, owner: true) }
+      #expect(try resolve(name, dev: true).menuAccess == .developer)
+    }
+    for name in switches {
+      #expect(throws: ControlRefusal.not_found) { try resolve(name) }
+      #expect(try resolve(name, grant: true).profiles == ["default", other])
+    }
+    #expect(throws: ControlRefusal.not_found) { try resolve("taskManager") }
+    #expect(try resolve("taskManager", grant: true).profiles.contains(other))
+    for name in ["setAppearance", "setSidebarPosition", "setBookmarksBar", "switchProfile"] {
+      #expect(throws: ControlMenuError.self) { try resolve(name, owner: true, grant: true) }
+    }
+    for name in ["setAppearance:purple", "setSidebarPosition:top", "setBookmarksBar:other", "toggleMute:any"] {
+      #expect(ControlMenuPolicy.rule(name) == nil)
+    }
+    do {
+      _ = try resolve("switchProfil", grant: true)
+      Issue.record("Accepted a partial command")
+    } catch let error as ControlMenuError {
+      #expect(error.code == .no_match && !error.names.joined().contains(other))
+    }
+    let enabled = try #require(try resolve(owner: true, dev: true, grant: true).receipt["commands"]?.array)
+    for name in settings + developer + switches {
+      #expect(enabled.contains { $0["name"] == .string(name) && $0["available"] == true })
+    }
+    for name in find { #expect(throws: ControlMenuError.self) { try resolve(name) } }
+    _ = try store.dispatch(Command("setFind", [.string(tab), ["query": "example"]]))
+    for name in find { #expect(try resolve(name).receipt["success"] == true) }
+  }
+
+  @Test func siteMuteChecksEveryAffectedWindow() throws {
+    let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)))
+    let w = try #require(try store.dispatch(Command("createWindow", [["url": "https://example.test"]])).result?.string)
+    let second = try #require(try store.dispatch(Command("createWindow", [["url": "https://www.example.test/path"]])).result?.string)
+    let other = try #require(try store.dispatch(Command("createProfile", [["name": "Other"]])).result?.string)
+    _ = try store.dispatch(Command("switchProfile", [.string(second), .string(other)]))
+    _ = try store.dispatch(Command("setFocusedWindow", [.string(w)]))
+    func plan(_ args: JSONObject, _ allowed: Set<String>) throws -> ControlPlan {
+      var result = ControlPlan(handler: .run_command, args: args, state: store.state, available: allowed, owner: true)
+      result.menu = { _ in [ControlMenuItem(name: "toggleMute", title: "Mute Site", shortcut: "", available: true)] }
+      _ = try result.resolve()
+      return result
+    }
+    let list = try plan(["list": true], ["default"])
+    #expect(list.receipt["commands"]?.array?.first?["available"] == false)
+    #expect(throws: ControlRefusal.not_found) { try plan(["name": "Mute Site"], ["default"]) }
+    #expect(try plan(["name": "toggleMute"], ["default", other]).profiles.contains(other))
+  }
+
+  @Test func menuChecksOtherWindowsAndSharedCollections() throws {
+    let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)))
+    let w = try #require(try store.dispatch(Command("createWindow", [])).result?.string)
+    let privateWindow = try #require(try store.dispatch(Command("createWindow", [["incognito": true]])).result?.string)
+    var state = store.state
+    state.ui.focusedWindowId = w
+    state.profiles["shared"] = Profile(id: "shared", name: "Shared", color: "blue", icon: nil, createdAt: 2, dataId: "default")
+    func resolve(_ name: String, focus: Bool = false) throws -> ControlPlan {
+      var plan = ControlPlan(handler: .run_command, args: ["window": .string(w), "name": .string(name), "focus": .bool(focus)],
+        state: state, available: ["default"], owner: true)
+      plan.menuWindowIsKey = { _ in false }
+      plan.menu = { _ in [ControlMenuItem(name: name, title: name, shortcut: "", available: true)] }
+      _ = try plan.resolve()
+      return plan
+    }
+    for name in ["toggleSidebarIconsOnly", "toggleTabLayout", "setSidebarPosition:left", "taskManager",
+      "downloads", "showHistory", "manageBookmarks", "focusCommandBar"] {
+      #expect(throws: ControlRefusal.not_found) { try resolve(name) }
+    }
+    #expect(try resolve("toggleSidebar").receipt["success"] == true)
+    #expect(try resolve("focusCommandBar", focus: true).focus == w)
+    state.ui.focusedWindowId = privateWindow
+    #expect(throws: ControlMenuError.self) { try resolve("toggleFullUrl") }
+  }
+
+  @Test func workspaceSocketRequiresBothGrantsAndExplicitFocus() async throws {
+    let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)))
+    let w = try #require(try store.dispatch(Command("createWindow", [["url": "https://first.test/"]])).result?.string)
+    let a = try #require(store.state.activeTabId(w))
+    let b = try #require(try store.dispatch(Command("newTab", [.string(w), ["url": "https://second.test/"]])).result?.string)
+    let profile = try #require(store.state.profiles["default"])
+    let root = FileManager.default.temporaryDirectory.appending(path: "ws\(getpid())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let grants = AgentGrants(root: root)
+    try grants.reconcile([profile], blocked: [])
+    try grants.update {
+      $0.enabled = true
+      $0.clients["terminal"] = AgentClient(cap: .read)
+      $0.setLevel(.act, for: profile)
+    }
+    let server = try ControlSocket(root: root, resources: resources, state: { store.state }, text: { _, done in done(nil) })
+    defer { server.stop() }
+    server.workspace = { store }
+    var focused = [String]()
+    server.changed = { _, _, id in if let id { focused.append(id) } }
+    var calls = 0
+    server.menuRows = { _ in [("reload", "Refresh", "⌘R", true)] }
+    server.performMenu = { _, _ in calls += 1; return true }
+    try server.refresh()
+    let path = root.appending(path: "Control/v1.sock").path
+    let key = try server.rotate("terminal")
+    let inputs: [(String, JSONValue)] = [
+      ("run_command", ["list": true]), ("run_command", ["name": "reload"]), ("reopen_tabs", [:]),
+      ("wake_tab", ["id": .string(a)]), ("split_tabs", ["tabs": JSONValue([a, b])]), ("little_window", ["url": "https://little.test/"])
+    ]
+    let initial = store.state
+    for (name, args) in inputs {
+      #expect(try await exchange(path, key, name, args)["error"]?["code"] == "denied")
+    }
+    try grants.update {
+      $0.clients["terminal"] = AgentClient(cap: .act)
+      $0.setLevel(.off, for: profile)
+    }
+    for (name, args) in inputs {
+      #expect(try await exchange(path, key, name, args)["error"]?["code"] == "not_found")
+    }
+    #expect(calls == 0 && focused.isEmpty && store.state == initial)
+    try grants.update { $0.setLevel(.act, for: profile) }
+    for focus in [false, true] {
+      let result = try await exchange(path, key, "run_command", ["name": "reload", "window": .string(w), "focus": .bool(focus)])
+      #expect(result["result"]?["success"] == true)
+      #expect(focused == (focus ? [w] : []))
+    }
+    #expect(calls == 2)
+    server.menuRows = { _ in [("toggleDevTools", "Toggle Developer Tools", "", true)] }
+    for (cap, level) in [(AgentAccess.act, AgentAccess.developer), (.developer, .act), (.developer, .developer)] {
+      try grants.update {
+        $0.clients["terminal"] = AgentClient(cap: cap)
+        $0.setLevel(level, for: profile)
+      }
+      let allowed = cap == .developer && level == .developer
+      let list = try await exchange(path, key, "run_command", ["list": true])
+      #expect(list["result"]?["commands"]?.array?.first?["available"] == .bool(allowed))
+      let result = try await exchange(path, key, "run_command", ["name": "Toggle Developer Tools"])
+      if allowed {
+        #expect(result["result"]?["success"] == true)
+      } else {
+        #expect(result["error"]?["code"] == "denied" && result["error"]?["reason"]?.string?.contains("Developer") == true)
+      }
+    }
+    #expect(calls == 3)
+    let little = try await exchange(path, key, "little_window", ["url": "https://little.test/", "focus": true])
+    let created = try #require(little["result"]?["id"]?.string)
+    #expect(focused == [w, created] && store.state.windows[created]?.isSmall == true)
   }
 }

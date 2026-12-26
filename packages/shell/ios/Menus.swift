@@ -168,6 +168,10 @@ enum SwitcherHold {
 }
 
 public enum NativeMenuCommands {
+  public static func enabled(_ command: String, arg: String?, windowId: String?, browserEnabled: Bool?) -> Bool {
+    MenuTarget.enabled(command, arg: arg, windowId: windowId, browserEnabled: browserEnabled)
+  }
+
   nonisolated(unsafe) public static var quitFacts: (() -> (warnBeforeQuitting: Bool, downloadsInProgress: Int))?
   nonisolated(unsafe) public static var suppressQuitWarning: (() -> Void)?
   nonisolated(unsafe) public static var switcherRelease: (() -> Bool)?

@@ -105,6 +105,11 @@ struct Server {
       let reply: JSONValue
       do {
         reply = try client.call(name, args)
+      } catch ControlClient.Failure.excluded(let reason) {
+        return result(["isError": true, "content": [["type": "text", "text": .string(reason)]]])
+      } catch ControlClient.Failure.menu(let code, let names) {
+        let reason = code == "ambiguous" ? "Ambiguous" : "Unknown"
+        return result(["isError": true, "content": [["type": "text", "text": .string(reason + " menu command. Close matches " + names.text())]]])
       } catch ControlClient.Failure.ambiguous(let matches) {
         let message = client.descriptor["errors"]?["ambiguous"] ?? "Multiple matches"
         return result(["isError": true, "_meta": ["untrusted": true],

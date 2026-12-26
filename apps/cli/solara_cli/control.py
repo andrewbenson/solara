@@ -17,6 +17,7 @@ PROTOCOL = json.loads(files("solara_cli").joinpath("control.json").read_text(enc
 class ControlError(Exception):
     def __init__(self, code, message=None):
         self.code = code
+        self.detail = message
         super().__init__(message or PROTOCOL["errors"][code])
 
 
@@ -82,7 +83,7 @@ def unique_object(pairs):
     return obj
 
 
-def decode(body, request_id):
+def decode(body, request_id, command=None):
     try:
         reply = json.loads(body.decode("utf-8"), object_pairs_hook=unique_object)
         json.dumps(reply, allow_nan=False, ensure_ascii=False).encode()
@@ -96,6 +97,17 @@ def decode(body, request_id):
         return reply["result"]
     if reply.keys() == set(PROTOCOL["failureFields"]):
         error = reply["error"]
+        if command == "run_command" and isinstance(error, dict) and error.keys() == {"code", "reason"} and error["code"] in ("unsupported", "denied"):
+            reason = error["reason"]
+            if isinstance(reason, str) and 0 < len(reason) <= 256 and reason.isprintable():
+                raise ControlError(error["code"], reason)
+            raise ControlError("protocol")
+        if isinstance(error, dict) and error.keys() == {"code", "commands"}:
+            names = error["commands"]
+            if error["code"] in ("no_match", "ambiguous") and isinstance(names, list) and len(names) <= 100 and all(isinstance(n, str) for n in names):
+                reason = "Unknown" if error["code"] == "no_match" else "Ambiguous"
+                raise ControlError(error["code"], reason + " menu command. Close matches " + json.dumps(names))
+            raise ControlError("protocol")
         if isinstance(error, dict) and error.keys() == {"code", "matches"} and error["code"] == "ambiguous":
             try:
                 validate(error["matches"], TABLE["list_elements"]["outputSchema"])
@@ -154,9 +166,9 @@ def call(name, arguments, root, *, raycast=False, timeout=PROTOCOL["timeoutSecon
             if not 0 < size <= PROTOCOL["maxResponseBytes"]:
                 raise ControlError("protocol")
             try:
-                result = decode(receive(conn, size, deadline), request_id)
+                result = decode(receive(conn, size, deadline), request_id, name)
             except ControlError as error:
-                if error.code != "denied":
+                if error.code != "denied" or error.detail:
                     raise
                 message = refusal(name, arguments, "Raycast" if raycast else "Terminal")
                 raise ControlError("denied", message) from None

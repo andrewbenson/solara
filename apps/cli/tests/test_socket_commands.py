@@ -53,6 +53,11 @@ CASES = {
     "reload_tab": ("tab reload A --bypass-cache", dict(id="A", bypass_cache=True)),
     "duplicate_tab": ("tab duplicate A", dict(id="A")),
     "mute_tab": ("tab mute A --unmute", dict(id="A", unmute=True)),
+    "run_command": ("run 'Duplicate Tab' --window W", dict(name="Duplicate Tab", window="W", list=False, focus=False)),
+    "reopen_tabs": ("reopen 2", dict(count=2, focus=False)),
+    "wake_tab": ("wake A", dict(id="A")),
+    "split_tabs": ("split A B C", dict(tabs=["A", "B", "C"], separate=False, focus=False)),
+    "little_window": (f"little {URL}", dict(url=URL, focus=False)),
     "sleep_tab": ("tab sleep A", dict(id="A")),
     "pin_tab": ("tab pin A", dict(id="A")),
     "unpin_tab": ("tab unpin A", dict(id="A")),
@@ -121,6 +126,26 @@ class SocketCommands(Peer):
             except SystemExit as error:
                 status = error.code
         return status, out.getvalue(), err.getvalue()
+
+    def test_menu_and_workspace_options(self):
+        row = dict(name="reload", title="Reload Page", shortcut="⌘R", available=False)
+        self.serve(lambda _: {"result": dict(success=True, commands=[row])})
+        self.assertEqual(self.invoke("run --list"), (0, "reload\tReload Page\t⌘R\tdisabled\n", ""))
+        self.serve(lambda _: {"error": {"code": "unsupported", "reason": "quit is excluded. Quits the app"}})
+        status, out, err = self.invoke("run quit")
+        self.assertEqual((status, out), (2, ""))
+        self.assertIn("quit is excluded. Quits the app", err)
+        for code, reason in [("no_match", "Unknown"), ("ambiguous", "Ambiguous")]:
+            self.serve(lambda _: {"error": {"code": code, "commands": ["reload", "forceReload"]}})
+            status, out, err = self.invoke("run rel")
+            self.assertEqual((status, out), (2, ""))
+            self.assertIn(reason, err)
+            self.assertIn("forceReload", err)
+        for command in ("run", "run reload --list", "run --list --focus", "split A", "split A A", "split --separate A B",
+                        "split A B C D", "little file:///bad", "reopen 0", "reopen 101"):
+            with self.subTest(command=command), patch("solara_cli.control.call") as call:
+                self.assertEqual(self.invoke(command)[0], 2)
+                call.assert_not_called()
 
     def test_wait_disconnect_before_any_reply(self):
         self.serve(lambda _: None)

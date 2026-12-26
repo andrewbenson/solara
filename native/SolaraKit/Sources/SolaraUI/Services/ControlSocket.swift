@@ -68,6 +68,10 @@ public final class ControlSocket {
   public var bugURL: (String) -> String? = { _ in nil }
   public var downloadFile: ((DownloadAction, Download) -> Bool)?
   public var download: ((DownloadAction, String) -> Void)?
+  public static func recognizesMenuName(_ name: String) -> Bool { ControlMenuPolicy.rule(name) != nil }
+  public var menuWindowIsKey: (String) -> Bool = { _ in true }
+  public var menuRows: (String) -> [(name: String, title: String, shortcut: String, available: Bool)] = { _ in [] }
+  public var performMenu: (String, String) -> Bool = { _, _ in false }
   public var reload: (String, Bool) -> Bool = { _, _ in false }
   private var keys = [String: String]()
   private var registrations = [String: UUID]()
@@ -375,6 +379,16 @@ public final class ControlSocket {
     }.map(\.id))
     if grant.registration != nil && available.isEmpty { fail(.denied); return }
     var plan = ControlPlan(handler: handler, args: request.arguments, state: snapshot, available: available, owner: client == "terminal")
+    if handler == .run_command {
+      plan.menuWindowIsKey = menuWindowIsKey
+      if let store = workspace() { plan.menuAddressing = store.env }
+      plan.developerProfiles = available.filter { id in
+        snapshot.profiles[id].map { policy.level(client: client, profile: $0, incognito: false) >= .developer } == true
+      }
+    }
+    plan.menu = { [menuRows] window in
+      menuRows(window).map { ControlMenuItem(name: $0.name, title: $0.title, shortcut: $0.shortcut, available: $0.available) }
+    }
     plan.readable = Set(snapshot.profiles.values.filter {
       policy.level(client: client, profile: $0, incognito: false) >= .read
     }.map(\.id))
@@ -404,7 +418,7 @@ public final class ControlSocket {
         pageLevel = .off
       }
       let rawPicture = handler == .screenshot_tab && pageLevel == .developer
-      let required = rawPicture ? AgentAccess.developer : request.access
+      let required = rawPicture ? AgentAccess.developer : handler == .run_command ? plan.menuAccess : request.access
       let profiles = plan.authorizedProfiles
       let shared = plan.usesEngineProfiles
       let authorizedState: @MainActor (Bool) -> BrowserState? = { [weak self, weak c] samePage in
@@ -579,6 +593,13 @@ public final class ControlSocket {
           result["ids"] = JSONValue(slept)
           self.reply(request.id, c, result: .object(result))
         }
+      case .menu(let name, let window):
+        guard let store = workspace(), store.state == snapshot, !store.memory.closingWindows.contains(window),
+          c.allowed() else { fail(.not_found); return }
+        if plan.focusBeforeMenu, let focus = plan.focus { changed(snapshot, snapshot, focus) }
+        guard c.allowed(), performMenu(name, window) else { fail(.not_found); return }
+        if !plan.focusBeforeMenu, let focus = plan.focus { changed(snapshot, store.state, focus) }
+        reply(request.id, c, result: .object(plan.receipt))
       case .reload(let id):
         guard reload(id, request.arguments["bypass_cache"] == true) else { fail(.no_page); return }
         reply(request.id, c, result: ["success": true, "id": .string(id)])
@@ -605,10 +626,12 @@ public final class ControlSocket {
         if plan.opensWindowForTab { plan.focus = created }
         if let id, request.arguments["private"] != true { result["id"] = .string(id) }
         if handler != .config_set {
-          changed(snapshot, store.state, handler == .new_window && request.arguments["focus"] == true ? id : plan.focus)
+          changed(snapshot, store.state, plan.focusCreatedWindow ? id : plan.focus)
         }
         reply(request.id, c, result: .object(result))
       }
+    } catch let error as ControlMenuError {
+      reply(request.id, c, error: error.code, commands: error.names, reason: error.reason)
     } catch { fail(error as? ControlRefusal ?? .not_found) }
   }
 
@@ -818,9 +841,11 @@ public final class ControlSocket {
     }
   }
 
-  private func reply(_ id: String, _ c: Connection, result: JSONValue? = nil, error: ControlRefusal? = nil, matches: JSONValue? = nil) {
+  private func reply(_ id: String, _ c: Connection, result: JSONValue? = nil, error: ControlRefusal? = nil, matches: JSONValue? = nil, commands: [String]? = nil, reason: String? = nil) {
     var body: JSONObject = ["version": 1, "id": .string(id)]
     if let matches { body["error"] = ["code": "ambiguous", "matches": matches] }
+    else if let error, let reason { body["error"] = ["code": .string(error.rawValue), "reason": .string(reason)] }
+    else if let error, let commands { body["error"] = ["code": .string(error.rawValue), "commands": JSONValue(commands)] }
     else if let error { body["error"] = ["code": .string(error.rawValue)] }
     else { body["result"] = result }
     let data = Data(JSONValue.object(body).text().utf8)

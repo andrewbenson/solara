@@ -7,6 +7,42 @@ from solara_cli import commands
 
 
 class Catalog(unittest.TestCase):
+    def test_all_menu_actions_classified(self):
+        root = Path(__file__).resolve().parents[3]
+        menu = (root / "packages/shell/ios/Menus.swift").read_text()
+        policy = (root / "native/SolaraKit/Sources/SolaraUI/Services/ControlMenu.swift").read_text()
+        items = set()
+        for line in menu.splitlines():
+            if "func cmd(" in line or "CommandItem(title, command," in line:
+                continue
+            calls = re.findall(r'\b(?:cmd|CommandItem)\(', line)
+            names = re.findall(r'\b(?:cmd|CommandItem)\(.*?, "([^"]+)"', line)
+            self.assertEqual(len(calls), len(names), line)
+            items.update(names)
+        rules = {key: kind for keys, kind in re.findall(r'classify\("([^"]+)", \.(allow|exclude)', policy) for key in keys.split()}
+        self.assertTrue({"newTab", "openSettings", "autofill"} <= items)
+        self.assertFalse(items - rules.keys())
+        for name in ("quit", "restart", "restartToUpdate", "updates", "openSettings", "toggleJavaScriptFromAppleEvents",
+                     "clearBrowsingData", "autofill", "dontSyncWindow", "resumeWindowSync", "renameSyncedWindow",
+                     "foldSyncedWindow", "print", "openFile", "newIncognitoWindow", "renameTab", "closeTab"):
+            self.assertEqual(rules[name], "exclude", name)
+
+        for name in ("toggleSidebar toggleSidebarIconsOnly toggleTabLayout toggleAddressBar toggleBookmarksBar toggleFullUrl "
+                     "setSidebarPosition setBookmarksBar setAppearance toggleMute nextProfile previousProfile switchProfile "
+                     "focusCommandBar openSplitPane findNext findPrevious downloads showHistory manageBookmarks keyboardShortcuts "
+                     "taskManager devTools toggleDevTools inspectElements javaScriptConsole").split():
+            self.assertEqual(rules[name], "allow", name)
+
+    def test_workspace_actions(self):
+        root = Path(__file__).resolve().parents[3]
+        for name in ("run_command", "reopen_tabs", "wake_tab", "split_tabs", "little_window"):
+            row = commands.TABLE[name]
+            self.assertEqual(row["access"], "act")
+            for enabled in (False, True):
+                self.assertEqual(name in {tool["name"] for tool in commands.tools(enabled)}, enabled)
+            for doc in ("docs/cli.md", "apps/cli/solara_cli/skill/SKILL.md"):
+                self.assertIn("solara " + row["cli"] + " ", (root / doc).read_text())
+
     def test_surface(self):
         rows = commands.TABLE
         self.assertEqual(len(rows), len({row["name"] for row in rows.values()}))

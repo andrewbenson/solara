@@ -32,7 +32,7 @@ public struct Command: Sendable, Equatable {
 
   public static let known: Set<String> = [
     "pageReport", "registerKeepAliveRuntime", "importWorkspace", "setWindowLayout", "setSidebarPosition",
-    "setWindowSidebar", "newTab", "settleNewTab", "closeTab", "closeTabs", "activate", "activateNumberedTab", "prepareVisiblePanePages", "activateVisiblePane",
+    "setWindowSidebar", "newTab", "settleNewTab", "closeTab", "closeTabs", "wakeTab", "activate", "activateNumberedTab", "prepareVisiblePanePages", "activateVisiblePane",
     "switchPageEngine", "handOffPin", "activateIndex", "cycle", "navigate", "updateTab", "navigated", "faviconChanged",
     "closeCommandTabs", "openSidebarLiveItem", "reopenCommandClosed", "restoreCommandWindow", "duplicateTab", "togglePin", "moveTab",
     "moveTabBy", "createWindow", "closeWindow", "setChromeWindowClosePending", "commitChromeWindowClose", "restoreClosingWindow", "forgetClosedWindow", "setWindowKeptOnClose",
@@ -208,6 +208,15 @@ extension Session {
       closeTabs(a.strings(0), lastClosesWindow: a[1]?["lastClosesWindow"]?.truthy ?? false,
                 windowClosedByChrome: a[1]?["windowClosedByChrome"]?.truthy ?? false,
                 successor: a[1]?["successor"]?.string.flatMap { $0.isEmpty ? nil : $0 })
+    case "wakeTab":
+      let id = try a.requireString(0)
+      var next = state
+      if var tab = next.tabs[id], tab.unloaded == true {
+        takeDeferredPrimaryPage(&tab, in: &next)
+        wake(&tab)
+        next.tabs[id] = tab
+        set(next)
+      }
     case "activate": activate(try a.requireString(0))
     case "prepareVisiblePanePages": prepareVisiblePanePages(a.strings(0))
     case "activateVisiblePane": activateVisiblePane(try a.requireString(0), tabId: try a.requireString(1))

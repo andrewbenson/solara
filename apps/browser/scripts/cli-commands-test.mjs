@@ -1,3 +1,4 @@
+import { closeDriver, workspace } from "../../../scripts/lib/workspace-probe.mjs";
 import { acceptanceProbe } from "../../../scripts/lib/acceptance-probe.mjs";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
@@ -48,7 +49,7 @@ const fixture = session({
     { id: "z", windowId: "w3", url: url("third"), title: "CLI fixture third" },
   ],
 });
-const access = async (enabled) => {
+const access = async (enabled, workLevel = "act") => {
   const key = join(data, "Control", "cli.key");
   const deadline = Date.now() + 12000;
   while (enabled && !existsSync(key) && app.alive && Date.now() < deadline) await sleep(100);
@@ -58,6 +59,7 @@ const access = async (enabled) => {
   if (enabled) {
     policy.clients.terminal.cap = "act";
     for (const profile of Object.values(policy.profiles)) profile.level = "act";
+    policy.profiles[workId].level = workLevel;
   } else delete policy.clients.terminal;
   writeFileSync(file + ".next", JSON.stringify(policy), { mode: 0o600, flag: "wx" });
   renameSync(file + ".next", file);
@@ -200,9 +202,45 @@ try {
       assert.deepEqual(await state(), before);
     }
   });
+  await rep.check("view commands respect the caller, target and profile destination", async () => {
+    const target = ["--window", "w3"];
+    const { commands } = await invoke(["run", "--list", ...target]);
+    const available = name => commands.find(row => row.name === name)?.available;
+    for (const name of ["toggleSidebar", "toggleFullUrl", "setAppearance:dark", "setBookmarksBar:always", "setSidebarPosition:right",
+      "nextProfile", "previousProfile", "switchProfile:" + workId, "taskManager", "keyboardShortcuts", "showHistory", "manageBookmarks", "downloads"]) {
+      assert.equal(available(name), true, name);
+    }
+    for (const name of ["devTools", "toggleDevTools", "javaScriptConsole", "inspectElements", "findNext", "findPrevious"]) {
+      assert.equal(available(name), false, name);
+    }
+    assert.match(await invoke(["run", "quit", ...target], { code: 2 }), /quit is excluded.*Quits/);
+    assert.match(await invoke(["run", "setAppearance", ...target], { code: 2 }), /Needs a destination or value/);
+    assert.match(await invoke(["run", "findNext", ...target], { code: 2 }), /existing find query/);
+    assert.match(await invoke(["run", "toggleDevTools", ...target], { code: 2 }), /requires Developer access/);
+    const before = await workspace(app);
+    await invoke(["run", "toggleSidebar", ...target]);
+    const after = await workspace(app);
+    assert.equal(after.windows.w3.sidebarOpen, !before.windows.w3.sidebarOpen);
+    assert.equal(after.windows.w1.sidebarOpen, before.windows.w1.sidebarOpen);
+    await invoke(["run", "toggleSidebar", ...target]);
+    await invoke(["run", "toggleFullUrl", ...target]);
+    await invoke(["run", "toggleFullUrl", ...target]);
+    await invoke(["run", "switchProfile:" + workId, ...target]);
+    assert.equal((await workspace(app)).windows.w3.profileId, workId);
+    await invoke(["run", "previousProfile", ...target]);
+    assert.equal((await workspace(app)).windows.w3.profileId, "default");
+    assert.notEqual(frontApp()?.pid, app.pid);
+  });
   await rep.check("private profile/window/tab IDs stay absent from convenience listings", async () => {
     const privateState = await app.probe("driver.b", { action: "privateFixtureWindow", windowId: "w1", url: url("private") });
     assert.ok(privateState.tabId);
+    const menu = await invoke(["run", "--list", "--window", "w1"]);
+    assert.equal(menu.commands.find(row => row.name === "taskManager")?.available, false);
+    assert.ok(!JSON.stringify(menu).includes(privateState.profileId));
+    for (const args of [["run", "--list", "--window", privateState.windowId], ["run", "duplicateTab", "--window", privateState.windowId],
+      ["wake", privateState.tabId], ["split", "a", privateState.tabId]]) {
+      assert.match(await invoke(args, { code: 2 }), /unavailable/i);
+    }
     assert.ok(!(await invoke(["profiles"])).some((row) => row.id === privateState.profileId));
     assert.ok(!(await invoke(["windows"])).some((row) => row.id === privateState.windowId));
     assert.ok(!(await invoke(["tabs"])).some((row) => row.id === privateState.tabId));
@@ -220,6 +258,72 @@ try {
     await poll(() => driver.mounted(foreground), Boolean, "foreground tab");
     assert.equal(await driver.page("a", "discard"), "discarded");
     await poll(read, row => row?.discarded === true && row.bytes === null, "sleeping memory row");
+  });
+  await rep.check("wake reloads the discarded page without selecting it", async () => {
+    const before = (await state()).windows.find(w => w.id === "w1").activeTabIds;
+    assert.equal((await invoke(["wake", "a"])).success, true);
+    await poll(() => invoke(["tabs"]), rows => rows.some(t => t.id === "a" && !t.asleep), "awake page");
+    assert.deepEqual((await state()).windows.find(w => w.id === "w1").activeTabIds, before);
+  });
+  await rep.check("menu actions use the requested window and only exact names", async () => {
+    const target = ["--window", "w3"];
+    const { commands } = await invoke(["run", "--list", ...target]);
+    const duplicate = commands.find(item => item.name === "duplicateTab");
+    assert.ok(duplicate?.available);
+    assert.equal(typeof duplicate.shortcut, "string");
+    assert.ok(!commands.some(item => ["openSettings", "clearBrowsingData", "autofill", "newIncognitoWindow"].includes(item.name)));
+    assert.match(await invoke(["run", "duplicateTa", ...target], { code: 2 }), /Unknown.*duplicateTab/);
+    const tabs = () => invoke(["tabs", ...target]);
+    const count = (await tabs()).length;
+    await invoke(["run", duplicate.title, ...target]);
+    await poll(tabs, rows => rows.length === count + 1, "duplicate in w3");
+    await invoke(["run", "duplicateTab", ...target]);
+    await poll(tabs, rows => rows.length === count + 2, "second duplicate in w3");
+  });
+  await rep.check("split, separate, reopen and open Little Solara without app focus", async () => {
+    const a = (await invoke(["open", url("split-a"), "--window", "w1"])).id;
+    const b = (await invoke(["open", url("split-b"), "--window", "w1"])).id;
+    await invoke(["split", a, b]);
+    const splits = async () => Object.values((await workspace(app)).splits);
+    await poll(splits, rows => rows.some(row => row.tabIds.includes(a) && row.tabIds.includes(b)), "split");
+    await invoke(["split", "--separate", b]);
+    await poll(splits, rows => !rows.some(row => row.tabIds.includes(a)), "separation");
+    await invoke(["tab", "close", a]);
+    await invoke(["tab", "close", b]);
+    assert.equal((await invoke(["reopen", "2"])).count, 2);
+    await poll(() => invoke(["tabs"]), rows => ["split-a", "split-b"].every(name => rows.some(t => t.url === url(name))), "restored tabs");
+    const little = await invoke(["little", url("little"), "--profile", "default"]);
+    await poll(() => closeDriver(app, "inventory"), value => value.windows.some(w => w.id === little.id && w.visible), "Little window");
+    const s = await workspace(app);
+    assert.equal(s.windows[little.id].kind, "small");
+    assert.ok(Object.values(s.tabs).some(t => t.windowId === little.id && t.url === url("little")));
+    assert.notEqual(frontApp()?.pid, app.pid);
+  });
+  await rep.check("blocked windows and closed tabs stay invisible", async () => {
+    const visible = await invoke(["open", url("visible-closed"), "--window", "w1"]);
+    const hidden = await invoke(["open", url("blocked-closed"), "--window", "w2"]);
+    await invoke(["tab", "close", visible.id]);
+    await invoke(["tab", "close", hidden.id]);
+    await access(true, "off");
+    await poll(() => invoke(["windows"]), rows => !rows.some(w => w.id === "w2"), "blocked window");
+    for (const args of [["run", "--list", "--window", "w2"], ["run", "duplicateTab", "--window", "w2"],
+      ["little", url("forbidden"), "--profile", workId], ["wake", "work-tab"], ["split", "a", "work-tab"]]) {
+      assert.match(await invoke(args, { code: 2 }), /unavailable/i);
+    }
+    const menu = await invoke(["run", "--list", "--window", "w1"]);
+    assert.ok(!JSON.stringify(menu).includes(workId));
+    for (const name of ["nextProfile", "previousProfile", "switchProfile:" + workId]) {
+      const refusal = await invoke(["run", name, "--window", "w1"], { code: 2 });
+      assert.doesNotMatch(refusal, /p-work-1|Work|w2/);
+      assert.match(refusal, /unavailable/i);
+    }
+    const receipt = await invoke(["reopen"]);
+    assert.equal(receipt.count, 1);
+    const s = await workspace(app);
+    assert.ok(Object.values(s.tabs).some(t => t.url === url("visible-closed")));
+    assert.ok(!Object.values(s.tabs).some(t => t.url === url("blocked-closed")));
+    assert.ok(s.closedTabs.some(entry => entry.tab.url === url("blocked-closed")));
+    await access(true);
   });
   await rep.check("Settings revocation prevents all convenience reads and actions", async () => {
     await access(false);

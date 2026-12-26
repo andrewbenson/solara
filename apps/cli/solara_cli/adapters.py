@@ -65,6 +65,9 @@ def generated_parser(actions, groups, existing, row):
     parser.add_argument("--data-dir", metavar="DIR")
     schema = row["inputSchema"]
     for key, field in schema["properties"].items():
+        if (row["name"], key) in (("run_command", "name"), ("reopen_tabs", "count")):
+            parser.add_argument(key, nargs="?", metavar=key.upper(), type=int if key == "count" else str, default=field.get("default"))
+            continue
         if key == "dry_run":
             parser.add_argument("--dry-run", action="store_true")
             continue
@@ -150,6 +153,10 @@ def arguments_for(row, args):
     elif values.get("dry_run"):
         raise ValueError()
     result = {key: values[key] for key in fields if values.get(key) is not None}
+    if row["name"] == "run_command" and (bool(args.name) == args.list or args.list and args.focus):
+        raise ValueError("Give a command name or --list")
+    if row["name"] == "split_tabs" and (args.separate != (len(args.tabs) == 1) or len(set(args.tabs)) != len(args.tabs)):
+        raise ValueError("Give two or three distinct tabs or --separate TAB")
     if row["name"] == "power":
         result.pop("watch", None)
     commands.validate(result, schema)
@@ -254,6 +261,10 @@ def format_result(kind, result, args):
         result = {key: f"{value}  (config.json)" if key in overrides else value for key, value in result["settings"].items()}
     if kind == "receipt" and type(result.get("success")) is not bool:
         raise control.ControlError("protocol")
+    if getattr(args, "control_command", None) == "run_command" and getattr(args, "list", False):
+        return "\n".join("\t".join((tab_memory.clean(item["name"]), tab_memory.clean(item["title"]),
+                                    tab_memory.clean(item["shortcut"]), "available" if item["available"] else "disabled"))
+                         for item in result["commands"]) or "(none)"
     lines = [f"{tab_memory.clean(key)}  {tab_memory.clean(str(value))}" for key, value in result.items()]
     bulk = getattr(args, "control_command", None) in ("close_duplicates", "sleep_idle")
     preview = getattr(args, "dry_run", False) or (bulk and not args.apply)

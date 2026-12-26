@@ -5,6 +5,7 @@ import SolaraOmnibox
 import SolaraStore
 
 enum ControlHandler: String, CaseIterable {
+  case run_command, reopen_tabs, wake_tab, split_tabs, little_window
   case current_url, current_text, power, list_tabs, list_windows, list_profiles, list_sidebar, list_pins, search_history, find
   case read_tab, screenshot_tab, open_tab, navigate_tab, activate_tab, close_tab, reload_tab, duplicate_tab, mute_tab, sleep_tab
   case pin_tab, unpin_tab, close_duplicates, sleep_idle, new_window, close_window, move_tab, switch_profile, sidebar_edit, delete_group, delete_folder
@@ -47,6 +48,7 @@ struct ControlPlan {
     case sidebar(JSONValue)
     case reload(String)
     case sleep([String])
+    case menu(String, String)
     case bug(String)
     case bookmarks
     case downloads
@@ -64,6 +66,17 @@ struct ControlPlan {
   var receipt: JSONObject = ["success": true]
   var focus: String? = nil
   var opensWindowForTab = false
+  var focusCreatedWindow = false
+  var developerProfiles = Set<String>()
+  var menuAccess: AgentAccess = .act
+  var menuWindowIsKey: (String) -> Bool = { _ in true }
+  var menuAddressing: WebAddressing = PlainWebAddressing()
+  var focusBeforeMenu = false
+  var configurationProfile: String? {
+    guard owner || !ControlHandler.config_set.ownerOnly, let id = try? implicitProfile(), available.contains(id) else { return nil }
+    return id
+  }
+  var menu: (String) -> [ControlMenuItem] = { _ in [] }
 
   func selector() throws -> String? {
     guard let value = args["profile"]?.string else { return nil }
@@ -101,6 +114,23 @@ struct ControlPlan {
     let destination = args["window"]?.string
     if let raw = args["url"]?.string { try validateURL(raw) }
     switch handler {
+    case .run_command: return try runMenu()
+    case .reopen_tabs: return try reopen(nil)
+    case .split_tabs: return try split()
+    case .wake_tab:
+      let t = try allowedTab(id)
+      profiles = [t.profileId, try allowedWindow(t.windowId).profileId]
+      if t.unloaded == true {
+        return .commands([Command("wakeTab", [.string(id)])], id)
+      }
+      guard state.live[id]?.discarded == true else { throw ControlRefusal.invalid_arguments }
+      return .reload(id)
+    case .little_window:
+      focusCreatedWindow = wantsFocus
+      let profile = try selector() ?? allowedWindow(state.ui.focusedWindowId).profileId
+      guard let url = args["url"] else { throw ControlRefusal.invalid_arguments }
+      profiles = [profile]
+      return .commands([Command("createWindow", [["small": true, "url": url, "profileId": .string(profile), "background": .bool(!wantsFocus)]])], nil)
     case .current_url, .current_text, .read_tab, .screenshot_tab, .list_elements, .back_tab, .forward_tab, .select_option, .check_box, .uncheck_box, .scroll_page,
       .wait_tab, .click, .type_text, .fill_form, .console, .network, .evaluate, .emulate, .capture_page, .capture_element, .print_pdf, .send_keys, .send_mouse:
       if handler.pageTool && id.isEmpty { throw ControlRefusal.invalid_arguments }
@@ -192,6 +222,7 @@ struct ControlPlan {
       profiles = try state.cliSidebarProfiles(request)
       return .sidebar(request)
     case .new_window:
+      focusCreatedWindow = wantsFocus
       if args["private"] == true {
         guard args.keys.allSatisfy({ $0 == "private" || $0 == "focus" }) else { throw ControlRefusal.invalid_arguments }
         let profile = state.settings.defaultProfileId

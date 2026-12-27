@@ -147,7 +147,7 @@ Planned 2026-12-26. Reproduce each item on the current build before scheduling i
 | Deleting a profile removes its Touch ID passkeys from the Mac's keychain | planned |
 | GitHub issue #3: clicks land where the pointer is, and the window has a place to drag it by when the address bar is in the sidebar | planned |
 
-## 0.5.5: everyday features
+## 0.5.5: everyday features, and a WireGuard or Tailscale connection per profile
 
 Planned 2026-12-26. The list can change after 0.5.2 has been used.
 
@@ -158,6 +158,12 @@ Planned 2026-12-26. The list can change after 0.5.2 has been used.
 | Split View: double-click a divider to even the panes; the active pane is marked | planned |
 | Settings: short plain explanations, and site search shortcuts that are easy to find | planned |
 | Importing from Chrome installs its Web Store extensions instead of only listing them | planned |
+| Attach a WireGuard configuration to a profile (import a .conf or paste one; the private key lives in the Keychain, never in sync) | moved from 1.1.0 (owner 2026-12-26): planned |
+| A WireGuard tunnel inside Solara, in userspace with no system VPN or admin prompt (wireguard-go or boringtun), one per configuration, exposing a local proxy only Solara can reach | moved from 1.1.0 (owner 2026-12-26): planned |
+| Route all of the profile's traffic through it: Chromium's per-profile proxy (pages, extensions, downloads, service workers) and WebKit's per-data-store proxy; Solara's own requests for that profile go through it too | moved from 1.1.0 (owner 2026-12-26): planned |
+| No leaks: DNS resolves through the tunnel, WebRTC is forced through the proxy, HTTP/3 falls back to TCP, and a tunnel that drops stops the profile's traffic rather than letting it out; leak tests for DNS, WebRTC and the visible IP | moved from 1.1.0 (owner 2026-12-26): planned |
+| A connected / connecting / failed indicator in the profile's sidebar | moved from 1.1.0 (owner 2026-12-26): planned |
+| Tailscale per profile: sign in from a profile to reach its tailnet, with an optional exit node for all its traffic, on the same per-profile routing and leak tests as WireGuard | added by the owner 2026-12-26: planned; prototype first to measure app size, memory and power |
 
 ## 1.0.0: all Swift
 
@@ -168,15 +174,10 @@ Expo modules.
 |---|---|
 | Perf: the speed comparison against the previous stable, deferred since 0.1.0 | planned |
 
-## 1.1.0: a VPN per profile, and Safari extensions in WebKit mode
+## 1.1.0: Safari extensions in WebKit mode
 
 | Item | Status |
 |---|---|
-| Attach a WireGuard configuration to a profile (import a .conf or paste one; the private key lives in the Keychain, never in sync) | planned |
-| A WireGuard tunnel inside Solara, in userspace with no system VPN or admin prompt (wireguard-go or boringtun), one per configuration, exposing a local proxy only Solara can reach | planned |
-| Route all of the profile's traffic through it: Chromium's per-profile proxy (pages, extensions, downloads, service workers) and WebKit's per-data-store proxy; Solara's own requests for that profile go through it too | planned |
-| No leaks: DNS resolves through the tunnel, WebRTC is forced through the proxy, HTTP/3 falls back to TCP, and a tunnel that drops stops the profile's traffic rather than letting it out; leak tests for DNS, WebRTC and the visible IP | planned |
-| A connected / connecting / failed indicator in the profile's sidebar | planned |
 | Safari web extensions in WebKit mode, for password managers first (owner, 2026-11-11: 1Password is the motivation). Prototype first, 1 to 2 weeks: load a Safari web extension from an installed app's `.appex` with WebKit's `WKWebExtensionController` (macOS 15.4 and later) into WebKit-mode tabs, and find out whether native messaging reaches the extension's own handler so 1Password and Bitwarden can talk to their apps; that answer decides the rest | planned |
 | If the prototype works: Solara's tabs and windows exposed through `WKWebExtensionTab` / `WKWebExtensionWindow`, native toolbar buttons, popups and permission prompts (SolaraKit, like the 0.3.0 popup frame), an extensions list per profile, and discovery of installed apps that carry Safari extensions. Limits: WebKit tabs only (Chromium tabs keep Chrome extensions), Safari's API subset, and apps that only expect Safari | planned |
 | New Tab image backgrounds in Personalize (owner 2026-11-17, low priority): pick any of the macOS wallpapers or a custom image of your own; a dim/blur control so the Liquid Glass bar and text stay legible, optionally a different image for light and dark; custom images sync as files with the theme, nothing fetched from the web | planned |

@@ -1,24 +1,24 @@
 # Bookmark scale benchmark
 
-Build a matching dev-identity Release app with the pinned engine. From the repository root:
+Build a dev-identity Debug app with the pinned engine. From the repository root:
 
 ```sh
-SOLARACORE_FRAMEWORK="$(packages/solaracore/scripts/fetch-engine.sh)" timeout 1500 scripts/agent/build-app --as bm3 --force --config Release
+SOLARACORE_FRAMEWORK="$(packages/solaracore/scripts/fetch-engine.sh)" timeout 540 scripts/agent/build-app --as bm3 --force --config Debug
 ```
 
 Then measure into a new scratch directory:
 
 ```sh
-timeout 540 scripts/agent/locked perflab --as bm3 -- scripts/agent/locked uitest --as bm3 -- node apps/browser/scripts/bookmarks-scale-bench.mjs --app apps/browser/build-bm3/Build/Products/Release/Solara.app --out <new-scratch-directory>
+timeout 540 scripts/agent/locked perflab --as bm3 -- scripts/agent/locked uitest --as bm3 -- node apps/browser/scripts/bookmarks-scale-bench.mjs --app apps/browser/build-bm3/Build/Products/Debug/Solara.app --debug --out <new-scratch-directory>
 ```
 
-The driver generates its HTML export and every bookmark. It launches hidden, blocks external network resolution, leaves native bookmark ownership enabled, records results in `results.json`, and quits its instances. The output directory must be new. `--sample` records the process, including its main and JS threads, during each measured operation. `--check` fails on the reported latency and stall budgets. `--self-test` checks generated fixture counts without launching an app. Debug validation uses `--debug` and a private Metro server on port 8104.
+The driver generates its HTML export and every bookmark. It launches hidden, blocks external network resolution, leaves native bookmark ownership enabled, records results in `results.json`, and quits its instances. The output directory must be new. `--sample` records the process during each measured operation. `--check` fails on the reported latency and stall budgets. `--self-test` checks generated fixture counts without launching an app. `--debug` allows 60 seconds for drag observation. The driver uses native Debug probes.
 
 The import uses the HTML parser and the same placement and durable acceptance path as the import UI. The scale fixture contains 300 direct bar links, a folder of 3,000 links and a folder of 1,700 links. It waits for engine readiness before relaunching for the launch measurement.
 
 Elapsed times begin inside the app. Page observations require native model state and a materialized row; bar observations require native snapshot/layout state. Menu timing includes NSMenu construction. These measurements do not certify that the display painted a frame. In particular, a locked display leaves visible-paint latency pending. Relaunch time includes the driver readiness handshake and is an upper bound. Scrolling waits for a changed native offset and materialized rows before returning to the top. Individual edits are measured through durable acceptance and native state propagation.
 
-Main/JS stalls are CFRunLoop busy iterations captured by the existing `acframes.m` probe. The stall budget is 100 ms, page/menu opening 300 ms, and edit state propagation 50 ms. Compare matching baseline and candidate apps in alternating runs under the timing lock. Record display state and machine load; sampled runs are diagnostic, and unsampled runs provide comparison timings.
+Main-thread stalls are CFRunLoop busy iterations captured by the existing `acframes.m` probe. The stall budget is 100 ms, page/menu opening 300 ms, and edit state propagation 50 ms. Compare matching baseline and candidate apps in alternating runs under the timing lock. Record display state and machine load; sampled runs are diagnostic, and unsampled runs provide comparison timings.
 
 ## 2026-11-11 measurements
 

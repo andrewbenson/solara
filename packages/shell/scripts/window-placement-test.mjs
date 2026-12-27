@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
-import {launch, parsePort, session, sleep} from '../../../scripts/lib/instance.mjs';
+import {launch, session, sleep} from '../../../scripts/lib/instance.mjs';
 
 assert.equal(process.argv.length, 4, 'usage: node packages/shell/scripts/window-placement-test.mjs <Debug app> <scratch>; run under scripts/agent/locked uitest and timeout');
 const appPath = resolve(process.argv[2]);
@@ -121,7 +121,8 @@ try {
   const compilation = spawnSync('xcrun', ['clang', '-fobjc-arc', '-dynamiclib', '-framework', 'AppKit', '-o', library, join(import.meta.dirname, 'window-placement-probe.m')], {encoding: 'utf8', timeout: remaining(20000)});
   writeFileSync(join(scratch, 'compile.json'), JSON.stringify({status: compilation.status, stdout: compilation.stdout, stderr: compilation.stderr, error: compilation.error?.message}, null, 2));
   assert.equal(compilation.status, 0, `probe compilation failed: ${compilation.stderr || compilation.error}`);
-  app = await launch(appPath, {data, keepData: true, metroPort: parsePort(process.env.METRO_PORT ?? '8081'), startTimeout: remaining(20000), ready: {timeout: remaining(20000)}, onboarded: true, session: session({windows: [{id: 'w1', frame: [80, 80, 1100, 700]}], tabs: [{id: 't1', windowId: 'w1', url: 'about:blank'}]}), env: {DYLD_INSERT_LIBRARIES: library, SOLARA_FRAME_PROBE: scratch}});
+  app = await launch(appPath, {data, keepData: true, probe: true, startTimeout: remaining(20000), ready: false, onboarded: true, session: session({windows: [{id: 'w1', frame: [80, 80, 1100, 700]}], tabs: [{id: 't1', windowId: 'w1', url: 'about:blank'}]}), env: {DYLD_INSERT_LIBRARIES: library, SOLARA_FRAME_PROBE: scratch}});
+  await app.waitForSnapshot({windowId: 'w1'}, state => state.windows.some(w => w.id === 'w1' && w.chromeWindowNumber != null), {timeout: remaining(20000)});
   const initial = await command('read');
   const original = initial.settled.frame;
   const areas = [['left half', 0, 0, .5, 1], ['right half', .5, 0, .5, 1], ['top half', 0, .5, 1, .5], ['bottom half', 0, 0, 1, .5], ['top left quarter', 0, .5, .5, .5], ['top right quarter', .5, .5, .5, .5], ['bottom left quarter', 0, 0, .5, .5], ['bottom right quarter', .5, 0, .5, .5], ['fill', 0, 0, 1, 1]];
@@ -152,7 +153,7 @@ try {
   await frame('restore after window button actions', array(original));
   await drags('browser', initial.screens);
   await frame('restore browser before Settings', array(original));
-  const settingsCommand = await app.eval('return ac.runCommand({command:"openSettings",arg:null,windowId:"w1"})', {timeout: remaining(8000)});
+  const settingsCommand = await app.probe('input.key', {windowId: 'w1', key: ',', keyCode: 43, modifiers: ['command']}, {timeout: remaining(8000)});
   operations.push({action: 'openSettings', result: settingsCommand ?? null});
   save();
   await sleep(Math.min(1000, remaining(1000)));

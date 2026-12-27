@@ -792,7 +792,10 @@ final class ProbeHost {
       }
     }
     if ["personalize", "notice", "noticeState"].contains(action) {
-      guard let mode = args["mode"] as? String, ["state", "key", "press", "close", "focus", "find", "hover", "fixture", "open", "queue"].contains(mode),
+      guard let mode = args["mode"] as? String else { throw ProbeFailure.invalidArgument }
+      let pageMotion = action == "notice" && args["kind"] as? String == "releaseNotesPage" && mode == "motion"
+        && (args["argument"] as? String).flatMap(Double.init).map { (0...10).contains($0) } == true
+      guard pageMotion || ["state", "key", "press", "close", "focus", "find", "hover", "fixture", "open", "queue"].contains(mode),
         args["argument"] is NSNull || ((args["argument"] as? String)?.utf8.count ?? 257) <= 256
       else { throw ProbeFailure.invalidArgument }
     }

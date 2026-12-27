@@ -30,7 +30,7 @@ Bun runs the workspace scripts. Node runs tooling, browser and Raycast tests.
 Typecheck covers Raycast. The root test runs the workspaces below and the
 explicit list of tooling and Raycast tests in `package.json`. The native probes need C and C++20 compilers.
 Linux skips the Mac suites. Use a Mac for SwiftPM, AppKit, Foundation,
-the native fixture programs and the property list check. SolaraKit and the host harnesses run separately.
+the native fixture programs and the property list check. Run the full SolaraKit and host suites separately. The macOS Settings workspace runs both hosts below as part of `bun run test`.
 
 | Package | Command | Coverage |
 | --- | --- | --- |
@@ -42,8 +42,9 @@ the native fixture programs and the property list check. SolaraKit and the host 
 | SolaraCore | `bun run --cwd packages/solaracore test` | PiP, tab and window behavior, agent tools and Node tests |
 | Raycast | `bun run --cwd extras/raycast-solara test` | Raycast CLI transport, search paging, deduplication and legacy script fixtures |
 | `native/SolaraKit` | `swift test -Xswiftc -DSOLARA_PROBES` in `native/SolaraKit` (without the define `SolaraProbesTests` compiles to nothing and is skipped silently) | every suite |
-| `packages/settings` native hosts | `scripts/agent/host-harnesses` runs all registered harnesses with one SolaraKit build, the `.build` swift test uses; `--only onboarding-host,side-panel-host,sheet-host` selects hosts, `--list` lists them. Their scratch is the clone's `.hill/host-harnesses`, reused by every run (`--scratch <dir>` outside the repo instead). Required for stable releases, optional for nightly; not part of `bun run test`. Standalone: `SOLARA_HOST_TEST_BUILD=<scratch> python3 packages/settings/tests/<onboarding-host, side-panel-host or sheet-host>/run.py [--products <SolaraKit products>] [case...]`; pairing-host and pairing-service take `--products <SolaraKit products> --scratch <dir>`, the other three take `--scratch <dir>` | onboarding (36), pairing, side panel width/echo races and page ownership/replacement/empty/closing lifetime (12), native sheet lifetime and events (11), the native bookmark writer's durable, fenced replacement (8) |
-| New Tab notices | `node apps/browser/scripts/newtab-notices-test.mjs <Debug app> <scratch directory>` | A due seven-day check-in and explicitly queued 1.0 release notes in hidden windows: native-only banner/postcard/page, light/dark rest and hover captures, keyboard/AX close, New Tab field text/selection restoration, focus moved elsewhere, navigation, profile and window fences. The native hosts also send inactive-window mouse events: feedback rejects the activation click, while a deliberate later click emits feedback once. `--baseline` requires a frozen pre-port RN bundle and captures those fixtures for matched comparisons. `scripts/agent/host-harnesses --only check-in-host,postcard-host,personalize-host --scratch <scratch directory>` exercises native input and lifetime paths. Inspection hooks are Debug-only; `scripts/agent/probe-scan <Release app>` checks their absence. |
+| Settings | `bun run --cwd packages/settings test` or `scripts/agent/host-harnesses --only selection-host,onboarding-host` | No browser or visible window required. Selection checks two real overlay slots, input, replacement and cleanup. Onboarding runs 30 cases covering window binding, startup, import cancellation, folder choice and durable join recovery across remounts. |
+| All native hosts | `scripts/agent/host-harnesses` shares SolaraKit's SwiftPM build. Use `--list` for names and `--only name,name` for a subset. Logs go to `.hill/host-harnesses/logs` or use `--scratch <outside-repo-dir>`. | Required for stable releases, optional for nightly. Includes pairing, side panel, sheet, bookmark, overlay and notice hosts. |
+| New Tab notices | `node apps/browser/scripts/newtab-notices-test.mjs <Debug app> <scratch directory>` | A due seven-day check-in and explicitly queued 1.0 release notes in hidden windows: native-only banner/postcard/page, light/dark rest and hover captures, keyboard/AX close, New Tab field text/selection restoration, focus moved elsewhere, navigation, profile and window fences. The native hosts also send inactive-window mouse events: feedback rejects the activation click, while a deliberate later click emits feedback once. Compare the six PNGs and matching state JSON files in `captures/` at the same display scale, window size and layout. The driver checks settled motion and state. It has no pixel baseline. `scripts/agent/host-harnesses --only check-in-host,postcard-host,personalize-host --scratch <scratch directory>` exercises native input and lifetime paths. Inspection hooks are Debug-only; `scripts/agent/probe-scan <Release app>` checks their absence. |
 | Native overlay hosts | `scripts/agent/host-harnesses --only sad-tab-host,selection-host,swipe-host,frozen-page-host,area-recovery-host,favicon-host --scratch <outside-repo-dir>` | Actual Swift hosting/state mapping, actions, replacement, current receipts and unmount; swipe also covers native New Tab marks. Recovery and Search controls cover explicit keyboard traversal, Space/Return/keypad Enter, AX press, preserved page focus on presentation and inactive first clicks through AppKit with a rejecting first-mouse control |
 | Main-process memory soak | `node apps/browser/scripts/main-process-memory-soak.mjs <Debug app> <new scratch directory> [--repetitions 600] [--max-growth-mib 28]` on the workhorse VM | Opens and closes 600 fixture tabs in a hidden native-only instance after a 100 s settle and fails if the main process's `phys_footprint` grows past the bound (main before the closed-tab replay fix: +38 MiB; after: +19 MiB). A measurement, not a landing gate: idle transients reach about 35 MiB, so read the trend, and `PagePatchRingTests` is the deterministic guard |
 | Closed tabs free their page views | `node apps/browser/scripts/closed-page-views-test.mjs <Debug app> <new scratch directory> [--closes 8]` | Opens and closes fixture tabs in a hidden Debug instance and fails unless every closed tab's `WebContentsViewCocoa` deallocates within 10 s (`page.driver` `closedPageViews`). Debug-only bookkeeping such as `NoteEvent`'s event log must not keep a closed page alive, or Debug memory soaks report leaks Release doesn't have |
@@ -90,6 +91,19 @@ Use a short, absolute scratch path for the Terminal socket. Run
 `TMPDIR="$SCRATCH" node apps/browser/scripts/cli-sidebar-test.mjs "$APP"` with a Debug app.
 Run `node packages/solaracore/scripts/acceptance.mjs "$APP" "$SCRATCH/upgrade" retired-control`
 to check an upgraded profile without a debugging port. See [CLI tests](cli.md#test) for installer checks.
+
+### Comparing New Tab notices
+
+Use a fresh scratch directory per launch. The first two windows must expose Personalize before the driver
+queues notices. Check `dark-rest`, `light-rest`, both hover states and both release pages in `captures/`.
+Each PNG has a JSON file with window coordinates, display scale, glass frame and notice motion. The PNG
+is an in-process view capture. Inspect the separate Metal artifacts for the shader layers.
+
+The postcard enters at 2° and the open page ends at −1°. A fixed delay can catch the postcard still
+dropping or the page partway through its spring. Even the last timer tick varies slightly. The driver
+waits for natural settlement, then samples the page at four seconds of animation time through the Debug
+probe. Compare like crops and state before attributing individual edge or glyph pixels to layout.
+The original comparison is in `a393ed67e`, with the restored-tab fix and pixel analysis in `0fb379ede`.
 
 ## Running a single test
 
@@ -221,6 +235,7 @@ hand URLs to an instance whose env turns it off; any other way of handing an ins
 | Focus (SolaraCore) | `node packages/solaracore/scripts/activation-acceptance.mjs <Debug app> <scratch dir> [check…]` | The panes shown, Chrome's active tab and native focus agree |
 | Native perf | `node apps/browser/scripts/perf/native-bench.mjs --app <Release app> --out <dir>` | Launch, idle, memory, tab and window latency; the release perf gate (`docs/perf/README.md`) |
 | Option at launch (by hand, before each stable) | Hold Option while opening the candidate stable build on a test account with its own data | The "Open Solara in safe mode?" alert shows before any window; while it is up nothing hangs or crashes (the switch lock is not held during the question, `theOptionQuestionIsAskedWithoutHoldingTheSwitchLock`); Open in Safe Mode keeps native surfaces on, starts without the saved session or extensions, and leaves the saved session intact for the next normal launch. Settings › Advanced › Experimental shows the safe-mode note. Open Normally changes nothing. Test instances never show the alert, so no script covers it |
+| Native mute and drag regressions | `node apps/browser/scripts/rn-off-regressions-test.mjs <Debug app> <case>` | Choose `chromium`, `webkit`, `escape`, `drop`, `ticks`, `disabled` or `cross`. The separate `pristine` mute check requires LLDB attach permission. |
 | Native launch | `node apps/browser/scripts/rn-off-test.mjs <Debug app> [control\|defaults\|off\|unavailable\|safe\|layout\|newtab\|audit\|onboarding\|little-solara\|settings\|sync\|calibrate] [--json <file>]`, with `SOLARA_NATIVE_WINDOW_LAYOUT=0` and `=1` | Checks that native launch makes no bundle request. The control sends a synthetic request. Use `--list` for launch, recovery, layout, Settings and sync checks. |
 | Store unavailable | `node apps/browser/scripts/store-unavailable-test.mjs <Debug app> [leg…]` (`--list`) | Checks the recovery window and safe engine startup when the store fails to open. |
 

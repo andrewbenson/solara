@@ -14,10 +14,6 @@ enum HostedLaunch {
     if NativeBookmarksBar.enabled { HostedViews.declare(NativeBookmarksBar.kind) }
     HostedViews.declare(PanePrompts.kind)
     if NativeSidebarShell.enabled { HostedViews.declare(NativeSidebarShell.topic) }
-    HostedViews.declare(HostedPersonalize.kind)
-    HostedViews.declare(HostedCheckInBanner.kind)
-    HostedViews.declare(HostedPostcard.postcardKind)
-    HostedViews.declare(HostedPostcard.pageKind)
     HostedViews.declare(HostedFavicon.kind)
     HostedViews.declare(HostedAreaRecovery.kind)
     HostedViews.declare(HostedToolbarBackdrop.kind)
@@ -34,9 +30,6 @@ enum HostedLaunch {
       HostedViews.emit = { body in hosted.send("onHostedEvent", body) }
       NativeStatusBubble.register(); NativeSidebar.register(); NativeTabPickers.register()
       CompatibilityProfileChrome.register()
-      HostedPersonalize.register()
-      HostedCheckInBanner.register()
-      HostedPostcard.register()
       HostedFavicon.register()
       HostedAreaRecovery.register()
       HostedToolbarBackdrop.register()

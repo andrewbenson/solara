@@ -96,15 +96,40 @@ const openNotes = (windowId) => nativeNotices("open", { windowId, version: "1.0"
 const closeNotes = () => nativeNotices("close");
 const queueNotes = () => nativeNotices("queue", { version: "1.0" });
 const noticeDiagnostics = async () => ({ native: await postcard(), notices: await noticeState() });
-const capture = async (name) => {
+const capture = async (appearance, phase) => {
+  const name = `${appearance}-${phase}`;
+  const pageOpen = phase === "page";
+  const hovered = phase === "hover";
+  const dark = appearance === "dark";
+  const kind = pageOpen ? "releaseNotesPage" : "releaseNotesPostcard";
+  await until(name + " settled", () => postcard(kind), view =>
+    view.active && view.dark === dark && !view.leaving && view.hovered === hovered &&
+    view.trace.at(-1)?.elapsed > 2 && view.motion.opacity === 1 && view.motion.drop === 0 &&
+    view.motion.tooltip === Number(hovered) && Math.abs(view.motion.progress - 1) < 1e-10);
+  await until(name + " banner", () => banner(), view =>
+    view.active && view.visible && view.dark === dark && view.hovered === (phase !== "rest") &&
+    !view.leaving && view.opacity === 1 && view.scale === (phase === "rest" ? 1 : 1.02));
+  if (pageOpen) {
+    const settled = await postcard(kind, "motion", "4");
+    assert.equal(settled.motion.progress, 1);
+  }
   const { artifact } = await app.probe("view.capture", { windowId: "w1" });
   copyFileSync(join(app.data, artifact), join(captures, name + ".png"));
   const snapshot = await app.snapshot({ windowId: "w1", fields: [
     "root.consistent", "windows.id", "windows.frame", "windows.newTab", "windows.overlays",
     "tabs.id", "tabs.title", "tabs.url",
   ] });
-  const state = { snapshot, banner: await banner(), postcard: await postcard(), page: await postcard("releaseNotesPage") };
+  const state = { snapshot, glass: (await hero()).glass, banner: await banner(), postcard: await postcard(), page: await postcard("releaseNotesPage") };
   writeFileSync(join(captures, name + ".json"), JSON.stringify(state, null, 2));
+  assert.equal(snapshot.consistent, true);
+  assert.equal(state.glass.radius, 20);
+  assert.equal(state.page.active, pageOpen);
+  assert.equal(state.postcard.active, !pageOpen);
+  const notice = pageOpen ? state.page : state.postcard;
+  assert.equal(notice.version, "1.0");
+  assert.equal(notice.dark, dark);
+  assert.equal(notice.hovered, hovered);
+  assert.deepEqual(notice.card.slice(2), [320, 200]);
   if (name === "dark-rest" || name === "dark-page") {
     const directory = join(app.data, name + "-metal");
     mkdirSync(directory);
@@ -122,21 +147,21 @@ try {
   }), env: { SOLARA_NATIVE_SHELL: "1", SOLARA_NATIVE_NEWTAB: "1" } });
   app = await launching;
   await driver().waitForWindows("w1", "w2");
+  for (const id of ["w1", "w2"]) {
+    await until(id + " restored New Tab", () => driver().personalize(id), view => view.active);
+  }
   await fixture();
   await until("native notices mounted", async () => [await banner(), await postcard()], value => value.every(item => item.active));
-  await check("due check-in and queued 1.0 postcard match the light and dark fixture captures", async () => {
+  await check("capture settled check-in, 1.0 postcard and release page in both appearances", async () => {
     for (const appearance of ["dark", "light"]) {
       await driver().setting("appearance", appearance);
-      await sleep(1200);
-      await capture(`${appearance}-rest`);
+      await capture(appearance, "rest");
       await banner("hover", "true");
       await postcard("releaseNotesPostcard", "hover", "true");
-      await sleep(500);
-      await capture(`${appearance}-hover`);
+      await capture(appearance, "hover");
       assert.equal((await postcard("releaseNotesPostcard", "key", "What's new in Solara|Space")).accepted, true);
       await until("notes page opened", noticeState, value => value.page?.windowId === "w1" && !value.pending);
-      await sleep(1000);
-      await capture(`${appearance}-page`);
+      await capture(appearance, "page");
       assert.equal((await postcard("releaseNotesPage", "press", "Close release notes")).accepted, true);
       await until("page closed", () => noticeState().then(state => state.page), value => value === null);
       await queueNotes();

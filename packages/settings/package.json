@@ -2,5 +2,8 @@
   "name": "@solara/settings",
   "version": "0.0.0",
   "private": true,
-  "description": "Native Settings window"
+  "description": "Native Settings window",
+  "scripts": {
+    "test": "if [ \"$(uname -s)\" = Darwin ]; then ../../scripts/agent/host-harnesses --only selection-host,onboarding-host; fi"
+  }
 }

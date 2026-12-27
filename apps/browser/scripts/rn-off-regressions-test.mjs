@@ -5,24 +5,30 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { attach, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { assertNativeLaunch, attach, session, sleep } from "../../../scripts/lib/instance.mjs";
 
-const [binary, mode, feature] = process.argv.slice(2);
-assert.ok(binary && ["off", "on"].includes(mode) && ["pristine", "chromium", "webkit", "escape", "drop", "ticks", "disabled", "cross"].includes(feature),
-  "node apps/browser/scripts/rn-off-regressions-test.mjs <Debug app> off|on pristine|chromium|webkit|escape|drop|ticks|disabled|cross");
+const [binary, feature] = process.argv.slice(2);
+assert.ok(binary && ["pristine", "chromium", "webkit", "escape", "drop", "ticks", "disabled", "cross"].includes(feature),
+  "node apps/browser/scripts/rn-off-regressions-test.mjs <Debug app> pristine|chromium|webkit|escape|drop|ticks|disabled|cross");
 const scratch = mkdtempSync(join(tmpdir(), "ac-rn-off-"));
 const data = join(scratch, "data");
 const engine = feature === "webkit" ? "webkit" : "chromium";
 const ids = ["first", "second", "third", "fourth", "fifth"];
+let loaded = false;
 const server = createServer((req, res) => {
+  if (req.url === "/ready") {
+    loaded = true;
+    return res.end();
+  }
   res.writeHead(200, { "Content-Type": "text/html", Connection: "close" });
-  res.end(`<!doctype html><title>Fixture</title><audio loop></audio><script>
+  res.end(`<!doctype html><title>Fixture</title><audio loop preload="none"></audio><script>
     window.escapes = 0;
     addEventListener("keydown", event => { if (event.key === "Escape") window.escapes++ }, true);
     const audio = document.querySelector("audio");
     const bytes = new Uint8Array(8044).fill(128);
     bytes.set([82,73,70,70,100,31,0,0,87,65,86,69,102,109,116,32,16,0,0,0,1,0,1,0,64,31,0,0,64,31,0,0,1,0,8,0,100,97,116,97,64,31,0,0]);
     audio.src = URL.createObjectURL(new Blob([bytes], {type:"audio/wav"}));
+    if (location.pathname === "/first") fetch("/ready");
   </script>`);
 });
 await new Promise(done => server.listen(0, "127.0.0.1", done));
@@ -34,13 +40,19 @@ writeFileSync(fixture, JSON.stringify(session({
 })));
 let app;
 async function start(seed) {
+  loaded = false;
   const { stdout } = await promisify(execFile)("scripts/agent/ac", ["launch", resolve(binary), "--onboarded", "--data", data,
-    "--env", "SOLARA_REACT_NATIVE=" + (mode === "on" ? "1" : "0"), ...(seed ? ["--session", fixture] : [])],
+    "--switch", "--disable-audio-output", "--switch", "--autoplay-policy=no-user-gesture-required",
+    ...(seed ? ["--session", fixture] : [])],
     { env: { ...process.env, AC_PROBE: "1", AC_KEEP_DATA: "1" }, timeout: 570000 });
   console.log(stdout.trim());
   app = attach(data);
   await app.waitForSnapshot({ windowId: "w1", fields: ["windows.tabIds"] }, s => s.windows[0]?.tabIds?.includes("first"));
-  assert.ok(app.output().includes(mode === "on" ? "Starting React Native" : "React Native is off"), "launch mode");
+  assertNativeLaunch(await app.probe("storeUnavailable.state"));
+  if (engine === "webkit") {
+    for (const end = Date.now() + 90000; !loaded && app.alive && Date.now() < end; ) await sleep(100);
+    assert.ok(loaded, "WebKit audio fixture did not load");
+  }
 }
 const action = (action, args = {}) => app.probe("driver.b", { windowId: "w1", action, ...args }, { timeout: 5000 });
 const mute = (name = "pageMute") => action(name, { tabId: "first" });
@@ -50,7 +62,7 @@ async function expectMute(on) {
     last = await mute();
     if (last.ready && last.engine === engine && last.stored === on && last.muted === on &&
         (engine !== "webkit" || last.element === String(on))) {
-      assert.equal(last.reactNative ?? false, mode === "on");
+      assert.equal(last.reactNative, false);
       console.log(last);
       return;
     }
@@ -67,7 +79,7 @@ async function playback() {
   const page = await app.page(url + "first");
   try {
     await waitForFixture(page);
-    assert.equal(await page.eval("document.querySelector('audio').play().then(() => !document.querySelector('audio').paused)", { userGesture: true }), true);
+    assert.equal(await page.eval("document.querySelector('audio').play().then(() => !document.querySelector('audio').paused)", { userGesture: true, timeout: 45000 }), true);
   } finally { page.close(); }
 }
 async function pristine() {
@@ -193,7 +205,7 @@ try {
   else if (["chromium", "webkit"].includes(feature)) await media();
   else if (feature === "cross") await crossWindow();
   else await drag(feature === "escape");
-  console.log("PASS", mode, feature);
+  console.log("PASS", feature);
 } finally {
   server.close();
   if (app?.alive) await app.quit();

@@ -22,6 +22,7 @@ case "$mode" in
     [[ "$old_build" =~ ^[0-9]+$ && "$new_build" =~ ^[0-9]+$ ]] || fail 'build numbers must be integers'
     [ "$old_build" -gt 81 ] && [ "$new_build" -gt "$old_build" ] || fail 'require old build >=82 and new build strictly greater'
     for source in "$old" "$new"; do
+      [ -f "$source/Contents/Resources/main.jsbundle" ] || fail 'the historical 0.0.1 proof needs both archived apps with their original JS harnesses'
       [ "$(info "$source" SUPublicEDKey)" = "$public_key" ] || fail 'app does not trust AC_PUBLIC_ED_KEY'
     done
     mkdir -p "$work"
@@ -134,7 +135,7 @@ PY
     done
     nc -z -G 1 127.0.0.1 "$port" 2>/dev/null || fail 'server was not ready in 30 seconds'
     if nc -z -G 2 127.0.0.1 "$cdp_port" 2>/dev/null; then fail "CDP port $cdp_port is occupied; use SELF_UPDATE_CDP_PORT during prepare"; fi
-    "$root/scripts/agent/ac" launch "$installed" --data "$work/data" --js none --port "$cdp_port" --env SOLARA_UPDATE_FEED_URL="http://127.0.0.1:$port/appcast.xml" --env SOLARA_SWITCHES=updatePrewarm=off --env HOME="$work/home" --env CFFIXED_USER_HOME="$work/home"
+    "$root/scripts/agent/ac" launch "$installed" --data "$work/data" --archived --port "$cdp_port" --env SOLARA_UPDATE_FEED_URL="http://127.0.0.1:$port/appcast.xml" --env SOLARA_SWITCHES=updatePrewarm=off --env HOME="$work/home" --env CFFIXED_USER_HOME="$work/home"
     "$root/scripts/agent/ac" eval "$work/data" 'return Promise.resolve(ac.shell.setAutomaticUpdateChecks(false)).then(() => ac.shell.checkForUpdates()).then(() => ac.shell.updaterState());' >"$work/trigger.json"
     old_pid="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$work/data/instance.json")"
     "$work/proof-driver" exercise "$installed" "$old_pid" 0.0.2-test "$build" "$work/data" | tee "$work/proof.log"

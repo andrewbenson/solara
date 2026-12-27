@@ -70,6 +70,9 @@ public enum NativeLaunchScheduler {
       NativeAppStartup.shared.notification(action: action, tabId: tabId, windowId: windowId)
     }
     NativeAppIntegration.startNotificationTransport()
+    HostedPersonalize.register()
+    HostedCheckInBanner.register()
+    HostedPostcard.register()
     startup.install { store, isCurrent in
       var cleanup: UUID? = nil
       if !SolaraCoreHost.safeMode, !store.config.safeMode {

@@ -18,17 +18,17 @@ All of them are in `apps/browser/scripts/perf/`.
 | `../bookmarks-scale-bench.mjs` | bookmarks | Fixture HTML import (2,500), an Always bar (300), overflow menu, a 3,000-item folder and add/rename/move at 5,000 links. Native model/layout observations, main/JS run-loop stalls, footprint and optional process samples. |
 | `acperf.swift` | native | Process probes (rusage, phys_footprint, window on screen, quit) and `postkeys` (real key events posted to one pid with `CGEventPostToPid`), built on demand with swiftc. |
 | `acmark.m` | native | Injected into the bench's copy of the app: marks when a window's React content commits, and (`AC_BENCH_KEYLOG=1`) every key down the app's event loop sees. |
-| `acframes.m`, `frames-phase.mjs`, `frames-phase.test.mjs` | native | The frame rig (`native-bench.mjs --react-native --only frames`, `framecounts`): `acframes.m` is injected like `acmark.m` and records display-link ticks, main- and JS-thread run-loop busy time and layout counters; `frames-phase.mjs` drives the interactions and reads them; the test checks the window arithmetic. Rows: [What the frame rows measure](#what-the-frame-rows-measure). |
+| `acframes.m`, `frames-phase.mjs`, `frames-phase.test.mjs` | native | The historical frame rig (use its matching revision, current native-bench rejects `--react-native`): `acframes.m` is injected like `acmark.m` and records display-link ticks, main- and JS-thread run-loop busy time and layout counters; `frames-phase.mjs` drives the interactions and reads them; the test checks the window arithmetic. Rows: [What the frame rows measure](#what-the-frame-rows-measure). |
 | `scroll-frames.mjs` | native | Scroll smoothness on local pages that follow the scroll in script, rAF, canvas, scroll-driven animations, a smooth-scroll library and an inner scroller: real trackpad (phases and momentum, at 120, 90 or 60 events/s), wheel and key scrolls into a hidden instance (`acperf postscroll`, CDP keys), read from Chrome's trace. Rows: compositor draws, main frames, stale draws (a draw with no new main frame since the one before: script-placed content shows the old scroll position), rAF rate and gaps, per app. Its header has the details. |
-| `tab-actions.mjs`, `actabs.m` | native | Tab actions from the AppKit event to the last paint, on a session that looks like a real one (60 tabs, 2 profiles, pinned tiles and rows, groups, audible and loading tabs, 2 windows): sidebar click, ⌃Tab, ⌘1–9, ⌘T, ⌘-click, ⌘W, the row's ✕, pin and unpin, ⌃⇧PgDn. Sides (a bundle each, `--side-env` for extra environment) alternate launch by launch. Each action is split into event → store, React's commit, layout, the UI blocks on the main thread and AppKit's display + Core Animation commit, plus the shown page's frame, with React renders and commits per action. `actabs.m` is injected like `acmark.m`: it posts the key, mouse and menu events in-process and times every UI-manager flush to its Core Animation commit. |
+| `tab-actions.mjs`, `actabs.m` | archived bundle | Tab actions from the AppKit event to the last paint, on a session that looks like a real one (60 tabs, 2 profiles, pinned tiles and rows, groups, audible and loading tabs, 2 windows): sidebar click, ⌃Tab, ⌘1–9, ⌘T, ⌘-click, ⌘W, the row's ✕, pin and unpin, ⌃⇧PgDn. Sides (a bundle each, `--side-env` for extra environment) alternate launch by launch. Each action is split into event → store, React's commit, layout, the UI blocks on the main thread and AppKit's display + Core Animation commit, plus the shown page's frame, with React renders and commits per action. `actabs.m` is injected like `acmark.m`: it posts the key, mouse and menu events in-process and times every UI-manager flush to its Core Animation commit. |
 | `launch-trace.mjs` | native | Where the engine's start goes, two sides compared: Chrome's startup traces (`native-bench.mjs --only launch --trace-startup <categories>`), milestones from the process's creation (ChromeMain, BrowserMain, each process's first event) and the browser main thread's slices by name. |
 | `acsample.c`, `launch-samples.mjs` | native | The stretch the trace doesn't cover (ChromeMain → BrowserMain, ~100 ms): `acsample.c`, injected with `--env DYLD_INSERT_LIBRARIES`, samples the main thread every ~1 ms from before `main`; `launch-samples.mjs` symbolizes the samples against the unstripped framework (`dist/<v>/symbols`) and compares the functions in a window of two sides. How to run: its header. It found 0.2.31's +20 ms: the platform policy loader waiting on `/usr/bin/profiles`. |
 | `NativeChannel.swift`, `native-channel.mjs` | native, ratchet | A tool-only dylib and JSON client for the app's native workspace commands. The dylib calls the app's Cocoa scripting implementation from inside its own process. |
-| `bench-entry.js`, `bench-channel.js` | React Native fallback | The JS entry of the opt-in bench bundle and the command channel for historical React instrumentation. |
+| `native-layout-selection-test.mjs` | archived bundle | Needs a trace-enabled archive with the Expo shell module and its original dev or bench channel. |
 | `js-bench.mjs` | React Native fallback | React commits, renders, store updates and JS tasks per interaction on a production bundle. |
 | `bench-app.js` | JS, render | The scenarios js-bench and render-bench run inside the app. **Not** part of native-bench. |
 | `seed.mjs` | JS, render | The big profile those runs start from: 200 tabs, 5000 history entries, 1000 bookmarks. |
-| `render-bench.mjs` | render | Wasted renders per interaction, using React's profiling build (`js-bench.mjs bundle <dir> --profiling 1`). |
+| `render-bench.mjs` | render | Wasted renders per interaction, using an archive with React profiling enabled. |
 | `census.mjs` | render | Per action of each journey (Cmd-T, keystroke, Cmd-L, tab switch, Enter, page load, hover): components rendered, wasted renders, hooks run, store subscriptions notified, selectors evaluated, native view updates, timers scheduled. Its results and fix list: [render-census.md](render-census.md). |
 | `bench-seed.json.gz` | OmniboxBench | Frozen keystroke inputs and expected results used by the native baseline. |
 | `ratchet.mjs`, `ratchet.json` | ratchet | Ceilings on counts that can only go down, and the commands that check, lower and rebuild them. |
@@ -51,8 +51,8 @@ The benches use these files in the instance's `SOLARA_DATA_DIR`:
 | Files | Used by | Written by |
 |---|---|---|
 | `native-bench/request.json` → `native-bench/reply.json` | native-bench, ratchet | Native channel with a unique ID and expiry for each request. |
-| `bench-cmd.js` → `bench-result.json` | native-bench `--react-native` | bench-channel.js (first line `// <id>`; the result carries the same id) |
-| `bench-boot.json` | native-bench | bench-channel.js as it loads (the "JS running" mark) |
+| `bench-cmd.js` → `bench-result.json` | archived bench | bench-channel.js (first line `// <id>`; the result carries the same id) |
+| `bench-boot.json` | archived bench | bench-channel.js as it loads (the "JS running" mark) |
 | `bench-marks.jsonl` | native-bench | acmark.m (`content`/`committed` epoch ms per window; `keydown`/`made`/`window`/`char` per key with `AC_BENCH_KEYLOG`) |
 | `dev-eval.js` → `dev-eval-result.json` | js-bench, render-bench | the dev harness (`src/lib/devHarness.ts`) |
 | `bench-perf` | native-bench `newtabkey`, `navigate` | the phase; enables in-memory marks for that local run |
@@ -130,8 +130,7 @@ For a question that the phases don't answer, don't fork native-bench into a prob
 - `--prepared` reuses the signed copies without rebuilding or re-signing.
 - `--only switch`, `newtab`, `memory`, `idle` or `newwindow` runs one part of a session.
 - `--only navigate` loads a local URL in the selected tab and reads its DOM, first frame and paint milestones over DevTools.
-  Add `--journey-n` for the iteration count. `--react-native --only newtabkey,navigate` runs the historical J2 and
-  J4 key-input instrumentation.
+  Add `--journey-n` for the iteration count. J2 and J4 key instrumentation requires the historical driver and app.
 - `--env K=V` passes extra environment, such as a trace switch or an extra `DYLD_INSERT_LIBRARIES`.
 - `--hold <secs>` keeps each measured instance alive so you can attach `lldb -p`, `heap` or `vmmap`.
 
@@ -403,7 +402,7 @@ command starts.
 
 ### What the frame rows measure
 
-With `--react-native`, `--only frames` (timings under the perflab lock) and `--only framecounts` (counts) run the app's UI
+On the historical driver with `--react-native`, `--only frames` (timings under the perflab lock) and `--only framecounts` (counts) run the app's UI
 interactions on the big seed (200 tabs in two profiles) and ask, per interaction, how many frames the main thread
 delivered. `--frames-n` repetitions (default 8; `framecounts` at most 3) per run, `--runs` runs per app, interleaved
 with `--control`. They need the display on: `acperf display` is checked before and after, a run on an asleep or
@@ -475,28 +474,15 @@ writes, so `idle` began inside the launch tail: the recent-tab wake (`reloadRece
 RAM) and the seed's `history.json` import into Chrome, which ends about 22 s after process start. `idle` returns
 `settled: false` when the app never goes quiet within 30 s, which is a real background loop.
 
-The dev harness and perf probe work in Debug and Release test instances. Release requires test facilities:
-`ACDevBuild=YES`, or an app without a team signature and a nonempty scratch `SOLARA_DATA_DIR`. A team-signed
-production app remains gated off even with a scratch directory. The native pointer notification path must include
-this port; older Release builds return `false` from `devSetPointer`. A JS bundle swap alone cannot add that path.
-Use a matching Release app and production bundle for comparable costs. Debug apps use Metro and are useful for
-checking that scenarios complete. Keep the native sidebar, pager and native store launch switches enabled.
-
-Timed runs need a quiet machine and the run token:
+These React measurements require an archived app with its own embedded JS bundle and perf probe.
+For a current build use the [native gate](#gating-a-release). To reproduce a historical scenario, set
+`APP` to the compatible archive and `OUT` to a fresh scratch directory.
 
 ```sh
-APP="$PWD/apps/browser/build-<you>/Build/Products/Release/Solara.app"
-OUT="$(mktemp -d /tmp/solara-native-sidebar-bench.XXXXXX)"
 node apps/browser/scripts/perf/js-bench.mjs run --app "$APP" \
   --bundle "$APP/Contents/Resources/main.jsbundle" --label native-sidebar --runs 1 \
   --out "$OUT/js" --port 47847 --scenarios scroll,hover,profileSwipe,storeUpdate
-node apps/browser/scripts/perf/ratchet.mjs run --own --app "$APP" --out "$OUT/ratchet" --port 47848
 ```
-
-For Debug, set `APP` to the matching `Build/Products/Debug/Solara.app` and pass a matching production bundle with
-`--bundle`; the Debug app itself loads the existing Metro server. js-bench seeds and launches its own hidden scratch
-instance, and the ratchet also runs its one-tab launch. `ratchet.mjs run --app "$APP"` instead bundles the tree first;
-`--own` leaves the app's embedded bundle idle. It checks native startup and the Node ceilings.
 
 - `*.commits`, `renders`, `hostUpdates`: React's work.
 - `storeUpdates`, `listenerMs`: the store and its subscribers.
@@ -602,7 +588,7 @@ compile it with `clang -std=c11 -O2 -fobjc-arc -framework AppKit <test-source> -
 then run it with `TMPDIR=<scratch>`. It opens no window and does not initialize NSApp. The Debug-only
 `SolaraShell.devMainThreadStall(milliseconds)` seam sleeps the main thread for a bounded 0–5000 ms.
 `SOLARA_STALL_WATCHDOG=0` skips embedded Debug installation for interleaved overhead measurements;
-Release contains neither control. Debug benchmark launches use `METRO_PORT` to select their own Metro server.
+Release contains neither control.
 
 ## Native layout work baseline (layout port Patch 1)
 

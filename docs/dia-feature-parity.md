@@ -98,11 +98,10 @@ The 🧪 row (Cast) needs no code until the user checklist below finds a problem
 These need a key window, Touch ID, a phone, Spaces, or eyes on Dia, so no agent can run them. Run them in one
 sitting; note the step number and what you saw for anything that fails.
 
-**0. Setup (before the clock; build takes a few minutes).** Metro must be running on :8081, as usual.
+**0. Setup (before the clock; build takes a few minutes).** Use the native Debug build.
 ```sh
-cd ~/Documents/solara/apps/browser
-xcodebuild -workspace macos/Solara.xcworkspace -scheme Solara-macOS -derivedDataPath build-user \
-  -destination 'platform=macOS,arch=arm64' -configuration Debug build 2>&1 | grep -E "error:|\*\* BUILD"
+cd ~/Documents/solara
+scripts/agent/build-app --as user
 mkdir -p /tmp/ac-forms && cd /tmp/ac-forms
 echo '<h1>Done</h1>' > done.html
 echo '<form action="done.html"><input name="user" autocomplete="username" placeholder="Email"><input name="pass" type="password" autocomplete="current-password" placeholder="Password"><button>Sign in</button></form><p><input type="file"></p>' > login.html

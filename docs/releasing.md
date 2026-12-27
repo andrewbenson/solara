@@ -358,8 +358,9 @@ refuses a nightly while the repo has no stable release. With no `v*` tag yet:
 
 ## Local self-update proof (Hill Studio and the signing Mac)
 
-Run this on Hill Studio before publishing 0.0.1, from a disposable patched checkout with the native build tools and the
-engine already available. These commands intentionally change that checkout's project versions. Nothing installs in
+This historical proof requires the original React Native revision and both test builds with their own JS harnesses.
+Current native releases use the update test described above. Run the 0.0.1 procedure on Hill Studio from a disposable
+checkout of that revision with the engine already available. These commands intentionally change that checkout's project versions. Nothing installs in
 `/Applications`. The terminal running the proof must already have Accessibility permission: the driver presses only
 English Sparkle install/relaunch buttons belonging to the exact scratch app PID, without activating it.
 

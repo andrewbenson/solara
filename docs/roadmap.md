@@ -120,8 +120,8 @@ Moved from 0.5.1 on 2026-12-25, so Chromium’s and our own security fixes could
 | `solara tabs --cpu`: each tab’s CPU, busiest first (owner 2026-12-24) | 0.5.2-nightly.3 |
 | `solara run`: the app’s own menu commands by name, except those that quit, change access or need a prompt (owner 2026-12-24) | 0.5.2-nightly.3: view, tab and layout commands; those that save a setting are for the owner’s Terminal only; one left out says why |
 | `solara`: reopen closed tabs, wake sleeping ones, make and separate splits, open a Little Solara window (owner 2026-12-24) | 0.5.2-nightly.3 |
-| Cleanup after React Native off | Both hosts pass in the macOS workspace tests. After a restart, the first window's New Tab has Personalize and its notices again. Screenshots of notices wait until they have settled, and two launches match exactly. Left: the WebKit case of the mute and drag test fails, app or test not yet known; still planned from 0.5.0: check windowing’s tab-switch blank frame on a real display. |
-| ⌃⌘U checks for updates, opens Settings while a check or download is in progress, or restarts to install a ready update | for 0.5.2-nightly.6 |
+| Cleanup after React Native off | Both hosts pass in the macOS workspace tests. After a restart, the first window's New Tab has Personalize and its notices again (0.5.2-nightly.6). Screenshots of notices wait until they have settled, and two launches match exactly. Left: the WebKit case of the mute and drag test fails, app or test not yet known; still planned from 0.5.0: check windowing’s tab-switch blank frame on a real display. |
+| ⌃⌘U checks for updates, opens Settings while a check or download is in progress, or restarts to install a ready update | ✅ 0.5.2-nightly.6 |
 
 ## 0.5.3: speed on a real Mac
 

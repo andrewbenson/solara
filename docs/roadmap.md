@@ -100,9 +100,6 @@ legacy migrations in Swift, the mirror gone); 0.4.11: React Native off by defaul
 | From 0.4.4's gate: JS synchronous typing 0.085 -> 0.122 ms and native session main-thread stall 2178 -> 3050 ms (n=2, contention during the run); rerun quiet with n>=5 and attribute (docs/perf/0.4.3-to-0.4.4.md) | moved from 0.4.7 (early cut, owner 2026-11-23): moved from 0.4.6 (early cut, owner 2026-11-21): moved from 0.4.5 (early cut, owner 2026-11-19): planned |
 | Try a gliding selection (owner 2026-11-18): the selected tab's glass slides from row to row instead of jumping; recordings for the owner to judge before it lands; Reduce Motion keeps the jump | moved from 0.4.7 (early cut, owner 2026-11-23): moved from 0.4.6 (early cut, owner 2026-11-21): moved from 0.4.5 (early cut, owner 2026-11-19): planned |
 | A store that never opens shows a native window instead of an empty browser window (S7b), then the TypeScript fallback for it goes (S7c): Quit, Open in Safe Mode, Show Data Folder and Report a Bug, without React Native | moved from 0.4.7 (early cut, owner 2026-11-23): moved from 0.4.6 (S7a landed there): S7b landed f7ab7697: a store that can't open its data shows a native window (Quit, Open in Safe Mode, Show Data Folder, Report a Bug with paths scrubbed) instead of starting React Native; no early window and no extensions on such a launch; it counts as a failed launch, so two in a row open in safe mode; Open in Safe Mode relaunches the same bundle once with a one-time token. Left for a person: the window by eye, light and dark. Next: S7c deletes the TypeScript fallback and refuseToSave's app path; S7c-2 landed bb7feba4: sidebar and strip actions Swift can't take are refused and logged, not sent to JS (a pinned calendar tab's menu stays in JS for its Calendar submenu); next: refuseToSave's app path; S7c-3: relaunch behaviours checked through the native writer (a7dd017f); a missing or unopened native store saves nothing and the TypeScript persistence arm is deleted (cf98128d); S7c-3 done: leftovers pruned and docs updated (fc414e31) |
-| Split View: double-click a divider to even the panes; an accent ring marks the focused pane; the resize cursor covers the whole divider (seen in Ardia, 2026-11) | moved from 0.4.7 (early cut, owner 2026-11-23): moved from 0.4.6 (early cut, owner 2026-11-21): moved from 0.4.5 (owner 2026-11-18): moved from 0.4.4: planned |
-| Air Traffic Control: links from other apps go to a chosen profile or tab group by URL pattern (Arc's; seen in Ardia, 2026-11) | moved from 0.4.7 (early cut, owner 2026-11-23): moved from 0.4.6 (early cut, owner 2026-11-21): moved from 0.4.5 (owner 2026-11-18): planned |
-| Interface size: one setting scales Solara's own interface, not web pages (seen in Ardia, 2026-11) | moved from 0.4.7 (early cut, owner 2026-11-23): moved from 0.4.6 (early cut, owner 2026-11-21): moved from 0.4.5 (owner 2026-11-18): planned |
 
 ## 0.5.2: the rest of the speed work, and more for agents
 
@@ -137,6 +134,30 @@ Moved from 0.5.2 on 2026-12-26, so the finished work could reach stable sooner.
 | Little Solara: a link clicked in a full-screen app opens over that app, not on another desktop (owner 2026-12-24) | moved from 0.5.2 (owner 2026-12-26): to check on the owner's Mac (the test VM hides windows and has no second desktop), then fix if it switches |
 | Publish the extension on the Raycast Store: meet its review guidelines and submit to raycast/extensions (a public PR in another project, so it needs the owner's OK at submission) (moved from 0.3.0, owner 2026-11-04: after the port; moved up with the agents work, owner 2026-11-14) | moved from 0.5.2 (owner 2026-12-26): moved from 0.5.0 (owner 2026-12-22) |
 | File upload for agents, with its own access decision (owner 2026-12-24) | moved from 0.5.2 (owner 2026-12-26): planned |
+
+## 0.5.4: reliability
+
+Planned 2026-12-26. Reproduce each item on the current build before scheduling its fix.
+
+| Item | Status |
+| --- | --- |
+| Sync: pins at the same address keep their own keys, and an older view never restores a pin moved to another profile | planned |
+| Sync: pairing and local edits stay bound to the verified sync folder when that folder is replaced | planned: found by review, not reproduced |
+| An extension closing a window still asks before leaving unsaved work in another profile's tab | planned |
+| Deleting a profile removes its Touch ID passkeys from the Mac's keychain | planned |
+| GitHub issue #3: clicks land where the pointer is, and the window has a place to drag it by when the address bar is in the sidebar | planned |
+
+## 0.5.5: everyday features
+
+Planned 2026-12-26. The list can change after 0.5.2 has been used.
+
+| Item | Status |
+| --- | --- |
+| Links from other apps open in a chosen profile or tab group by address (Air Traffic Control) | planned |
+| Interface size: one setting scales Solara's own interface, not web pages | planned |
+| Split View: double-click a divider to even the panes; the active pane is marked | planned |
+| Settings: short plain explanations, and site search shortcuts that are easy to find | planned |
+| Importing from Chrome installs its Web Store extensions instead of only listing them | planned |
 
 ## 1.0.0: all Swift
 

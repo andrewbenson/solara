@@ -182,6 +182,15 @@ final class TabPoolHost {
     }
   }
 
+  func holdNewTab(in windowId: String, until tabId: String, release: @escaping @MainActor () -> Void) {
+    guard let pool else { return release() }
+    pool.holdNewTab(in: windowId, until: tabId, release: release)
+  }
+
+  func releaseNewTab(in windowId: String) {
+    pool?.releaseNewTab(in: windowId)
+  }
+
   func prepareCommandFocus() {
     pool?.reconcile()
   }
@@ -793,10 +802,11 @@ final class PoolPage: TabPoolPage {
     page.flushPainting()
   }
 
-  func whenDrawn(_ done: @escaping @MainActor (_ drawn: Bool) -> Void) {
+  func whenDrawn(returningFromNewTabIn windowId: String?, _ done: @escaping @MainActor (_ drawn: Bool) -> Void) {
     guard let issuer = PageIssuer.shared, let document = issuer.documentStamp(tabId: tabId) else { done(false); return }
     let tabId = tabId
-    page.whenDrawn { drawn in
+    page.whenDrawn(returningFromNewTab: windowId != nil) { drawn in
+      if let windowId, issuer.store.state.activeTabId(windowId) != tabId { return done(false) }
       done(drawn && !NativeStoreHandle.frozen && PageIssuer.shared === issuer && issuer.documentStamp(tabId: tabId) == document)
     }
   }

@@ -94,8 +94,15 @@ final class NativeNewTabHost: NSView {
     return model
   }
 
+  private(set) var leaving = false
+
+  func beginLeaving() {
+    leaving = true
+    Self.live.remove(self)
+  }
+
   var canFocusHero: Bool {
-    window != nil && !isHiddenOrHasHiddenAncestor && interactiveModel != nil
+    !leaving && window != nil && !isHiddenOrHasHiddenAncestor && interactiveModel != nil
   }
 
   func focusHero() {
@@ -196,6 +203,7 @@ final class NativeNewTabHost: NSView {
   }
 
   private func refreshContext() {
+    guard !leaving else { return }
     let context = observedStore.flatMap { NewTabContext.resolve($0.state, windowId: windowId, tabId: tabId) }
     hero.isHidden = context == nil
     let nextProfile = context?.identity.profileId ?? ""

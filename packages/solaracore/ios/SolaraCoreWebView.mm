@@ -33,6 +33,7 @@ bool TraceVisibility() {
 constexpr CFTimeInterval kLeaveScreenDelay = 0.1;
 constexpr CFTimeInterval kDrawnFallbackDelay = 6.0 / 60;
 constexpr CFTimeInterval kDrawnSettleDelay = 2.0 / 60;
+constexpr CFTimeInterval kNewTabSettleDelay = 1.0 / 60;
 constexpr CFTimeInterval kRevealBackstopSeconds = 5;
 constexpr int64_t kPooledRevealBackstop = 250 * NSEC_PER_MSEC;
 constexpr CFTimeInterval kNeighbourPagesAwakeSeconds = 10;
@@ -1974,7 +1975,7 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
   return hit && _coveringReveal ? self : hit;
 }
 
-- (void)whenDrawn:(void (^)(BOOL drawn))done {
+- (void)whenDrawnReturningFromNewTab:(BOOL)returningFromNewTab completion:(void (^)(BOOL drawn))done {
   SolaraCoreTab *tab = _tab;
 #if DEBUG
   const CFTimeInterval asked = CACurrentMediaTime();
@@ -1989,7 +1990,8 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
 #if DEBUG
       report(drawn ? @"engine" : @"engine-none");
 #endif
-      const CFTimeInterval delay = drawn ? kDrawnSettleDelay : kDrawnFallbackDelay;
+      const CFTimeInterval settle = returningFromNewTab ? kNewTabSettleDelay : kDrawnSettleDelay;
+      const CFTimeInterval delay = drawn ? settle : kDrawnFallbackDelay;
       dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         done(drawn);
       });
@@ -2531,7 +2533,7 @@ static NSView *SharedAncestor(NSView *a, NSView *b) {
       view->_loweredPane.layer.zPosition = MIN(view->_loweredPaneZ, weakPane.layer.zPosition) - 1;
     }
   };
-  [self whenDrawn:^(BOOL drawn) {
+  [self whenDrawnReturningFromNewTab:NO completion:^(BOOL drawn) {
 #if DEBUG
     SolaraCoreWebView *view = weakSelf;
     if (view && [view.transferKey isEqualToString:gDevRevealIncoming]) {

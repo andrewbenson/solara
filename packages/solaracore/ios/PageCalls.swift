@@ -359,9 +359,9 @@ public final class PooledPage {
     web.frameFill = fill
   }
 
-  public func whenDrawn(_ done: @escaping @MainActor (_ drawn: Bool) -> Void) {
+  public func whenDrawn(returningFromNewTab: Bool, _ done: @escaping @MainActor (_ drawn: Bool) -> Void) {
     guard let web = view as? SolaraCoreWebView else { return done(true) }
-    web.whenDrawn { drawn in MainActor.assumeIsolated { done(drawn) } }
+    web.whenDrawn(returningFromNewTab: returningFromNewTab) { drawn in MainActor.assumeIsolated { done(drawn) } }
   }
 
   public func apply(_ props: [String: Any]) {

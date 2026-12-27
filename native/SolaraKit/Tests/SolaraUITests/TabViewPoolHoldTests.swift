@@ -24,6 +24,7 @@ final class HoldingPage: TabPoolPage {
   var focused = 0
   var shownLog: [Bool] = []
   var holdLog: [Bool] = []
+  var newTabWindows: [String?] = []
   var drawn: [@MainActor (Bool) -> Void] = []
   var retired = false
   func setShown(_ shown: Bool) { shownLog.append(shown) }
@@ -34,7 +35,10 @@ final class HoldingPage: TabPoolPage {
   }
   var holdsUntilDrawn: Bool { true }
   func hold(_ held: Bool) { holdLog.append(held) }
-  func whenDrawn(_ done: @escaping @MainActor (Bool) -> Void) { drawn.append(done) }
+  func whenDrawn(returningFromNewTabIn windowId: String?, _ done: @escaping @MainActor (Bool) -> Void) {
+    newTabWindows.append(windowId)
+    drawn.append(done)
+  }
   func draw(_ result: Bool = true) {
     let callbacks = drawn
     drawn = []
@@ -57,11 +61,12 @@ struct TabViewPoolHoldTests {
     let pane = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 300))
     let hiddenBox = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
 
-    init() {
+    init(refusing: String? = nil) {
       window.isReleasedWhenClosed = false
       hiddenBox.isHidden = true
       for view in [card, pane, hiddenBox] { window.contentView!.addSubview(view) }
       pool = TabViewPool(slots: slots, make: { [unowned self] id, _ in
+        guard id != refusing else { return nil }
         let page = HoldingPage()
         self.made[id] = page
         return page
@@ -114,6 +119,87 @@ struct TabViewPoolHoldTests {
     }
 
     func top(_ container: NSView) -> NSView? { container.subviews.last }
+  }
+
+  @Test func newTabWaitsForTheMatchingCardDraw() throws {
+    let r = Rig()
+    let page = try r.showDrawn("a", others: ["b"])
+    r.show("n", others: ["a", "b"], .none)
+    var released = 0
+    r.pool.holdNewTab(in: "w1", until: "a") { released += 1 }
+    r.show("a", others: ["b"])
+    #expect(page.newTabWindows == [nil, "w1"])
+    #expect(released == 0)
+    page.draw()
+    #expect(released == 1)
+    r.fireTimers()
+    #expect(released == 1)
+  }
+
+  @Test func returningDrawCannotExposeAPageAfterNewTabWasSelected() throws {
+    let r = Rig()
+    let page = try r.showDrawn("a", others: ["n"])
+    r.show("n", others: ["a"], .none)
+    var releasedOver: [Bool] = []
+    r.pool.holdNewTab(in: "w1", until: "a") {
+      releasedOver.append(page.view.superview === r.card)
+    }
+    r.show("a", others: ["n"])
+    r.pool.update([r.wanted("n", .none), r.wanted("a", .none)])
+    page.draw()
+    #expect(releasedOver.isEmpty)
+    r.turn()
+    #expect(releasedOver == [false])
+    r.fireTimers()
+    #expect(releasedOver == [false])
+  }
+
+  @Test func failedNewTabReturnHasAHardLimit() throws {
+    let r = Rig()
+    var released = false
+    r.pool.holdNewTab(in: "w1", until: "a") { released = true }
+    r.show("a", others: [])
+    let page = try #require(r.made["a"])
+    page.draw(false)
+    r.advance(TabViewPool.holdLimit - 0.001)
+    #expect(!released)
+    r.advance(0.002)
+    #expect(released)
+    #expect(page.waiting)
+  }
+
+  @Test func failedCreationAndInterruptedReturnReleaseNewTab() {
+    let r = Rig(refusing: "missing")
+    var releases: [String] = []
+    r.pool.holdNewTab(in: "w1", until: "missing") { releases.append("missing") }
+    r.show("missing", others: [])
+    #expect(r.pool.page("missing") == nil)
+    #expect(releases == ["missing"])
+    r.pool.holdNewTab(in: "w1", until: "a") { releases.append("a") }
+    r.show("a", others: ["b"])
+    r.show("b", others: ["a"])
+    #expect(releases == ["missing", "a"])
+    r.pool.holdNewTab(in: "w1", until: "b") { releases.append("b") }
+    r.made["a"]?.draw()
+    #expect(releases == ["missing", "a"])
+    r.made["b"]?.draw()
+    #expect(releases == ["missing", "a", "b"])
+  }
+
+  @Test func replacingANewTabHoldIgnoresTheFirstDeadline() throws {
+    let r = Rig()
+    var releases = 0
+    r.pool.holdNewTab(in: "w1", until: "a") { releases += 1 }
+    r.show("a", others: [])
+    r.advance(TabViewPool.holdLimit / 2)
+    r.pool.holdNewTab(in: "w1", until: "b") { releases += 1 }
+    r.show("b", others: ["a"])
+    r.advance(TabViewPool.holdLimit / 2)
+    #expect(releases == 1)
+    let page = try #require(r.made["b"])
+    #expect(!page.waiting)
+    page.draw()
+    #expect(releases == 2)
   }
 
   @Test func immediateReconciliationConsumesQueuedPlacement() {

@@ -37,7 +37,8 @@ extern NSNotificationName const SolaraCorePictureInPictureDidChangeNotification;
 @property (nonatomic) BOOL pageFullscreen;
 + (void)drainPainting;
 - (void)flushPainting;
-- (void)whenDrawn:(void (^)(BOOL drawn))done;
+- (void)whenDrawnReturningFromNewTab:(BOOL)returningFromNewTab completion:(void (^)(BOOL drawn))done
+    NS_SWIFT_NAME(whenDrawn(returningFromNewTab:completion:));
 @property (nonatomic) BOOL autoPictureInPicture;
 @property (nonatomic, readonly) BOOL discarded;
 @property (nonatomic) BOOL frozen;

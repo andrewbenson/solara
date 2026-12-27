@@ -333,8 +333,8 @@ try {
     if (!frames) return nativeSwitches(["g1", "b1", "g1", "b1", "g1"]);
     const region = regionOf(frame, frames, { left: 240, top: 80, right: 24, bottom: 24 });
     const found = glitches(frames, region);
-    if (found.length > 4) dump("tab-switches", found.crops, region);
-    assert.ok(found.length <= 4, `${found.length} frames match neither tab: ${JSON.stringify(found)}`);
+    if (found.length) dump("tab-switches", found.crops, region);
+    assert.deepEqual([...found], [], "every captured switch frame should match a tab");
   });
 
   await check("a stalled tab shows its dark background until the new visit draws", async () => {

@@ -39,6 +39,7 @@ final class NativeNewTabPage: NSView {
   required init?(coder: NSCoder) { fatalError() }
 
   override func hitTest(_ point: NSPoint) -> NSView? {
+    guard !host.leaving else { return nil }
     let hit = super.hitTest(point)
     return hit === self ? nil : hit
   }

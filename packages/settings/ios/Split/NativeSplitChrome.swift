@@ -521,6 +521,8 @@ final class NativePaneLayoutHost {
   private var bookmarks: BookmarksBarHost?
   private var libraryPages: [String: NativePageView] = [:]
   private var newTabPage: NativeNewTabPage?
+  private weak var coveredCard: CALayer?
+  private var returningTo: String?
   private var features: PaneOverlayHost?
   private var featuresInstalled = false
   #if DEBUG
@@ -578,8 +580,12 @@ final class NativePaneLayoutHost {
         #if DEBUG || SOLARA_PERF_TRACE
         let paneOverlaysTrace = LayoutTrace.begin("paneOverlays", shell.windowId)
         #endif
+        let interruptingReturn = returningTo != nil && returningTo != snapshot.input.selectedTabId
+        if interruptingReturn { CATransaction.begin() }
+        prepareNewTabReturn(snapshot, state: state)
         overlays.install(snapshot, state: state)
         placeNewTab(snapshot, state: state)
+        if interruptingReturn { CATransaction.commit() }
         #if DEBUG || SOLARA_PERF_TRACE
         LayoutTrace.end(paneOverlaysTrace)
         #endif
@@ -622,6 +628,46 @@ final class NativePaneLayoutHost {
     NativeWindowShell.host(shell.windowId)?.scheduleLayoutProjection()
   }
 
+  private func coverCard(_ layer: CALayer?) {
+    guard coveredCard !== layer else { return }
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    coveredCard?.mask = nil
+    coveredCard = layer
+    layer?.mask = CALayer()
+    CATransaction.commit()
+  }
+
+  private func prepareNewTabReturn(_ snapshot: WindowLayoutSnapshot, state: BrowserState) {
+    let input = snapshot.input
+    let target = input.selectedTabId.flatMap { id -> String? in
+      guard input.split == nil, input.fullscreenTabId == nil, let tab = state.tabs[id],
+        !tab.url.isEmpty, InternalPageDestination(tab: tab) == nil else { return nil }
+      return id
+    }
+    if let returningTo, returningTo != target {
+      TabPoolHost.shared.releaseNewTab(in: shell.windowId)
+    }
+    guard let page = newTabPage, let target, page.host.profileId == input.profileId,
+      let card = panes.container(target)?.layer, card === coveredCard,
+      page.window != nil, page.window === overlays.window else { return }
+    newTabPage = nil
+    returningTo = target
+    page.host.beginLeaving()
+    let rect = overlays.convert(page.bounds, from: page)
+    overlays.addSubview(page)
+    page.frame = rect
+    TabPoolHost.shared.holdNewTab(in: shell.windowId, until: target) { [weak self] in
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      self?.returningTo = nil
+      page.removeFromSuperview()
+      self?.coverCard(nil)
+      CATransaction.commit()
+      page.stop()
+    }
+  }
+
   private func placeNewTab(_ snapshot: WindowLayoutSnapshot, state: BrowserState) {
     let windowId = shell.windowId
     guard snapshot.input.split == nil, state.settings.string("newTabOpens") != "commandBar",
@@ -631,14 +677,22 @@ final class NativePaneLayoutHost {
       slot.window != nil, !slot.isHiddenOrHasHiddenAncestor else {
       newTabPage?.stop()
       newTabPage = nil
+      if returningTo == nil { coverCard(nil) }
       return
     }
-    if newTabPage?.host.tabId != tabId {
+    let entering = newTabPage?.host.tabId != tabId
+    if entering {
       newTabPage?.stop()
       newTabPage = NativeNewTabPage(windowId: windowId, tabId: tabId)
     }
     let under = snapshot.input.layout.addressBarInSidebar ? ShellMetrics.toolbarHeight : 0
     newTabPage?.project(state, under: under, in: slot)
+    if entering {
+      newTabPage?.layoutSubtreeIfNeeded()
+      newTabPage?.displayIfNeeded()
+    }
+    coverCard(panes.container(tabId)?.layer)
+    if entering { CATransaction.flush() }
   }
 
   private func placeLibraryPages(_ snapshot: WindowLayoutSnapshot, state: BrowserState) {
@@ -732,6 +786,8 @@ final class NativePaneLayoutHost {
   func stop() {
     guard !stopped else { return }
     stopped = true
+    if returningTo != nil { TabPoolHost.shared.releaseNewTab(in: shell.windowId) }
+    coverCard(nil)
     newTabPage?.stop()
     newTabPage = nil
     for view in libraryPages.values { view.removeFromSuperview() }

@@ -18,7 +18,7 @@ public protocol TabPoolPage: AnyObject {
   var holdsUntilDrawn: Bool { get }
   func hold(_ held: Bool)
   func setWaitingForFrame(_ waiting: Bool)
-  func whenDrawn(_ done: @escaping @MainActor (_ drawn: Bool) -> Void)
+  func whenDrawn(returningFromNewTabIn windowId: String?, _ done: @escaping @MainActor (_ drawn: Bool) -> Void)
 }
 
 public extension TabPoolPage {
@@ -26,7 +26,7 @@ public extension TabPoolPage {
   var holdsUntilDrawn: Bool { false }
   func hold(_ held: Bool) {}
   func setWaitingForFrame(_ waiting: Bool) {}
-  func whenDrawn(_ done: @escaping @MainActor (_ drawn: Bool) -> Void) { done(true) }
+  func whenDrawn(returningFromNewTabIn windowId: String?, _ done: @escaping @MainActor (_ drawn: Bool) -> Void) { done(true) }
 }
 
 @MainActor
@@ -54,6 +54,7 @@ public final class TabViewPool {
   private var identities: [String: String] = [:]
   private var refocus: Set<String> = []
   private var held: [String: (page: TabPoolPage, over: String, key: TabSlotKey)] = [:]
+  private var newTabHolds: [String: (target: String, token: UUID, release: @MainActor () -> Void)] = [:]
   private var previouslyShown: Set<String> = []
   private var drawnSinceShown: Set<String> = []
   @MainActor private final class FrameWait {
@@ -104,6 +105,7 @@ public final class TabViewPool {
   }
 
   isolated deinit {
+    for hold in newTabHolds.values { hold.release() }
     for (id, wait) in waits {
       wait.timer?.invalidate()
       pages[id]?.setWaitingForFrame(false)
@@ -111,6 +113,34 @@ public final class TabViewPool {
     if let slotObserver { NotificationCenter.default.removeObserver(slotObserver) }
     if let inputMonitor { NSEvent.removeMonitor(inputMonitor) }
     if let droppingObserver { NotificationCenter.default.removeObserver(droppingObserver) }
+  }
+
+  public func holdNewTab(in windowId: String, until tabId: String, release: @escaping @MainActor () -> Void) {
+    releaseNewTab(in: windowId)
+    let token = UUID()
+    newTabHolds[windowId] = (tabId, token, release)
+    after(Self.holdLimit) { [weak self] in
+      guard let self, self.newTabHolds[windowId]?.token == token else { return }
+      self.coverIfPending(tabId)
+      self.releaseNewTab(in: windowId)
+    }
+    setNeedsReconcile()
+  }
+
+  public func releaseNewTab(in windowId: String) {
+    newTabHolds.removeValue(forKey: windowId)?.release()
+  }
+
+  private func checkNewTabHolds() {
+    for (windowId, hold) in newTabHolds {
+      let key = TabSlotKey.card(windowId)
+      guard waits[hold.target] != nil, places[hold.target] == .slot(key),
+        let container = slots.container(for: key), container.window != nil,
+        pages[hold.target]?.view.superview === container else {
+        releaseNewTab(in: windowId)
+        continue
+      }
+    }
   }
 
   public func page(_ tabId: String) -> TabPoolPage? { pages[tabId] }
@@ -156,6 +186,7 @@ public final class TabViewPool {
     preparePlacement()
     preparingPlacement = false
     scheduled = false
+    defer { checkNewTabHolds() }
     let replaced = retireChangedIdentities()
     let ops = TabViewPlan.plan(wanted: wanted, slots: slots.keys, current: places, visible: shown)
     endStaleHolds()
@@ -227,7 +258,7 @@ public final class TabViewPool {
           page.setShown(true)
           let key = initialKeys[id]
           let transfer = key.map { ops.contains(.attach(id, $0, adopt: true)) } ?? false
-          let covered = holding.values.contains { $0.id == id } || held.values.contains { $0.over == id }
+          let covered = key.map { newTabHolds[$0.windowId]?.target == id } == true || holding.values.contains { $0.id == id } || held.values.contains { $0.over == id }
           watchFirstFrame(id, replacing: key, heldOver: covered, transfer: transfer)
         }
       }
@@ -353,7 +384,8 @@ public final class TabViewPool {
     #endif
     let container = page.view.superview
     let window = page.view.window
-    page.whenDrawn { [weak self, weak wait, weak container, weak window] drawn in
+    let newTabWindow = newTabHolds.first { $0.value.target == id }?.key
+    page.whenDrawn(returningFromNewTabIn: newTabWindow) { [weak self, weak wait, weak container, weak window] drawn in
       #if DEBUG || SOLARA_PERF_TRACE
       LayoutTrace.end(trace)
       #endif
@@ -369,12 +401,18 @@ public final class TabViewPool {
         return
       }
       self.notShown(id)
+      if let windowId = newTabWindow,
+        !self.wanted.contains(where: { $0.tabId == id && $0.windowId == windowId && $0.shown == .card }) {
+        self.setNeedsReconcile()
+        return
+      }
       if current { self.drawnSinceShown.insert(id) }
       self.releaseHolds(over: id)
     }
   }
 
   private func releaseHolds(over next: String) {
+    for (windowId, hold) in newTabHolds where hold.target == next { releaseNewTab(in: windowId) }
     for (id, entry) in held where entry.over == next { endHold(id, settle: true) }
   }
 

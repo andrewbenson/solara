@@ -175,7 +175,10 @@ const devToolsOwn = new Set([
   "⌘O", "⌘P", "⇧⌘C", "⌘F", "⌥⌘F", "⌘G", "⇧⌘G", "⌘R", "⇧⌘R", "⌘0", "⌘+", "⌘=", "⌘-", "⌥⌘C", "⌘[", "⌘]",
   "⌃⇧⇟", "⌃⇧⇞", "⌘↩", "⇧⌘M",
 ]);
+const updateId = "std:checkForUpdates:";
+const updateKey = cmd("u", 32, "control");
 const shortcuts = [
+  ["⌃⌘U", updateKey, { title: "Check for Updates…" }, "—"],
   ["⌘,", cmd(",", 43), { command: "openSettings" }, "⌘,"],
   ["⌘Q", cmd("q", 12), { title: /^Quit/ }, "⌘Q", "window-only"],
   ["⌘H", cmd("h", 4), { title: /^Hide / }, "⌘H", "window-only"],
@@ -355,7 +358,7 @@ const results = new Map(shortcuts.map(([name]) => [name, {}]));
 let failures = 0;
 await showPage("t3");
 const bindingRows = () => shortcutsList().then(items => Object.fromEntries(
-  items.filter((item) => ["findInPage", "findNext", "findPrevious", "focusCommandBar"].includes(item.id)).map((item) => [item.id, item.bindings])
+  items.filter((item) => [updateId, "findInPage", "findNext", "findPrevious", "focusCommandBar"].includes(item.id)).map((item) => [item.id, item.bindings])
 ));
 const chooseBindings = async (shortcuts, expected) => {
   await drive("barSettings", { values: { shortcuts } });
@@ -368,6 +371,46 @@ const chooseBindings = async (shortcuts, expected) => {
   } while (Date.now() < deadline);
   const observed = { settings: await workspace(s => s.settings.shortcuts), rows: (await shortcutsList()).filter(item => Object.keys(expected).includes(item.id)) };
   assert.fail(`expected menu bindings ${JSON.stringify(expected)}, got ${JSON.stringify(observed)}`);
+};
+const update = (mode) => app.probe("update.fixture", mode ? { action: "simulate", mode } : { action: "state" });
+const verifyUpdateShortcut = async () => {
+  const binding = ["u", "control", "command"];
+  const custom = ["j", "control", "option", "command"];
+  const verify = async (ready, key) => {
+    const state = await update();
+    assert.equal(state.menu, ready);
+    assert.equal(state.unavailableItems, 0);
+    const rows = (await shortcutsList()).filter(item => /Updates|Restart to Update/.test(item.title));
+    assert.deepEqual(rows.map(item => [item.id, item.bindings, item.remappable]), [[updateId, key ? [key] : [], true]]);
+    const snapshot = await app.snapshot({ windowId: "w1", shortcutTable: ["Check for Updates", "Restart to Update"], fields: ["windows.shortcutTable"] });
+    const items = nativeWindow(snapshot).shortcutTable;
+    assert.equal(items.length, key ? 1 : 0);
+    if (!key) return;
+    assert.equal(items[0].key, key[0]);
+    assert.match(items[0].title, ready ? /^Restart to Update / : /^Check for Updates…$/);
+    const result = await press(key === binding ? updateKey : cmd("j", 38, "control", "option"), { focus: "window" });
+    assert.deepEqual(result.fired.map(item => item.action), [ready ? "installPendingUpdate:" : "checkForUpdates:"]);
+    assert.equal((await update()).count, state.count + Number(ready));
+  };
+  await verify(false, binding);
+  await update("count");
+  await verify(true, binding);
+  await chooseBindings({ [updateId]: custom }, { [updateId]: [custom] });
+  await verify(true, custom);
+  await update("clear");
+  await verify(false, custom);
+  await update("count");
+  await verify(true, custom);
+  await chooseBindings({ [updateId]: [""] }, { [updateId]: [] });
+  await verify(true, null);
+  await update("clear");
+  await verify(false, null);
+  await chooseBindings({ findNext: binding }, { findNext: [binding], [updateId]: [] });
+  await update("count");
+  await verify(true, null);
+  await update("clear");
+  await chooseBindings({}, { [updateId]: [binding], findNext: [["g", "command"]] });
+  rep.record("one update key follows readiness, remapping, clearing and existing bindings", {});
 };
 const verifyBindingChanges = async (dry) => {
   await showPage("t3");
@@ -462,6 +505,7 @@ const menuLive = async () => {
   return false;
 };
 check("the window's menu is live before the real presses", await menuLive(), "Select Tab 1 stayed disabled: the menu state has no focused window");
+if (part === "presses") await verifyUpdateShortcut();
 if (part === "precedence") {
   const doubleClickMs = (() => {
     const value = Number.parseFloat(spawnSync("defaults", ["read", "-g", "com.apple.mouse.doubleClick"], { encoding: "utf8" }).stdout);
@@ -533,6 +577,15 @@ if (part === "precedence") {
   const pageGot = (after, ...keys) => after.keys === keys.join(" ");
 
   await choose({});
+  const updatePress = once(updateKey.key, updateKey.keyCode, updateKey.modifiers);
+  await update("count");
+  await run("a page can take ⌃⌘U before Restart to Update", updatePress, (a) => pageGot(a, "⌃⌘u"));
+  assert.equal((await update()).count, 0);
+  await choose({ [updateId]: "solara" });
+  await run("Prefer Solara sends ⌃⌘U to Restart to Update first", updatePress, (a) => pageGot(a));
+  assert.equal((await update()).count, 1);
+  await update("clear");
+  await choose({});
   await run("⌥⌘↓ in a page that takes it selects the next tab, before the page", down(1), (a) => a.active === "t4" && pageGot(a));
   await run("⌥⌘→ in a page that takes it switches to the next profile, before the page", right(), (a) => a.profile === "p-work" && pageGot(a));
   await run("⌘1 in a page that takes it selects the first tab, before the page", cmdKey("1", 18), (a) => a.active === "pin1" && pageGot(a));
@@ -570,10 +623,10 @@ if (part === "precedence") {
 
   await choose({ nextTab: "website", nextProfile: "website", findInPage: "solara" });
   {
-    const listed = Object.fromEntries((await shortcutsList()).filter((i) => ["nextTab", "nextProfile", "selectTab:1", "findInPage", "focusCommandBar", "reload", "std:copy:"].includes(i.id)).map((i) => [i.id, [i.precedence, i.defaultPrecedence, i.precedenceFixed]]));
+    const listed = Object.fromEntries((await shortcutsList()).filter((i) => ["nextTab", "nextProfile", "selectTab:1", "findInPage", "focusCommandBar", "reload", updateId, "std:copy:"].includes(i.id)).map((i) => [i.id, [i.precedence, i.defaultPrecedence, i.precedenceFixed]]));
     const expected = {
       nextTab: ["solara", "solara", true], nextProfile: ["website", "solara", false], "selectTab:1": ["solara", "solara", false],
-      findInPage: ["solara", "both", false], focusCommandBar: ["solara", "solara", false], reload: ["website", "website", false], "std:copy:": ["website", "website", false],
+      findInPage: ["solara", "both", false], focusCommandBar: ["solara", "solara", false], reload: ["website", "website", false], [updateId]: ["website", "website", false], "std:copy:": ["website", "website", false],
     };
     check("the menu tells Settings each shortcut's precedence and its default", isDeepStrictEqual(listed, expected), JSON.stringify(listed));
   }

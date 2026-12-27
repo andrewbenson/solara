@@ -271,7 +271,7 @@ try {
     const duplicate = commands.find(item => item.name === "duplicateTab");
     assert.ok(duplicate?.available);
     assert.equal(typeof duplicate.shortcut, "string");
-    assert.ok(!commands.some(item => ["openSettings", "clearBrowsingData", "autofill", "newIncognitoWindow"].includes(item.name)));
+    assert.ok(!commands.some(item => ["openSettings", "clearBrowsingData", "autofill", "newIncognitoWindow", "updates", "restartToUpdate", "std:checkForUpdates:", "std:installPendingUpdate:"].includes(item.name)));
     assert.match(await invoke(["run", "duplicateTa", ...target], { code: 2 }), /Unknown.*duplicateTab/);
     const tabs = () => invoke(["tabs", ...target]);
     const count = (await tabs()).length;

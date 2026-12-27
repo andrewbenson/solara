@@ -27,7 +27,11 @@ public enum WindowDriver {
 
   public static func toggleLittlePin() { MenuTarget.shared.toggleKeepOnTop(nil) }
 
-  public static var restartToUpdateShown: Bool? { MainMenu.restartToUpdateShown }
+  public static var restartToUpdateShown: Bool? {
+    NSApp.mainMenu?.items.first?.submenu?.items.contains { !$0.isHidden && $0.action == #selector(AppUpdater.installPendingUpdate(_:)) }
+  }
+
+  public static var unavailableUpdateItemCount: Int { MainMenu.updateItems(available: false).count }
 
   public static func dispatchMenu(_ command: String, argument: String?, windowId: String) -> [String: Any] {
     if command == "closeWindow" {

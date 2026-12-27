@@ -699,6 +699,7 @@ Chrome; n/t = not pressed there by the test (clipboard and window-level AppKit i
 | Action | Dia | Chrome | Solara | Page / sidebar / field / bar | Status |
 |---|---|---|---|---|---|
 | Settings | ⌘, | ⌘, | ⌘, | ✓ ✓ ✓ ✓ | ✅ |
+| Check for Updates… / Restart to Update Solara | — | — | ⌃⌘U (restarts when ready) | ✓ ✓ ✓ ✓ | ✅ new |
 | Hide / Hide Others / Quit | ⌘H / ⌥⌘H / ⌘Q | same | same | n/t ✓ n/t n/t (⌘Q quits: checked) | ✅ |
 | New Tab / New Window / New Incognito Window | ⌘T / ⌘N / ⇧⌘N | same | same | ✓ ✓ ✓ ✓ | ✅ |
 | New Tab in Group | ⌥⌘T | ⌃⌘C (add tab to group) | ⌥⌘T (+ hidden ⌃⌘C) | ✓ ✓ ✓ ✓ | ✅ |

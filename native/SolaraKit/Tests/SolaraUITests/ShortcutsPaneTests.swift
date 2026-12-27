@@ -53,6 +53,7 @@ enum ShortcutsFixture {
     item("nextTab", "Next Tab", ["View", "Tabs"], "}", [.command], aliases: [["\u{F703}", "command", "option"]]),
     item("toggleDevTools", "Developer Tools", ["View", "Developer"], "i", [.command, .option]),
     item("openSplitPane", "Open Split Pane", ["View"], "", []),
+    item("std:checkForUpdates:", "Check for Updates…", ["Solara"], "u", [.control, .command]),
     item("std:toggleFullScreen:", "Enter Full Screen", ["Window"], "f", [.function]),
   ]
 }
@@ -92,6 +93,17 @@ struct ShortcutsPaneTests {
     #expect(resolved.effective("newWindow") == KeyShortcut(key: "t", modifiers: [.command]))
     #expect(resolved.effective("newTab") == .empty)
     #expect(resolved.conflicts(of: "newWindow").isEmpty)
+  }
+
+  @Test func anExistingBindingWinsOverTheUpdateDefault() async {
+    let update = "std:checkForUpdates:"
+    let key = ["u", "control", "command"]
+    let (model, _, _, _) = await model(overrides: ["newWindow": key])
+    let resolved = model.resolved(model.overrides)
+    #expect(resolved.effective(update) == .empty)
+    #expect(resolved.effective("newWindow").formatted == "⌃⌘U")
+    let conflict = model.resolved(["newWindow": key, update: key])
+    #expect(conflict.conflicts(of: update).contains("newWindow"))
   }
 
   @Test func overridingOntoAFixedShortcutConflicts() async {

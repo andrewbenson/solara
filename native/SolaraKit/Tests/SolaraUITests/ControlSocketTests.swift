@@ -1545,6 +1545,10 @@ extension ControlSocketTests {
     let list = try #require(try run(["list": true]).receipt["commands"]?.array)
     let names = Set(list.compactMap { $0["name"]?.string })
     #expect(!names.contains("newWindow:secret"))
+    for id in ["std:checkForUpdates:", "std:installPendingUpdate:"] {
+      #expect(!ControlSocket.recognizesMenuName(id))
+      #expect(throws: ControlMenuError.self) { try run(["name": .string(id)]) }
+    }
     #expect(list.first { $0["name"] == "reopenClosedTab" }?["available"] == false)
     for (key, rule) in ControlMenuPolicy.rules {
       switch rule {

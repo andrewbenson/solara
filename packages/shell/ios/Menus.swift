@@ -389,8 +389,7 @@ enum MainMenu {
     NSApp.servicesMenu = services
     _ = top(appName, [
       aboutItem("About \(appName)"),
-      updatesItem(),
-      restartToUpdateItem(appName),
+    ] + updateItems(available: AppUpdater.shared.isAvailable) + [
       .separator(),
       cmd("Settings…", "openSettings", ","),
       cmd("Import from Another Browser…", "importBrowserData"),
@@ -718,37 +717,27 @@ enum MainMenu {
     return item
   }
 
-  private static func updatesItem() -> NSMenuItem {
-    let item = NSMenuItem(title: "Check for Updates…", action: #selector(AppUpdater.checkForUpdates(_:)), keyEquivalent: "")
-    item.target = AppUpdater.shared
-    item.isHidden = !AppUpdater.shared.isAvailable
-    return item
-  }
-
-  private static var restartToUpdate: NSMenuItem?
   private static var pendingUpdateObserver: NSObjectProtocol?
 
-  private static func restartToUpdateItem(_ appName: String) -> NSMenuItem {
-    let item = NSMenuItem(title: "Restart to Update \(appName)", action: #selector(AppUpdater.installPendingUpdate(_:)), keyEquivalent: "")
-    item.target = AppUpdater.shared
-    restartToUpdate = item
-    showRestartToUpdate()
-    if pendingUpdateObserver == nil {
-      pendingUpdateObserver = NotificationCenter.default.addObserver(forName: AppUpdater.pendingUpdateChanged, object: nil, queue: .main) { _ in
-        showRestartToUpdate()
-      }
+  static func updateItems(available: Bool) -> [NSMenuItem] {
+    guard available else { return [] }
+    let shortcut = StandardItem("Check for Updates…", #selector(AppUpdater.checkForUpdates(_:)), key: "u", [.control, .command])
+    let check = NSMenuItem(title: shortcut.defaultTitle, action: shortcut.action, keyEquivalent: "")
+    shortcut.target = AppUpdater.shared
+    check.target = AppUpdater.shared
+    func showRestartToUpdate() {
+      let pending = AppUpdater.shared.pendingUpdate
+      check.isHidden = pending == nil
+      shortcut.title = pending == nil ? shortcut.defaultTitle : "Restart to Update \(Bundle.main.productName)"
+      shortcut.action = pending == nil ? check.action : #selector(AppUpdater.installPendingUpdate(_:))
+      shortcut.toolTip = pending.map { "Installs \(Bundle.main.productName) \($0.version) and reopens your windows and tabs." }
     }
-    return item
-  }
-
-  #if DEBUG
-  static var restartToUpdateShown: Bool? { restartToUpdate.map { !$0.isHidden } }
-  #endif
-
-  private static func showRestartToUpdate() {
-    let pending = AppUpdater.shared.pendingUpdate
-    restartToUpdate?.isHidden = pending == nil
-    restartToUpdate?.toolTip = pending.map { "Installs \(Bundle.main.productName) \($0.version) and reopens your windows and tabs." }
+    showRestartToUpdate()
+    if let pendingUpdateObserver { NotificationCenter.default.removeObserver(pendingUpdateObserver) }
+    pendingUpdateObserver = NotificationCenter.default.addObserver(forName: AppUpdater.pendingUpdateChanged, object: nil, queue: .main) { _ in
+      showRestartToUpdate()
+    }
+    return [check, shortcut]
   }
 
   private static func videoTourItem() -> NSMenuItem {

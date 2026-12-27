@@ -1277,6 +1277,7 @@ enum ProbeHostA {
     case "state":
       guard fields == ["action"] else { throw ProbeFailure.invalidArgument }
       return ["menu": value(WindowDriver.restartToUpdateShown), "count": updater.simulatedInstallRequests,
+        "unavailableItems": WindowDriver.unavailableUpdateItemCount,
         "busy": updater.state["sessionInProgress"] as? Bool == true]
     case "frame":
       guard fields == ["action"] else { throw ProbeFailure.invalidArgument }

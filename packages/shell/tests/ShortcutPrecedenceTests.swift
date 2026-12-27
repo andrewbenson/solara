@@ -40,7 +40,7 @@ final class ShortcutPrecedenceTests: XCTestCase {
     for id in ["back", "forward", "reload", "print", "openFile", "zoomIn", "devTools", "searchTabs", "copyUrl"] {
       XCTAssertEqual(standard(id), .website, id)
     }
-    for id in ["std:copy:", "std:paste:", "std:cut:", "std:selectAll:", "std:undo:", "std:redo:", "std:hide:"] {
+    for id in ["std:copy:", "std:paste:", "std:cut:", "std:selectAll:", "std:undo:", "std:redo:", "std:hide:", "std:checkForUpdates:"] {
       XCTAssertEqual(ShortcutPrecedence.standard(shortcutId: id, command: nil), .website, id)
     }
   }

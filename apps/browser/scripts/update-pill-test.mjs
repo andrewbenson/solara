@@ -18,11 +18,13 @@ and an install that quits goes through the normal quit, so the windows and tabs 
 const keep = args.includes("--keep-data");
 const scratch = mkdtempSync(join(tmpdir(), "ac-update-pill-"));
 const rep = reporter(join(scratch, "update-pill-test.log"), { name: "update-pill-test" });
+const updateId = "std:checkForUpdates:";
+const customKey = ["j", "control", "option", "command"];
 const fixture = session({
   profiles: [{ id: "default", name: "Personal" }, { id: "work", name: "Work" }],
   windows: [{ id: "w1", frame: [80, 80, 1280, 800], activeTabIds: { default: "a" } }],
   tabs: [{ id: "a", url: "about:blank", title: "A" }, { id: "b", url: "about:blank", title: "B" }],
-  settings: { warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false, warnBeforeQuitting: false },
+  settings: { shortcuts: { [updateId]: customKey }, warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false, warnBeforeQuitting: false },
 });
 let inst = null;
 const update = (action, args = {}) => inst.probe("update.fixture", { action, ...args });
@@ -116,6 +118,8 @@ try {
     if (!quitItself) throw new Error("the app didn't quit on the simulated install");
     inst = await launch(resolve(appArg), { data: join(scratch, "data"), onboarded: true, env, probe: true });
     const restored = await inst.waitForSnapshot({ windowId: "w1" }, ({ windows }) => windows.length === 1);
+    const rows = (await inst.probe("settings.shortcuts")).filter(item => item.id === updateId);
+    if (JSON.stringify(rows.map(item => item.bindings)) !== JSON.stringify([[customKey]])) throw new Error(JSON.stringify(rows));
     const tabsAfter = restored.tabs.map(({ id }) => id).sort();
     if (JSON.stringify(tabsAfter) !== JSON.stringify(tabsBefore)) throw new Error(JSON.stringify({ tabsBefore, tabsAfter }));
     return { tabs: tabsAfter };

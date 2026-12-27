@@ -356,30 +356,35 @@ extension Session {
     ui.focusOrder = ui.focusOrder.map { $0 == window.id ? id : $0 }
     next.ui = ui
     next.find = find
+    let retained = live.union(original.tabIds.filter { id in
+      guard let tab = before.tabs[id], tab.newTabPlaceholder != true, !hasOwnOrSharedPage(tab),
+        undo.heldPages[id] == nil, !undo.endedHeldPages.contains(id) else { return false }
+      return tab.url.isEmpty || tab.unloaded == true
+    })
     var activeTabIds = JSMap<String>()
-    for tabId in original.tabIds where live.contains(tabId) {
+    for tabId in original.tabIds where retained.contains(tabId) {
       let profileId = before.tabs[tabId]!.profileId
       if activeTabIds[profileId] == nil { activeTabIds[profileId] = tabId }
     }
-    for (profileId, tabId) in original.activeTabIds where live.contains(tabId) { activeTabIds[profileId] = tabId }
+    for (profileId, tabId) in original.activeTabIds where retained.contains(tabId) { activeTabIds[profileId] = tabId }
     next.windows[id]!.activeTabIds = activeTabIds
     if activeTabIds[original.profileId] == nil {
-      let profileId = before.tabs[original.tabIds.first(where: live.contains)!]!.profileId
+      let profileId = before.tabs[original.tabIds.first(where: retained.contains)!]!.profileId
       next.windows[id]!.profileId = profileId
       if next.ui.focusedWindowId == id && !original.incognito { next.ui.lastProfileId = profileId }
     }
-    if let peek = next.peeks[id], !live.contains(peek.tabId) { next = withoutPeek(next, id) }
-    let missing = original.tabIds.filter { !live.contains($0) }
+    if let peek = next.peeks[id], !retained.contains(peek.tabId) { next = withoutPeek(next, id) }
+    let missing = original.tabIds.filter { !retained.contains($0) }
     next = unloadPinnedTabs(next, missing, expand: false)
     next = removeTabs(next, missing.filter { !next.inPinnedContainer($0) }, record: true)
-    next.find = next.find.filter { tabId, _ in !wanted.contains(tabId) || live.contains(tabId) && next.tabs[tabId]?.unloaded != true }
+    next.find = next.find.filter { tabId, _ in !wanted.contains(tabId) || retained.contains(tabId) && next.tabs[tabId]?.unloaded != true }
     next.selection = renamedClosingKey(selection, window.id, id)
     if let picked = next.selection[id] {
-      let kept = picked.ids.filter { live.contains($0) && next.tabs[$0]?.unloaded != true && next.tabs[$0] != nil }
+      let kept = picked.ids.filter { retained.contains($0) && next.tabs[$0]?.unloaded != true && next.tabs[$0] != nil }
       next.selection[id] = kept.isEmpty ? nil : TabSelection(kept)
     }
     next.selectionAnchors = renamedClosingKey(selectionAnchors, window.id, id)
-    if let anchor = next.selectionAnchors[id], !live.contains(anchor.tabId) || next.tabs[anchor.tabId]?.unloaded == true || next.tabs[anchor.tabId] == nil {
+    if let anchor = next.selectionAnchors[id], !retained.contains(anchor.tabId) || next.tabs[anchor.tabId]?.unloaded == true || next.tabs[anchor.tabId] == nil {
       next.selectionAnchors[id] = nil
     }
     next.windowUi = renamedClosingKey(windowUi, window.id, id)

@@ -13,6 +13,25 @@ private func closeSnapshot(_ state: BrowserState, _ id: String) -> JSONValue {
 }
 
 @Suite struct RestoreClosingWindowTests {
+  @Test func cancelPreservesTheSecondProfilesEmptyTabWithoutAChromePage() throws {
+    let store = makeStore()
+    let window = try #require(try store.dispatch(Command("createWindow", [["url": "https://a.example/"]])).result?.string)
+    let home = try #require(store.state.windows[window]?.tabIds.first)
+    let profile = try #require(try store.dispatch(Command("createProfile", [["name": "Work"]])).result?.string)
+    try store.dispatch(Command("switchProfile", [.string(window), .string(profile)]))
+    let blank = try #require(store.state.activeTabId(window))
+    let draft = try #require(try store.dispatch(Command("newTab", [.string(window), ["url": "https://draft.example/"]])).result?.string)
+    let before = store.state
+    #expect(before.tabs[blank]?.url == "")
+    try store.dispatch(Command("closeWindow", [.string(window)]))
+    let result = try store.dispatch(Command("restoreClosingWindow", [closeSnapshot(before, window), "chrome", [.string(home), .string(draft)]]))
+    let restored = try #require(result.result?.string)
+    #expect(store.state.windows[restored]?.tabIds == before.windows[window]?.tabIds)
+    #expect(store.state.tabs[blank]?.windowId == restored)
+    #expect(store.state.activeTabId(restored) == draft)
+    #expect(store.pageFacts(blank) == nil)
+  }
+
   @Test func nativeWindowLocalsReturnUnderTheNewWindowIdWhileUnrelatedChangesSurvive() throws {
     let store = makeStore()
     let other = try store.dispatch(Command("createWindow", [["url": "https://other.example/"]])).result!.string!

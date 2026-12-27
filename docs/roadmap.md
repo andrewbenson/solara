@@ -122,7 +122,7 @@ Moved from 0.5.1 on 2026-12-25, so Chromium’s and our own security fixes could
 | `solara`: reopen closed tabs, wake sleeping ones, make and separate splits, open a Little Solara window (owner 2026-12-24) | 0.5.2-nightly.3 |
 | Cleanup after React Native off | Both hosts pass in the macOS workspace tests. After a restart, the first window's New Tab has Personalize and its notices again (0.5.2-nightly.6). Screenshots of notices wait until they have settled, and two launches match exactly. Left: the WebKit case of the mute and drag test needs a real Mac, because WebKit graphics keep failing in the test VM; still planned from 0.5.0: check windowing’s tab-switch blank frame on a real display. |
 | ⌃⌘U checks for updates, opens Settings while a check or download is in progress, or restarts to install a ready update | ✅ 0.5.2-nightly.6 |
-| Fix: with tabs along the top, the toolbar shows when an update is ready | for 0.5.2-nightly.7 |
+| Fix: with tabs along the top, the toolbar shows when an update is ready | ✅ 0.5.2-nightly.7 |
 
 ## 0.5.3: speed on a real Mac
 

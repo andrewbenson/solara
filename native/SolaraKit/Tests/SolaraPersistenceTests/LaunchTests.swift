@@ -690,13 +690,14 @@ let legacySession = #"{"version":2,"profiles":{},"profileOrder":[],"settings":{"
     #expect(shadow["nativeExport"] != nil)
   }
 
-  @Test func settingsCommitsAreDurableAndFlushWithoutTheDelay() async throws {
+  @Test func settingsCommitsAreDurableAndFlushWithoutTheDelay() throws {
     let folder = try scratchFolder()
     let launch = try open(folder)
     let store = store(for: launch)
     let writer = PersistenceWriter(store: store, database: launch.database, folder: folder, persisted: launch.persisted)
     try store.dispatch(Command("updateSettings", [["appearance": "dark"]]))
-    try await Task.sleep(for: .milliseconds(150))
+    let checkpoint = writer.queue.sync { writer.pending.withLock { $0.checkpoint?.revision } }
+    #expect(checkpoint == store.committedSnapshot.rev)
     #expect(writer.flushCount == 1)
     #expect(try launch.database.load().settings?["appearance"] == "dark")
   }

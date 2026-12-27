@@ -521,7 +521,9 @@ struct NewTabCatalogTests {
     #expect(sources.history("one").count == 1)
     client.emit(.deleted(profile: "shared", all: false, urls: ["https://shared.example/"]))
     await catalog.flushPending()
-    for _ in 0..<100 where !sources.history("two").isEmpty { try await Task.sleep(for: .milliseconds(1)) }
+    for _ in 0..<100 where !sources.history("one").isEmpty || !sources.history("two").isEmpty {
+      try await Task.sleep(for: .milliseconds(1))
+    }
     #expect(sources.history("one").isEmpty)
     #expect(sources.history("two").isEmpty)
     sources.setEngineProfile("other", profileId: "one")

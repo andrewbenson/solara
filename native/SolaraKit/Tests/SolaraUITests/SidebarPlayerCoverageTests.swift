@@ -230,7 +230,13 @@ struct SidebarPlayerCoverageTests {
     #expect(mute.minY > SidebarPlayerView.height / 2)
     #expect(close.maxX == player.bounds.width + 2)
     #expect(close.minY == -2)
-    RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+    let frame = Timer.scheduledTimer(withTimeInterval: SidebarPlayerView.reserveFade + 1.0 / 60, repeats: false) { _ in }
+    defer { frame.invalidate() }
+    let deadline = Date().addingTimeInterval(2)
+    while frame.isValid && Date() < deadline {
+      RunLoop.main.run(mode: .default, before: deadline)
+    }
+    try #require(!frame.isValid)
     player.layoutSubtreeIfNeeded()
     let titleEnd = try #require(player.controlFrames["title"]).minX + player.titleWidth
     #expect(abs(titleEnd - (close.minX - 2)) < 0.5)

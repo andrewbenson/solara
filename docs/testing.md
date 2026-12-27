@@ -41,7 +41,7 @@ the native fixture programs and the property list check. Run the full SolaraKit 
 | Shell | `bun run --cwd packages/shell test` | Swift |
 | SolaraCore | `bun run --cwd packages/solaracore test` | PiP, tab and window behavior, agent tools and Node tests |
 | Raycast | `bun run --cwd extras/raycast-solara test` | Raycast CLI transport, search paging, deduplication and legacy script fixtures |
-| `native/SolaraKit` | `swift test -Xswiftc -DSOLARA_PROBES` in `native/SolaraKit` (without the define `SolaraProbesTests` compiles to nothing and is skipped silently) | every suite |
+| `native/SolaraKit` | `scripts/agent/test-solara-kit` from the repo root (includes `-DSOLARA_PROBES`) | every suite |
 | Settings | `bun run --cwd packages/settings test` or `scripts/agent/host-harnesses --only selection-host,onboarding-host` | No browser or visible window required. Selection checks two real overlay slots, input, replacement and cleanup. Onboarding runs 30 cases covering window binding, startup, import cancellation, folder choice and durable join recovery across remounts. |
 | All native hosts | `scripts/agent/host-harnesses` shares SolaraKit's SwiftPM build. Use `--list` for names and `--only name,name` for a subset. Logs go to `.hill/host-harnesses/logs` or use `--scratch <outside-repo-dir>`. | Required for stable releases, optional for nightly. Includes pairing, side panel, sheet, bookmark, overlay and notice hosts. |
 | New Tab notices | `node apps/browser/scripts/newtab-notices-test.mjs <Debug app> <scratch directory>` | A due seven-day check-in and explicitly queued 1.0 release notes in hidden windows: native-only banner/postcard/page, light/dark rest and hover captures, keyboard/AX close, New Tab field text/selection restoration, focus moved elsewhere, navigation, profile and window fences. The native hosts also send inactive-window mouse events: feedback rejects the activation click, while a deliberate later click emits feedback once. Compare the six PNGs and matching state JSON files in `captures/` at the same display scale, window size and layout. The driver checks settled motion and state. It has no pixel baseline. `scripts/agent/host-harnesses --only check-in-host,postcard-host,personalize-host --scratch <scratch directory>` exercises native input and lifetime paths. Inspection hooks are Debug-only; `scripts/agent/probe-scan <Release app>` checks their absence. |
@@ -52,6 +52,17 @@ the native fixture programs and the property list check. Run the full SolaraKit 
 
 Use `RelaunchPersistenceTests` for restoration from disk. The sync fixtures' `simulateReload`
 checks convergence in memory. See [the store guide](store-api.md) for the writer and quit path.
+
+For the full SolaraKit suite, run `scripts/agent/test-solara-kit` in a checkout with no other build using
+`native/SolaraKit/.build`. It builds once and runs XCTest, then runs timing checks for bookmark lookup,
+concurrent reads, catalog replacement and persistence flushes before starting seven Swift Testing processes. Each process
+runs its tests serially. This keeps the profile width sweep and sidebar viewport tests on separate main
+threads, prevents overlapping changes to app-wide accessibility settings and limits concurrent database
+writes. Each stage has a nine-minute deadline. The command prints each group's log and exits nonzero if
+any group fails.
+
+For a focused check, use `scripts/agent/swift-test-bounded --package native/SolaraKit -- -Xswiftc -DSOLARA_PROBES --filter SuiteName`.
+Without the define, `SolaraProbesTests` compiles to nothing.
 
 Give a Swift package's tests a deadline with `scripts/agent/swift-test-bounded --timeout SECS --package DIR -- <swift test
 arguments>`, never `timeout swift test`: `timeout` ends swift-test but leaves its `swiftpm-testing-helper` running a hung
@@ -572,10 +583,8 @@ For legacy sidebar-chrome and window-toolbar use `SOLARA_NATIVE_WINDOW_LAYOUT=0`
 preference cannot leak into legacy native anchors. Keep the UI-gate wait bounded.
 
 Focused Swift coverage is in `SidebarPositionTests`, `SidebarSideGeometryTests`, config and window-sidebar tests,
-and the shell's `WindowEdgeGeometryTests`. Run the unfiltered SolaraKit suite with `-Xswiftc -DSOLARA_PROBES`;
-rerun parallel-sensitive `CalendarPaneTests`, `SyncPaneModelTests`, `LiveFoldersPaneTests`,
-`BookmarkCatalogPageTests` and `BookmarkJournalWriterTests` with
-`--no-parallel` if they fail only in the unfiltered run. Matched visual captures, real Spaces, display/Dock edges,
+and the shell's `WindowEdgeGeometryTests`. Run the full suite with
+`scripts/agent/test-solara-kit`. Matched visual captures, real Spaces, display/Dock edges,
 trackpad feel and VoiceOver traversal remain owner checks. Right placement is an Arc/Zen request; Dia remains the
 styling reference, not a measured reference for right-side placement.
 

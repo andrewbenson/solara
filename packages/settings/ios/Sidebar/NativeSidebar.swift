@@ -669,7 +669,10 @@ enum NativeSidebarMaintenance {
     lifecycle = NativeStoreHandle.subscribeLifecycle { ownershipChanged() }
     let local = NotificationCenter.default
     observers.append(local.addObserver(forName: AppUpdater.pendingUpdateChanged, object: nil, queue: .main) { _ in
-      MainActor.assumeIsolated { presentationChanged() }
+      MainActor.assumeIsolated {
+        presentationChanged()
+        NativeToolbarPresenter.refreshContributions()
+      }
     })
     observers.append(local.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in
       MainActor.assumeIsolated { closeAbandoned() }

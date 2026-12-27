@@ -207,6 +207,7 @@ final class NativeToolbarPresenter {
       input.progress = PageIssuer.shared?.runtimeState(tabId: pageId)?.loadProgress
     }
     input.hints = Self.shortcutHints()
+    input.update = NativeLayoutAppearance.updatePill.map(ToolbarUpdateState.init)
     let toolbar = ToolbarPresenter.present(input, state: state, page: page, shell: NativeWindowShell.active(windowId),
       fullscreen: fullscreen ?? ToolbarPresenter.fullscreen(input, state: state),
       engineBack: NativeEngineCommands.hasBack(page.tab.pageIn ?? tabId), bookmarked: bookmarked, extensions: extensionButtons,

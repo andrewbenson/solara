@@ -9,7 +9,7 @@ if (!appArg) {
   console.error(`usage: node update-pill-test.mjs <Debug Solara.app> [--keep-data]
 
 "New Solara Version Available", with a pending update simulated by the Debug-only devSimulatePendingUpdate (no feed,
-no Sparkle): the sidebar shows the pill above its footer and the tab list ends above it; a click on the pill asks the
+no Sparkle): the sidebar shows the pill above its footer and the last tab scrolls clear of it; a click on the pill asks the
 updater to install; the app menu shows "Restart to Update" only while one is pending; with top tabs the pill sits in
 the toolbar before the extension icons and a click installs; clearing the pending update removes every one of them;
 and an install that quits goes through the normal quit, so the windows and tabs come back on the next launch.`);
@@ -22,8 +22,8 @@ const updateId = "std:checkForUpdates:";
 const customKey = ["j", "control", "option", "command"];
 const fixture = session({
   profiles: [{ id: "default", name: "Personal" }, { id: "work", name: "Work" }],
-  windows: [{ id: "w1", frame: [80, 80, 1280, 800], activeTabIds: { default: "a" } }],
-  tabs: [{ id: "a", url: "about:blank", title: "A" }, { id: "b", url: "about:blank", title: "B" }],
+  windows: [{ id: "w1", frame: [80, 80, 1280, 800], activeTabIds: { default: "t0" } }],
+  tabs: Array.from({ length: 40 }, (_, i) => ({ id: `t${i}`, url: "about:blank", title: `Tab ${i}`, lastActiveAt: Date.now() })),
   settings: { shortcuts: { [updateId]: customKey }, warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false, warnBeforeQuitting: false },
 });
 let inst = null;
@@ -61,14 +61,27 @@ try {
     return out;
   });
 
-  await rep.check("(b) a pending update puts the pill above the footer and the list ends above it", async () => {
+  await rep.check("(b) a pending update puts the pill above the footer and the last tab scrolls clear and accepts a click", async () => {
     await update("simulate", { mode: "count" });
     const c = await until("pill", sidebar, (c) => c?.chrome?.update?.rect && c.bottom === before.bottom + 38);
     const [, y, w, h] = c.chrome.update.rect;
-    const listBottom = c.list[1] + c.list[3];
-    const out = { text: c.chrome.update.text, rect: c.chrome.update.rect, footer: c.chrome.footer, listBottom, pillTop: c.frame[1] + y, width: c.frame[2] };
-    if (out.text !== "New Solara Version Available" || h !== 30 || w !== c.frame[2] - 16 || listBottom > out.pillTop + 0.5 || c.chrome.footer !== before.chrome.footer + 38)
+    const pillTop = c.frame[1] + y;
+    const last = fixture.tabs.at(-1).id;
+    const lastRow = async () => {
+      const { windows } = await inst.snapshot({ windowId: "w1", tabDrag: true, fields: ["windows.sidebarDrag"] });
+      const drag = windows[0]?.sidebarDrag;
+      return drag?.scrollY > 0 && drag.items.find((item) => item.kind === "row" && item.tabIds.includes(last));
+    };
+    await inst.probe("sidebar.driver", { action: "scroll", windowId: "w1", y: 100000 });
+    const row = await until("last tab scrolled clear", lastRow, (r) => r && r.y >= c.list[1] && r.y + r.h <= pillTop + 0.5);
+    const out = { text: c.chrome.update.text, rect: c.chrome.update.rect, footer: c.chrome.footer, row, pillTop, width: c.frame[2] };
+    if (out.text !== "New Solara Version Available" || h !== 30 || w !== c.frame[2] - 16 || c.chrome.footer !== before.chrome.footer + 38)
       throw new Error(JSON.stringify(out));
+    const active = async () => (await inst.probe("workspace.commands", { action: "state" })).windows.w1.activeTabIds.default;
+    if (await active() === last) throw new Error("Last tab already active");
+    const { hit } = await click(row.x + row.w / 2, row.y + row.h / 2);
+    if (!/TabRowView/.test(hit)) throw new Error(JSON.stringify({ hit, row }));
+    await until("last tab selected", active, (id) => id === last);
     return out;
   });
 
@@ -90,12 +103,22 @@ try {
 
   await rep.check("(e) with top tabs the pill sits in the toolbar and a click installs", async () => {
     await setTabLayout("top");
-    const frame = await until("toolbar pill", () => update("frame"), (value) => value.found && value.x > 700, 15000);
-    const found = await click(frame.x + frame.width / 2, frame.y + frame.height / 2);
-    const { count } = await until("toolbar install request", () => update("state"), ({ count }) => count >= 2);
+    const wide = await until("toolbar pill", () => update("frame"), (f) => f.found && f.x > 700 && f.height === 24, 15000);
+    const install = async (frame, expected) => {
+      const { hit } = await click(frame.x + frame.width / 2, frame.y + frame.height / 2);
+      const { count } = await until("toolbar install request", () => update("state"), (s) => s.count >= expected);
+      if (!/SidebarUpdatePill/.test(hit) || count !== expected) throw new Error(JSON.stringify({ hit, count, frame }));
+    };
+    await install(wide, 2);
+    await update("simulate", { mode: "clear" });
+    await until("toolbar pill gone", () => update("frame"), (f) => f.found === false);
+    await inst.probe("strip.fixture", { windowId: "w1", action: "resize", item: "", x: 480, y: 680 });
+    await update("simulate", { mode: "count" });
+    const narrow = await until("compact toolbar pill", () => update("frame"),
+      (f) => f.found && f.height === 24 && f.width < wide.width && f.x > 240 && f.x + f.width <= 480);
+    await install(narrow, 1);
     await setTabLayout("sidebar");
-    if (count !== 2) throw new Error(JSON.stringify({ found, count }));
-    return { ...found, count };
+    return { wide, narrow };
   });
 
   await rep.check("(f) clearing the pending update removes the pill and the menu item", async () => {

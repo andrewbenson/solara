@@ -1145,6 +1145,14 @@ struct NativeLayoutAppearance {
   let nameColor: String
   let panel: StripPeekLook
 
+  static var updatePill: SidebarUpdatePillState? {
+    let product = Bundle.main.productName
+    return AppUpdater.shared.pendingUpdate.map {
+      SidebarUpdatePillState(text: "New \(product) Version Available",
+        tooltip: "Restart to update \(product) to \($0.version). Your windows and tabs reopen as they are.")
+    }
+  }
+
   static func chrome(state: BrowserState, windowId: String, addressBar: Bool, dropOver: Bool, windowFullscreen: Bool,
     appearance: NativeLayoutAppearance? = nil) -> SidebarChromeState?
   {
@@ -1157,14 +1165,9 @@ struct NativeLayoutAppearance {
         shortcut: shortcuts[JSKey("switchProfile:\(id)")], color: profileSwatch(profile))
     }
     let controls = look.controls(state: state, window: window, downloadsHint: shortcuts[JSKey("downloads")])
-    let product = Bundle.main.productName
-    let update = AppUpdater.shared.pendingUpdate.map {
-      SidebarUpdatePillState(text: "New \(product) Version Available",
-        tooltip: "Restart to update \(product) to \($0.version). Your windows and tabs reopen as they are.")
-    }
     return SidebarChromeState(controls: controls, downloads: state.hasSidebarDownloads(windowId), addressBar: addressBar,
       dark: look.dark, theme: look.tokens, dots: dots, savedWidth: geometry.savedWidth, iconsOnly: geometry.iconsOnly,
-      dropOver: dropOver, update: update, currentProfileId: window.profileId,
+      dropOver: dropOver, update: updatePill, currentProfileId: window.profileId,
       sidebarPosition: NativeWindowShell.nativeLayoutActive(windowId) ? window.effectiveSidebarPosition(state.settings) : "left",
       windowFullscreen: windowFullscreen, syncTooltip: NativeSidebarShell.syncTooltip(state: state, windowId: windowId))
   }

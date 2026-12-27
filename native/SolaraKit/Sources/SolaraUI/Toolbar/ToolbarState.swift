@@ -85,6 +85,12 @@ public struct ToolbarUpdateState: Codable, Equatable, Sendable {
   public var tooltip: String?
 }
 
+extension ToolbarUpdateState {
+  public init(_ pill: SidebarUpdatePillState) {
+    self.init(text: pill.text, short: "Update", tooltip: pill.tooltip)
+  }
+}
+
 public struct ToolbarState: Codable, Equatable, Sendable {
   public var tabId: String
   public var height: Double

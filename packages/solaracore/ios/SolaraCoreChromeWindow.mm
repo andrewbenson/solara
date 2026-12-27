@@ -729,7 +729,45 @@ void InsetTrafficLights(NSWindow *window) {
 
 void WatchFullScreenLights(NSWindow *window);
 
+NSEvent *PresentedPageEvent(NSView *page, NSEvent *event) {
+  NSWindow *window = page.window;
+  if (!window || window != event.window || window.inLiveResize || ![Controllers() objectForKey:window]) return event;
+  CALayer *layer = page.layer;
+  CALayer *shown = layer.presentationLayer;
+  if (!shown || !shown.superlayer || CGRectIsEmpty(shown.bounds)) return event;
+  CGRect model = [layer convertRect:layer.bounds toLayer:nil];
+  CGRect drawn = [shown convertRect:shown.bounds toLayer:nil];
+  NSPoint point = event.locationInWindow;
+  if (!CGRectContainsPoint(drawn, point)) return event;
+  CGFloat dx = CGRectGetMinX(model) - CGRectGetMinX(drawn);
+  CGFloat dy = CGRectGetMaxY(model) - CGRectGetMaxY(drawn);
+  if (fabs(dx) < 0.5 && fabs(dy) < 0.5) return event;
+  point.x += dx;
+  point.y += dy;
+  if (!CGRectContainsPoint(model, point)) return event;
+  return [NSEvent mouseEventWithType:event.type location:point modifierFlags:event.modifierFlags timestamp:event.timestamp
+                        windowNumber:window.windowNumber context:nil eventNumber:event.eventNumber clickCount:event.clickCount pressure:event.pressure] ?: event;
+}
+
+void InstallPageClicks() {
+  Class cls = NSClassFromString(@"RenderWidgetHostViewCocoa");
+  if (!cls) return;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    for (SEL selector : {@selector(mouseDown:), @selector(mouseUp:), @selector(rightMouseDown:), @selector(rightMouseUp:)}) {
+      Method method = class_getInstanceMethod(cls, selector);
+      if (!method) continue;
+      IMP original = method_getImplementation(method);
+      IMP replacement = imp_implementationWithBlock(^(NSView *page, NSEvent *event) {
+        ((void (*)(id, SEL, NSEvent *))original)(page, selector, PresentedPageEvent(page, event));
+      });
+      if (!class_addMethod(cls, selector, replacement, method_getTypeEncoding(method))) class_replaceMethod(cls, selector, replacement, method_getTypeEncoding(method));
+    }
+  });
+}
+
 void ConfigureWindow(NSWindow *window) {
+  InstallPageClicks();
   InstallDragCarryLifecycle();
   InstallTrafficLightsLog();
   Class<ACWindowCaptionLayout> layout = NSClassFromString(@"SolaraWindowCaptionLayout");

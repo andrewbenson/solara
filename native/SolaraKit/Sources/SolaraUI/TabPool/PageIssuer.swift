@@ -1263,7 +1263,7 @@ public final class PageIssuer {
   public func toggleMediaPictureInPicture(tabId: String, identity: PageIdentity, clickAt: Double, control: Int = 0) {
     guard !mediaEnded, clickAt.isFinite, clickAt >= 0, clickAt > 0 || control > 0, let binding = self.binding(identity: identity),
       tabId == identity.tabId, isCurrent(binding) else { return }
-    guard let kind = NowPlayingStore.shared.pictureInPicture[tabId], let press = NowPlayingStore.shared.pipReceipt(tabId: tabId) else {
+    guard binding.engine != .webKit, let kind = NowPlayingStore.shared.pictureInPicture[tabId], let press = NowPlayingStore.shared.pipReceipt(tabId: tabId) else {
       issue(tabId: tabId, identity: identity, command: .requestPictureInPicture(clickAt, control)) { _ in }
       return
     }

@@ -233,9 +233,9 @@ public enum PageCalls {
     case "capturePicture": return tab.capturePicture(try a.double(required: 0)) { resolve($0) }
     case "downloadFavicon", "downloadImage": return tab.downloadFavicon(try a.string(required: 0)) { resolve($0) }
     case "mediaCommand": tab.mediaCommand(try a.string(required: 0), seconds: a.double(1) ?? 0)
-    case "requestPictureInPicture": return tab.setPictureInPicture(true) { resolve($0) }
+    case "requestPictureInPicture": return tab.togglePictureInPicture() { resolve($0) }
     case "takeControlPress": return resolve(true)
-    case "exitPictureInPicture": tab.setPictureInPicture(false) { _ in }
+    case "exitPictureInPicture": tab.exitPictureInPicture()
     case "getSecurityInfo": return resolve(tab.securityInfo())
     case "pageCookies": return resolve([[String: Any]]())
     case "clearSiteData": return tab.clearSiteData { resolve($0) }

@@ -164,19 +164,119 @@ enum WebKitPageScript {
   const captions = typeof createWebKitPiPCaptions === "function"
     ? createWebKitPiPCaptions(location.hostname, captionMode, reportCaptionTrack && ((state) => post(reportCaptionTrack, state)))
     : null;
-  const pip = (e, on) => {
-    if (!e.isTrusted || !(e.target instanceof HTMLVideoElement)) return;
-    post("pip", { active: on });
-    if (on) captions?.enter(e.target);
-    else captions?.leave(e.target);
+  const inPiP = (v) => v?.webkitPresentationMode === "picture-in-picture" ||
+    (v && !v.webkitPresentationMode && document.pictureInPictureElement === v);
+  let owner = null;
+  let handoff = null;
+  const currentPiP = () => [owner, document.pictureInPictureElement].find(inPiP);
+  const bestVideo = (automatic = false) => {
+    let best = null;
+    for (const v of document.querySelectorAll("video")) {
+      if (automatic && handoff.preexisting.has(v)) continue;
+      if (v.disablePictureInPicture || !v.videoWidth || v.readyState < 2 || (automatic && !playing(v))) continue;
+      if (v.checkVisibility && !v.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
+      const rect = v.getBoundingClientRect();
+      const width = Math.min(innerWidth, rect.right) - Math.max(0, rect.left);
+      const height = Math.min(innerHeight, rect.bottom) - Math.max(0, rect.top);
+      if (width <= 0 || height <= 0 || getComputedStyle(v).visibility !== "visible") continue;
+      const area = width * height;
+      const rank = playing(v) ? (audible(v) || mutedByUs.has(v) ? 2 : 1) : 0;
+      if (!best || rank > best.rank || (rank === best.rank && area > best.area)) best = { v, rank, area };
+    }
+    return best;
   };
-  document.addEventListener("enterpictureinpicture", (e) => pip(e, true), true);
-  document.addEventListener("leavepictureinpicture", (e) => pip(e, false), true);
-  document.addEventListener(
-    "webkitpresentationmodechanged",
-    (e) => pip(e, e.target.webkitPresentationMode === "picture-in-picture"),
-    true,
-  );
+  const cancelPiP = () => {
+    if (!handoff) return;
+    handoff.observer.disconnect();
+    handoff.listeners.abort();
+    clearTimeout(handoff.timer);
+    handoff = null;
+  };
+  const openPiP = (v) => {
+    cancelPiP();
+    const state = {
+      v, url: location.href, confirmed: false, emptied: false, switching: false,
+      lostAt: 0, listeners: new AbortController(),
+      preexisting: new WeakSet(Array.from(document.querySelectorAll("video")).filter(other => other !== v && playing(other))),
+    };
+    const check = () => {
+      if (handoff !== state || !state.confirmed) return;
+      if (location.href !== state.url) return cancelPiP();
+      if (v.isConnected && !state.emptied) {
+        state.lostAt = 0;
+        return;
+      }
+      if (!state.lostAt) state.lostAt = performance.now();
+      const elapsed = performance.now() - state.lostAt;
+      if (elapsed >= 4000) return cancelPiP();
+      clearTimeout(state.timer);
+      const next = bestVideo(true)?.v;
+      if (next === v && inPiP(v)) {
+        state.emptied = false;
+        state.lostAt = 0;
+        captions?.enter(v);
+        return;
+      }
+      if (next && !state.emptied && inPiP(v) && !state.switching) {
+        state.switching = true;
+        v.webkitSetPresentationMode("inline");
+      }
+      if (next && !inPiP(v) && elapsed >= 700 && (state.emptied || document.pictureInPictureElement !== v)) {
+        openPiP(next);
+        return;
+      }
+      state.timer = setTimeout(check, 150);
+    };
+    state.observer = new MutationObserver(() => {
+      if (!v.isConnected && !state.lostAt) check();
+    });
+    state.observer.observe(document, { childList: true, subtree: true });
+    v.addEventListener("emptied", (e) => {
+      if (!e.isTrusted || !state.confirmed || !inPiP(v)) return;
+      state.emptied = true;
+      check();
+    }, { signal: state.listeners.signal });
+    handoff = state;
+    state.timer = setTimeout(() => { if (handoff === state && !state.confirmed) cancelPiP(); }, 3000);
+    try {
+      if (v.webkitSupportsPresentationMode?.("picture-in-picture")) v.webkitSetPresentationMode("picture-in-picture");
+      else if (v.requestPictureInPicture) v.requestPictureInPicture().catch(() => { if (handoff === state) cancelPiP(); });
+      else { cancelPiP(); return false; }
+      return true;
+    } catch {
+      cancelPiP();
+      return false;
+    }
+  };
+  const pip = (e) => {
+    const v = e.target;
+    if (!e.isTrusted || !(v instanceof HTMLVideoElement)) return;
+    const on = inPiP(v);
+    if (on) {
+      if (owner === v) return;
+      if (owner) captions?.leave(owner);
+      owner = v;
+      if (handoff?.v === v) handoff.confirmed = true;
+      else cancelPiP();
+      v.addEventListener("leavepictureinpicture", pip);
+      v.addEventListener("webkitpresentationmodechanged", pip);
+      captions?.enter(v);
+    } else {
+      if (owner !== v) return;
+      owner = null;
+      if (handoff?.v === v && !handoff.emptied && !handoff.switching) cancelPiP();
+      captions?.leave(v);
+      v.removeEventListener("leavepictureinpicture", pip);
+      v.removeEventListener("webkitpresentationmodechanged", pip);
+    }
+    post("pip", { active: !!on });
+  };
+  document.addEventListener("enterpictureinpicture", pip, true);
+  document.addEventListener("webkitpresentationmodechanged", pip, true);
+  addEventListener("pagehide", cancelPiP);
+  addEventListener("popstate", cancelPiP);
+  addEventListener("hashchange", cancelPiP);
+  window.navigation?.addEventListener("currententrychange", cancelPiP);
 
   let hovered = "";
   document.addEventListener(
@@ -266,19 +366,27 @@ enum WebKitPageScript {
       schedule();
       return !!m || pageActions.length > 0;
     },
-    pictureInPicture(on) {
+    pipActive() {
+      return !!currentPiP();
+    },
+    pipChoice() {
+      cancelPiP();
+      if (currentPiP()) return { frame, active: true };
+      const best = bestVideo();
+      return best && { frame, rank: best.rank, area: best.area };
+    },
+    pictureInPicture(on, expected) {
+      if (expected && expected !== frame) return false;
+      cancelPiP();
+      const current = currentPiP();
       if (!on) {
-        if (document.pictureInPictureElement) document.exitPictureInPicture();
-        for (const v of document.querySelectorAll("video")) if (v.webkitPresentationMode === "picture-in-picture") v.webkitSetPresentationMode("inline");
+        if (!current) return false;
+        if (document.pictureInPictureElement === current) document.exitPictureInPicture().catch(() => {});
+        if (inPiP(current)) current.webkitSetPresentationMode("inline");
         return true;
       }
-      const videos = Array.from(document.querySelectorAll("video"));
-      const v = videos.find((x) => !x.paused) || videos.sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0];
-      if (!v) return false;
-      if (v.webkitSupportsPresentationMode && v.webkitSupportsPresentationMode("picture-in-picture")) v.webkitSetPresentationMode("picture-in-picture");
-      else if (v.requestPictureInPicture) v.requestPictureInPicture();
-      else return false;
-      return true;
+      const best = bestVideo();
+      return !!current || (!!best && openPiP(best.v));
     },
     count(text) {
       if (!text || !document.body) return 0;

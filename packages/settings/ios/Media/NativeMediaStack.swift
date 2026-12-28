@@ -188,6 +188,10 @@ enum NativeMediaStack {
       }
       return
     case .minimizePictureInPicture:
+      if binding.engine == .webKit {
+        command = .requestPictureInPicture(0, 0)
+        break
+      }
       if pipTab == tabId { MediaStackPiP.center?.minimize(); return }
       guard let kind = NowPlayingStore.shared.pictureInPicture[tabId] else { return }
       command = kind == "document" ? .executeJavaScript("window.documentPictureInPicture?.window?.close()") : .exitPictureInPicture

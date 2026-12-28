@@ -100,6 +100,31 @@ import WebKit
     #expect(results == ["0", "hidden", "YouTube", "", "YouTube", "0", "player", "0", "navigation"])
   }
 
+  @Test func aLateLeaveCannotRemoveTheReplacementMirror() async throws {
+    let results = try await run(host: "www.netflix.com", fixture: """
+      <div class="VideoContainer">
+        <video muted></video>
+        <div class="player-timedtext"><div class="player-timedtext-text-container">Show</div></div>
+      </div>
+      """, checks: """
+      captions.enter(video);
+      const ad = video.cloneNode(false);
+      video.replaceWith(ad);
+      document.querySelector(".player-timedtext-text-container").textContent = "Ad";
+      captions.enter(ad);
+      captions.leave(video);
+      await settled();
+      const result = [String(video.textTracks.length), text(ad.textTracks[0])];
+      ad.replaceWith(video);
+      document.querySelector(".player-timedtext-text-container").textContent = "Show";
+      captions.enter(video);
+      captions.leave(ad);
+      await settled();
+      return [...result, String(ad.textTracks.length), text(video.textTracks[0])];
+      """)
+    #expect(results == ["0", "Ad", "0", "Show"])
+  }
+
   @Test func nativeTrackIsReadWithoutReadingTheMirror() async throws {
     let results = try await run(host: "fixture.test", fixture: "<video muted></video>", checks: """
       const source = video.addTextTrack("captions", "English", "en");

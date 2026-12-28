@@ -32,6 +32,7 @@ import { acceptanceProbe } from "../../../scripts/lib/acceptance-probe.mjs";
 import { bookmarkProbe } from "../../../scripts/lib/bookmark-probe.mjs";
 import { pageProbe } from "../../../scripts/lib/page-probe.mjs";
 import { bookmarkOwnershipAcceptance } from "./bookmark-ownership-acceptance.mjs";
+import { breakPage, exerciseBreaks } from "./pip-breaks.mjs";
 import { acceptancePage as page, acceptancePathPage, adFirstPage, capturerPage, frameHostResponse, solidPage } from "./fixture-pages.mjs";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
@@ -227,6 +228,7 @@ const referers = new Map();
 const notificationWorkerEvents = [];
 const siteDataDomain = "solara-sitedata.com";
 const siteDataSecureHosts = [`s.${siteDataDomain}`, "embed.solara-thirdparty.com", "top.solara-elsewhere.com"];
+let crossOrigin;
 let clipBytes = null;
 const fixtureClip = () => {
   const path = join(scratch, "media", "clip.webm");
@@ -443,6 +445,10 @@ const server = createServer((req, res) => {
   if (url.pathname === "/media") return res.end(page("Media", `<audio id="tone" src="/tone.wav" loop></audio>`));
   if (url.pathname === "/form")
     return res.end(page("Form", `<form action="/form" method="get" autocomplete="on"><input id="c" name="city" autocomplete="on" style="font-size: 20px; margin: 80px; width: 300px"><button id="b">go</button></form>`));
+  if (url.pathname === "/pip-break") {
+    const frame = url.search === "?same" ? base : url.search === "?cross" ? crossOrigin : null;
+    return res.end(page("Break", breakPage(frame)));
+  }
   if (url.pathname === "/video")
     return res.end(page("Video", `<video id="v" playsinline style="width: 320px; height: 180px"></video><script>
       const c = document.createElement("canvas"); c.width = 320; c.height = 180;
@@ -6543,6 +6549,39 @@ try {
   });
 
   await check("webkit-picture-in-picture", async () => {
+    const locked = screenLocked();
+    const second = createServer((req, res) => server.emit("request", req, res));
+    await listen(second, 0);
+    crossOrigin = `http://127.0.0.1:${second.address().port}`;
+    const breaks = async (id, webkit) => {
+      let target;
+      await exerciseBreaks({
+        locked, webkit, sleep, until,
+        log: (step, value) => log("pip-break", webkit ? "WebKit" : "Chromium", step, JSON.stringify(value)),
+        store: async () => (await nativeMedia("media.pictureInPicture"))[id] ?? null,
+        enter: () => webkit ? driver.page(id, "requestPictureInPicture", 0, 0) : pipByHand(id),
+        leave: () => driver.page(id, "exitPictureInPicture"),
+        reload: () => driver.page(id, "reload"),
+        away: () => driver.activate(first.id),
+        back: () => driver.activate(id),
+        clickControl: () => pipByHand(id),
+        clickChild: async () => {
+          for (const type of ["mousePressed", "mouseReleased"])
+            await cdp(target, "Input.dispatchMouseEvent", { type, x: 60, y: 60, button: "left", clickCount: 1 });
+        },
+        navigate: async kind => {
+          const url = `${base}/pip-break?${kind}`;
+          await driver.command("navigate", id, url, { userInitiated: true });
+          await until("loaded " + url, () => driver.read(s => s.tabs[id]?.url === url && !s.live[id]?.isLoading), 10000);
+          if (!webkit) target = await until("Chromium target", () => pageFor(id, url));
+        },
+        evaluate: async code => {
+          if (webkit) return driver.page(id, "evaluate", code);
+          const expression = `new Promise(resolve => { const post = (_, value) => resolve(JSON.parse(value)); ${code} })`;
+          return (await cdp(target, "Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true })).result?.value;
+        },
+      });
+    };
     const tab = await openTab(`${base}/video?webkit-pip`, "Video");
     const id = tab.id;
     const page = async (code) => {
@@ -6565,7 +6604,6 @@ try {
       return v;
     };
     try {
-      const locked = screenLocked();
       const play = () => page(`const v = document.getElementById("v"); v.muted = true; v.loop = true; if (!v.src) v.src = "/clip.mp4"; v.play().then(() => post("result", JSON.stringify("ok")), (e) => post("result", JSON.stringify(e.name)))`);
       const playing = (what) => until(what, async () => { const v = await video(); return v?.playing && v.width > 0 ? v : null; }, 8000)
         .catch(async (e) => { throw new Error(`${e.message}: ${JSON.stringify(await video())}`); });
@@ -6669,8 +6707,13 @@ try {
           out.movedEntry !== "picture-in-picture" || out.movedAway !== "picture-in-picture" || !out.movedBack || out.movedClosed !== "inline" ||
           (!locked && out.settledExits.some((s) => s !== true)))
         throw new Error(JSON.stringify(out));
+      await breaks(id, true);
+      const chrome = await openTab(`${base}/video?chromium-break`, "Video");
+      try { await breaks(chrome.id, false); } finally { await closeTab(chrome.id); }
       return out;
     } finally {
+      second.closeAllConnections();
+      second.close();
       await driver.page(id, "exitPictureInPicture").catch(() => null);
       await closeTab(tab.id).catch(() => null);
     }

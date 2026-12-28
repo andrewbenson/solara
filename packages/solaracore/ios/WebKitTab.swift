@@ -25,6 +25,8 @@ final class SolaraWKWebView: WKWebView {
     super.keyDown(with: event)
   }
 
+  var hasPictureInPicture = false
+  var pictureInPictureFrame: WKFrameInfo?
   var mediaFrames: [String: WKFrameInfo] = [:]
   var playingFrames = Set<String>()
   var pageMuted = false
@@ -141,6 +143,32 @@ final class WebKitDialogs {
   }
 }
 
+struct WebKitPiPChoice: Comparable {
+  let frame: String
+  let rank: Int
+  let area: Double
+
+  init?(_ result: Any?) {
+    guard let fields = result as? [String: Any], let frame = fields["frame"] as? String else { return nil }
+    self.frame = frame
+    if fields["active"] as? Bool == true {
+      rank = 3
+      area = 0
+    } else {
+      guard let rank = fields["rank"] as? Int, (0...2).contains(rank),
+        let area = fields["area"] as? Double, area.isFinite, area > 0 else { return nil }
+      self.rank = rank
+      self.area = area
+    }
+  }
+
+  var active: Bool { rank == 3 }
+
+  static func < (lhs: Self, rhs: Self) -> Bool {
+    (lhs.rank, lhs.area, lhs.frame) < (rhs.rank, rhs.area, rhs.frame)
+  }
+}
+
 final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
   static let zoomLevels: [Double] = [0.25, 0.333, 0.5, 0.667, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5]
 
@@ -179,10 +207,10 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
   private var findText = ""
   private var findCount = 0
   private var findActive = 0
-  private var inPictureInPicture = false
+  private var pipRequest = UUID()
   private var seenByUser = false
   private var sightObserver: NSObjectProtocol?
-  private var pictureInPictureFrame: WKFrameInfo?
+  private var pipRevision = UUID()
 
   override var isFlipped: Bool { true }
 
@@ -225,7 +253,10 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
     }
     guard seen != seenByUser else { return }
     seenByUser = seen
-    if seen && inPictureInPicture { setPictureInPicture(false) { _ in } }
+    if seen {
+      pipRequest = UUID()
+      if webView?.hasPictureInPicture == true || webView?.pictureInPictureFrame != nil { exitPictureInPicture() }
+    }
   }
 
   @objc(_webViewFullscreenMayReturnToInline:)
@@ -238,7 +269,15 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
   @objc(_webView:hasVideoInPictureInPictureDidChange:)
   func webView(_ webView: WKWebView, hasVideoInPictureInPictureDidChange active: Bool) {
     guard webView === self.webView else { return }
-    pictureInPictureChanged(active, frame: nil)
+    guard !active, let frame = self.webView?.pictureInPictureFrame else {
+      pictureInPictureChanged(active, frame: nil)
+      return
+    }
+    let revision = pipRevision
+    runInWorld("window.__solara?.pipActive()", frame: frame.isMainFrame ? nil : frame) { [weak self] result in
+      guard let self, self.pipRevision == revision else { return }
+      self.pictureInPictureChanged(result as? Bool == true, frame: nil)
+    }
   }
 
   #if DEBUG
@@ -252,8 +291,11 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
   #endif
 
   private func pictureInPictureChanged(_ active: Bool, frame: WKFrameInfo?) {
-    if active, let frame { pictureInPictureFrame = frame }
-    inPictureInPicture = active
+    guard !closed, let webView else { return }
+    pipRevision = UUID()
+    if active, let frame { webView.pictureInPictureFrame = frame }
+    webView.hasPictureInPicture = active
+    emit("pictureInPicture", ["kind": "video", "active": active])
   }
 
   private func emit(_ name: String, _ payload: [String: Any] = [:]) {
@@ -335,7 +377,7 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
     WebKitHub.shared.register(view, tab: self)
     view.navigationDelegate = self
     view.uiDelegate = self
-    inPictureInPicture = view.responds(to: NSSelectorFromString("_isPictureInPictureActive")) && (view.value(forKey: "_isPictureInPictureActive") as? Bool ?? false)
+    pictureInPictureChanged(view.hasPictureInPicture, frame: nil)
     seenByUser = false
     userSightChanged()
     view.allowsBackForwardNavigationGestures = true
@@ -652,14 +694,36 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
     runInWorld("window.__solara && window.__solara.media(\(Self.jsString(action)), \(seconds.isFinite ? seconds : 0))", frame: frame?.isMainFrame == true ? nil : frame)
   }
 
-  func setPictureInPicture(_ on: Bool, completion: @escaping (Bool) -> Void) {
-    let code = "window.__solara ? window.__solara.pictureInPicture(\(on ? "true" : "false")) : false"
-    if !on {
-      var frames = mediaFrames.values.filter { !$0.isMainFrame }
-      if let frame = pictureInPictureFrame, !frame.isMainFrame { frames.append(frame) }
-      for frame in frames { runInWorld(code, frame: frame) }
+  func exitPictureInPicture() {
+    pipRequest = UUID()
+    let code = "window.__solara?.pictureInPicture(false)"
+    runInWorld(code)
+    for frame in mediaFrames.values where !frame.isMainFrame { runInWorld(code, frame: frame) }
+  }
+
+  func togglePictureInPicture(completion: @escaping (Bool) -> Void) {
+    let request = UUID()
+    pipRequest = request
+    let frames: [WKFrameInfo?] = [nil] + mediaFrames.values.filter { !$0.isMainFrame }
+    var remaining = frames.count
+    var best: (choice: WebKitPiPChoice, frame: WKFrameInfo?)?
+    for frame in frames {
+      runInWorld("window.__solara?.pipChoice()", frame: frame) { [weak self] value in
+        if let choice = WebKitPiPChoice(value), best.map({ $0.choice < choice }) ?? true {
+          best = (choice, frame)
+        }
+        remaining -= 1
+        guard remaining == 0 else { return }
+        guard let self, !self.closed, self.pipRequest == request else { return completion(false) }
+        guard let best else {
+          self.pictureInPictureChanged(false, frame: nil)
+          return completion(false)
+        }
+        if !best.choice.active { self.pictureInPictureChanged(false, frame: nil) }
+        let code = "window.__solara?.pictureInPicture(\(!best.choice.active), \(Self.jsString(best.choice.frame)))"
+        self.runInWorld(code, frame: best.frame) { completion($0 as? Bool == true) }
+      }
     }
-    runInWorld(code) { value in completion((value as? NSNumber)?.boolValue ?? false) }
   }
 
   func securityInfo() -> [String: Any] {
@@ -748,7 +812,7 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
     #endif
     case "pip":
       let active = dict?["active"] as? Bool ?? false
-      emit("pictureInPicture", ["kind": "video", "active": active])
+      if active { mediaFrames[frame] = frameInfo }
       pictureInPictureChanged(active, frame: frameInfo)
     case "status":
       emit("status", ["text": data as? String ?? ""])
@@ -840,6 +904,9 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
     emit("documentCommitted", ["url": showingError ? "" : (committedURL?.absoluteString ?? "")])
     WebKitHub.shared.contentBlocker.sync(webView, url: webView.backForwardList.currentItem?.url ?? webView.url)
     if !showingError { errorURL = nil }
+    pipRequest = UUID()
+    self.webView?.pictureInPictureFrame = nil
+    pictureInPictureChanged(false, frame: nil)
     playingFrames.removeAll()
     mediaFrames.removeAll()
     if nowPlayingFrame != nil { emit("nowPlaying", ["state": NSNull()]) }
@@ -862,6 +929,8 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
 
   func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
     guard let view = webView as? SolaraWKWebView, view === self.webView else { return }
+    pipRequest = UUID()
+    if view.pictureInPictureFrame != nil { exitPictureInPicture() }
     dialogs.reset()
     if showingError && view.url != errorURL { showingError = false }
     if !showingError {
@@ -913,6 +982,9 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
     guard self.webView === webView else { return }
     dialogs.reset()
     retireExternalAppRequest()
+    pipRequest = UUID()
+    self.webView?.pictureInPictureFrame = nil
+    pictureInPictureChanged(false, frame: nil)
     emit("crashed", ["status": 0, "reason": "crashed", "code": 0])
   }
 

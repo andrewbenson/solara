@@ -162,6 +162,19 @@ import Testing
     #expect(NowPlayingStore.shared.entries[fixture.id]?.removed == false)
   }
 
+  @Test func webKitPressChecksTheLivePlayerEvenWithAnActiveReceipt() throws {
+    let fixture = try IssuerFixture(engine: .webKit)
+    defer { fixture.issuer.retire(fixture.binding) }
+    let issuer = fixture.issuer
+    let identity = fixture.binding.identity
+    _ = issuer.reserveEvent(fixture.binding, name: "onPictureInPicture", payload: ["kind": "video", "active": true])
+    issuer.toggleMediaPictureInPicture(tabId: fixture.id, identity: identity, clickAt: 0)
+    #expect(fixture.producer.commands.isEmpty)
+    issuer.toggleMediaPictureInPicture(tabId: fixture.id, identity: identity, clickAt: 10)
+    issuer.toggleMediaPictureInPicture(tabId: fixture.id, identity: identity, clickAt: 0, control: 2)
+    #expect(fixture.producer.commands == [.requestPictureInPicture(10, 0), .requestPictureInPicture(0, 2)])
+  }
+
   @Test func pictureInPictureExitRequiresAConsumedPress() throws {
     let fixture = try IssuerFixture()
     defer { fixture.issuer.retire(fixture.binding) }

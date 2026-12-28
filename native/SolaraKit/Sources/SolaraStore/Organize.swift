@@ -34,6 +34,7 @@ public struct GroupPlacement: Sendable {
 }
 
 func groupChoiceKey(_ key: String) -> String { "group:\(key)" }
+func removalChoiceKey(_ key: String) -> String { "remove:\(key)" }
 func placeChoiceKey(_ key: String) -> String { "place:\(key)" }
 func orderChoiceKey(_ key: String) -> String { "order:\(key)" }
 
@@ -77,7 +78,10 @@ func livePinTable<V: Sendable & Equatable>(_ table: Table<JSMap<V>>, _ s: Browse
   for profileId in profiles {
     let mine = table[profileId]!
     let keys = s.profiles[profileId] != nil ? pinned[profileId] : nil
-    let kept = mine.filter { key, _ in keys?.contains(key) ?? false }
+    let kept = mine.filter { key, _ in
+      if key.hasPrefix("remove:") { return s.profiles[profileId] != nil && keys?.contains(placeChoiceKey(key.jsSlice(7))) != true }
+      return keys?.contains(key) ?? false
+    }
     let n = kept.count
     if n == 0 || n != mine.count { changed = true }
     if n > 0 { out[profileId] = n == mine.count ? mine : kept }
@@ -578,6 +582,9 @@ extension Session {
           if chosen == nil { chosen = s.pinChoices[t.profileId] ?? JSMap() }
           if p.pinned { chosen![key] = nextPinChoice() }
           if placed { chosen![placeChoiceKey(key)] = nextPinChoice() }
+        } else if t.pinned && !Ids.isIncognitoProfile(t.profileId) {
+          if chosen == nil { chosen = s.pinChoices[t.profileId] ?? JSMap() }
+          chosen![removalChoiceKey(key)] = nextPinChoice()
         }
       }
       let folder: TileFolder?

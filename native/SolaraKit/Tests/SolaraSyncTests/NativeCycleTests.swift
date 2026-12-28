@@ -548,7 +548,17 @@ struct NativeCycleTests {
         "bookmarkCheckpoint": try replay.bookmarkLinkCheckpoint.map { try encoded(["generation": .string(String($0.generation)), "links": jsonStrings($0.links)]) } ?? .null,
         "ledger": try host.ledgerHost.state.withLock { $0.document }.map(JSONValue.parseBookmark) ?? .null,
       ]
-      let oracle = try expectedAtNativeKeyBoundary(fixture)
+      var oracle = try #require(try expectedAtNativeKeyBoundary(fixture).object)
+      var expectedScopes = try #require(oracle["state"]?.object)
+      let reads = (oracle["effects"]?.array ?? []).compactMap { $0["read"]?.string }
+      for key in expectedScopes.keys where key != "app" && !snapshot.retiring {
+        if reads.contains(key) || snapshot.scopes[BookmarkString.display(key)]?["pinKeysChecked"] == true {
+          var scope = try #require(expectedScopes[key]?.object)
+          scope["pinKeysChecked"] = true
+          expectedScopes[key] = .object(scope)
+        }
+      }
+      oracle["state"] = .object(expectedScopes)
       for (field, value) in results {
         let expected = try field == "ledger" ? oracle[field]?.string.map { try JSONValue.parseBookmark(BookmarkString.display($0)) } : oracle[field]
         if let difference = adapterDifference(value, expected ?? .null, path: field) {

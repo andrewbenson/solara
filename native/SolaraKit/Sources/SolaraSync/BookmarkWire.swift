@@ -141,6 +141,7 @@ final class NativeStringAdapter: SyncAdapter {
       unapplied: { wire.unapplied(encode($0)) })
     native.matchesReplacement = { wire.matchesReplacement(encode($0), $1) }
     native.incoming = { wire.incoming(encode($0)) }
+    native.pinUpgrade = wire.pinUpgrade
     native.peers = wire.peers
     native.caughtUp = wire.caughtUp
     guard var result = try await inner.extract(native) else { return nil }

@@ -451,6 +451,20 @@ Profiles).
 | `pw:<origin>\n<username>` | profile | `{ o, u, p }` | see below |
 | `ext:i:<id>`, `ext:s:<id>`, `ext:on:<id>`, `ext:pin:<id>` | profile | Web Store install or removal, initial inventory, on/off and toolbar pin | Old `ext:<id>` records are read only. See Extensions below. |
 
+Pins belong to a profile and are identified by their sync key. Two pins can have the same
+address, even exactly, and keep separate labels, rows, folders and destinations. Only copies
+of one key merge. Tidy Pins remains an explicit cleanup.
+
+On the first pin sync after upgrading, each local profile scope checks its last synced base.
+If a pin is missing here without a recorded removal and another pin has the same address
+(ignoring a fragment and one trailing slash), this Mac reapplies the surviving sync record
+once. An unrecorded offline removal can therefore come back once. Unpin it to remove it.
+All missing matches can return together. The check is saved in each Mac’s profile sync state.
+Restoring an earlier copy of that state can repeat the check. A queued deletion or a winning
+deletion from another Mac still counts. **Update every Mac** for full protection. Versions 0.5.0 through 0.5.2 can still
+drop a twin when parking and send a deletion indistinguishable from an intentional unpin.
+Pin records and clocks are unchanged.
+
 Native pin publication settlement waits behind a held user transaction and compares stamps when it runs,
 preserving a newer local choice. The 10 s hold limit has no timer: a stale hold is closed by the next relevant
 store operation. A persistence flush can complete while settlement remains queued; an unchanged pending stamp

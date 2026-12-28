@@ -87,7 +87,7 @@ extension Session {
     var keyOfLocal: [String: String] = [:]
     func tid(_ key: String) -> String {
       if let known = tabOfKey[key], !known.isEmpty { return known }
-      let taken = s.tabs[key].map { $0.profileId != profileId } ?? false
+      let taken = s.tabs[key].map { $0.profileId != profileId || $0.pinKeyOrId != key } ?? false
       let id = taken ? newId("tab") : key
       tabOfKey[key] = id
       if id != key { keyOfLocal[id] = key }

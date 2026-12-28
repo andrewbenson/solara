@@ -171,7 +171,22 @@ public final class TileFoldersAdapter: PinnedAreaAdapter, SyncAdapter {
   }
 
   public func extract(_ context: ExtractContext) async throws -> Extraction? {
-    extraction(PinnedSync.tileFolderValues(store.state, profileId, pinnedLookups(context), folders))
+    let state = store.state
+    if let scope = context.pinUpgrade {
+      let local = try PinnedSync.pinnedValues(state, profileId, pinnedLookups(context)).values
+      let keys = OrderedSet(local.map(\.key))
+      let homes = local.compactMap { $0.key.jsStartsWith("pin:t:") ? $0.value["u"]?.string : nil }
+      for wire in scope.base.keys where wire.jsStartsWith("pin:t:") {
+        guard let key = NativeWireKeys.decode(wire), !keys.contains(key), !context.queued(key),
+          state.pinChoices[profileId]?["remove:" + key.jsSlice(6)] == nil,
+          let remote = context.remote(key), !remote.isNull, let url = context.base(key)?["u"]?.string,
+          !url.isEmpty, homes.contains(where: { samePage($0, url) }) else { continue }
+        scope.base[wire] = nil
+        if !scope.unapplied.contains(where: { $0.jsEquals(wire) }) { scope.unapplied.append(wire) }
+      }
+      scope.unknown["pinKeysChecked"] = true
+    }
+    return extraction(PinnedSync.tileFolderValues(state, profileId, pinnedLookups(context), folders))
   }
 
   public func apply(_ visible: [(key: String, value: JSONValue)], _ changed: [String], _ base: (String) -> JSONValue?, _ records: ApplyRecords) async throws -> Bool? {

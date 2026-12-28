@@ -209,6 +209,7 @@ func expectedReplayStateWithClosedWindowPresentation(_ json: JSONValue) -> JSONO
   }
 
   @Test func replaysEveryCase() throws {
+    let corrected = try JSONValue.parse(Data(contentsOf: ReplayCases.folder.appending(path: "pin-key-expectations.json")))
     var passed: [String: Int] = [:]
     var failed: [String: Int] = [:]
     var skipped = 0
@@ -247,6 +248,9 @@ func expectedReplayStateWithClosedWindowPresentation(_ json: JSONValue) -> JSONO
         var expectedUi = expectedState["ui"]?.object ?? [:]
         if expectedUi["appDark"] == nil { expectedUi["appDark"] = true }
         expectedState["ui"] = .object(expectedUi)
+        if let delta = corrected["\(replay.file)-\(replay.index)"]?.object {
+          expectedState = ReplayCases.applyDelta(delta, to: expectedState)
+        }
         var problem = firstDifference(state, .object(expectedState))
         if problem == nil, let expected = json["result"], !(expected.isNull && result == nil) {
           let got = result ?? .null

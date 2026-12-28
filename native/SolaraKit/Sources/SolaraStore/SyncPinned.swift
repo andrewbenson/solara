@@ -382,7 +382,7 @@ public extension PinnedSync {
       }
       return chain
     }
-    for p in park?.tabs ?? [] {
+    for p in park?.tabs ?? [] where seen.insert(p.id).inserted {
       if !truthy(p.groupId) {
         area.append(.pin(PinSource(p)))
       } else if parkGroups[p.groupId!] != nil {
@@ -458,7 +458,8 @@ public extension PinnedSync {
     }
     func choiceOf(_ k: String) -> String {
       let rest = k.jsSlice(6)
-      return starts(k, "pin:g:") ? groupChoiceKey(rest) : placeChoiceKey(rest)
+      if starts(k, "pin:g:") { return groupChoiceKey(rest) }
+      return chosen.contains(removalChoiceKey(rest)) ? removalChoiceKey(rest) : placeChoiceKey(rest)
     }
     return PinnedExtraction(
       values: values.map { ($0.key, $0.value) },

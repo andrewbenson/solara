@@ -336,7 +336,7 @@ extension Session {
       for id in ids where next.windows[id] != nil {
         let x = listSection(next, id, profileId)
         if hasDuplicates(x) {
-          next = conformList(next, id, profileId, union([x], samePages: false), "keepPages")
+          next = conformList(next, id, profileId, union([x]), "keepPages")
           changed = true
         }
       }
@@ -355,7 +355,7 @@ extension Session {
       let prevGroups = listGroupsOf(prev)
       let source = before.first { id in signature(listSection(prev, id, profileId, member: prevMember, groups: prevGroups)) != sigs[id] }
       let merged = turnedOn ? ids.stableSorted { s.windowOrder.jsIndexOf($0) < s.windowOrder.jsIndexOf($1) } : before + ids.filter { !before.contains($0) }
-      let spec = source.map { sections[$0]! } ?? union(merged.compactMap { sections[$0] }, samePages: false)
+      let spec = source.map { sections[$0]! } ?? union(merged.compactMap { sections[$0] })
       let want = source.map { sigs[$0]! }
       for id in ids {
         if id == source || (want != nil && sigs[id] == want) || next.windows[id] == nil { continue }

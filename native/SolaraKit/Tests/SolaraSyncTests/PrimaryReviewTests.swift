@@ -184,3 +184,322 @@ final class PrimaryReviewTests: XCTestCase {
     XCTAssertEqual(a.urls(second).filter { $0.hasPrefix("https://example.com/") }.count, 2)
   }
 }
+
+private extension ReviewPeer {
+  var pinAdapters: [SyncAdapter] {
+    pinnedAreaAdapters(store: store, profileId: "default", folders: TileFolderMemory(), nativeApply: { command in
+      try self.store.dispatch(command, origin: .sync, fromSync: true).result
+    }, wireStrings: true)
+  }
+
+  func syncPins(_ folder: ReviewFolder, pulled: (() throws -> Void)? = nil, before: (([String]) -> Void)? = nil) async throws {
+    let state = states["pins"] ?? ScopeState()
+    state.joined = true
+    states["pins"] = state
+    var options = ScopeOptions()
+    options.beforeApply = before
+    options.didPull = pulled
+    options.bookmarkWire = true
+    let adapters = pinAdapters
+    _ = try await syncScope(scope: "pins", state: state, transport: folder, adapters: adapters, clock: clock,
+      device: device, now: { 1_800_000_000_000 }, options: options)
+  }
+
+  func pin(_ path: String, row: Bool = false) throws -> String {
+    let id = try open(path)
+    try store.dispatch(Command("pinTabs", [JSONValue([id]), true, .bool(row)]))
+    return try XCTUnwrap(store.state.tabs[id]?.pinKeyOrId)
+  }
+
+  func pins(_ profile: String = "default") -> [String] {
+    let state = store.state
+    return (state.tabs.values.filter { $0.profileId == profile && $0.pinned }.map(\.pinKeyOrId)
+      + (state.parkedPins[profile]?.tabs.map(\.id) ?? [])).sorted()
+  }
+
+  func pinnedID(_ key: String) throws -> String {
+    try XCTUnwrap(store.state.tabs.values.first { $0.profileId == "default" && $0.pinned && $0.pinKeyOrId == key }?.id)
+  }
+}
+
+extension PrimaryReviewTests {
+  func testSameHomeLastWindowPublication() async throws {
+    let (a, b, folder) = try await pair()
+    let tile = try a.pin("docs")
+    let row = try b.pin("docs/#part", row: true)
+    let both = [tile, row].sorted()
+    try await a.syncPins(folder)
+    try await b.syncPins(folder)
+    try await a.syncPins(folder)
+    XCTAssertEqual(a.pins(), both)
+    XCTAssertEqual(b.pins(), both)
+    XCTAssertEqual(try a.store.state.tabs[a.pinnedID(row)]?.pinnedAsRow, true)
+    try a.store.dispatch(Command("closeWindow", [.string(a.window)]))
+    XCTAssertTrue(a.store.state.windows.values.isEmpty)
+    XCTAssertEqual(a.pins(), both)
+    try await a.syncPins(folder)
+    XCTAssertEqual(a.states["pins"]?.records["pin:t:" + row]?.v.isNull, false)
+    try await b.syncPins(folder)
+    XCTAssertEqual(b.pins(), both)
+  }
+}
+
+private extension ReviewPeer {
+  func restarted(_ document: SessionDocument, elapsed: Double = 0) throws -> ReviewPeer {
+    let next = ReviewPeer(device)
+    try next.store.dispatch(Command("hydrate", [document.json()]))
+    next.states = states.mapValues { ScopeState(json: $0.json) }
+    next.clock.observe(clock.last)
+    next.clock.observe(Clock(device: device, now: { 1_800_000_000_000 + elapsed }).tick())
+    return next
+  }
+
+  func work() throws -> String {
+    let target = try XCTUnwrap(store.dispatch(Command("createProfile", [["name": "Work"]])).result?.string)
+    try store.dispatch(Command("switchProfile", [.string(window), "default"]))
+    return target
+  }
+}
+
+extension PrimaryReviewTests {
+  func testReviewPinsLegacyParkedOmissionAtUpgrade() async throws {
+    let (a, b, folder) = try await pair()
+    let x = try a.pin("guide")
+    let y = try b.pin("guide/#part", row: true)
+    _ = try a.open("regular")
+    try await a.syncPins(folder)
+    try await b.syncPins(folder)
+    try await a.syncPins(folder)
+    try a.store.dispatch(Command("closeWindow", [.string(a.window)]))
+    var doc = a.store.sessionDocument()
+    var park = try XCTUnwrap(doc.parkedPins["default"]?.object)
+    let tabs = try XCTUnwrap(park["tabs"]?.array)
+    park["tabs"] = .array(tabs.filter { $0["id"] != .string(y) })
+    doc.parkedPins["default"] = .object(park)
+    a.states["pins"]?.unknown["pinKeysChecked"] = nil
+    let next = try a.restarted(doc, elapsed: 604_800_000)
+    XCTAssertEqual(next.pins(), [x])
+    try next.store.dispatch(Command("reopenClosedWindow"))
+    for _ in 0..<3 {
+      try await next.syncPins(folder)
+      try await b.syncPins(folder)
+    }
+    XCTAssertEqual(b.pins(), [x, y].sorted())
+    let row = try b.pinnedID(y)
+    try b.store.dispatch(Command("togglePin", [.string(row)]))
+    try b.store.dispatch(Command("pinTabs", [JSONValue([row]), true, true]))
+    try await b.syncPins(folder)
+    try await next.syncPins(folder)
+    XCTAssertEqual(next.pins(), [x, y].sorted())
+    XCTAssertEqual(b.pins(), [x, y].sorted())
+  }
+
+  func testReviewPinsOccupiedIDAfterLegacyRelabel() async throws {
+    let (a, b, folder) = try await pair()
+    let x = try a.pin("guide")
+    let y = try b.pin("guide/#part", row: true)
+    var doc = a.store.sessionDocument()
+    var tab = try XCTUnwrap(doc.tabs[x]?.object)
+    tab["pinKey"] = .string(y)
+    doc.tabs[x] = .object(tab)
+    let next = try b.restarted(doc)
+    XCTAssertEqual(next.pins(), [y])
+    try await next.syncPins(folder)
+    try await a.syncPins(folder)
+    for _ in 0..<3 {
+      try await next.syncPins(folder)
+      try await a.syncPins(folder)
+    }
+    XCTAssertEqual(next.pins(), [x, y].sorted())
+    XCTAssertEqual(a.pins(), [x, y].sorted())
+  }
+}
+
+extension PrimaryReviewTests {
+  func testReviewPinsSplitAndGroupSurviveReopen() async throws {
+    let (a, b, folder) = try await pair()
+    _ = try a.open("ordinary")
+    let left = try a.pin("guide", row: true)
+    let right = try a.pin("guide/#other", row: true)
+    let tile = try a.pin("guide")
+    let twin = try a.pin("guide/#tile")
+    let member = try a.open("guide")
+    try a.store.dispatch(Command("groupTabs", [JSONValue([member]), ["name": "Group", "pinned": true]]))
+    try a.store.dispatch(Command("createSplit", [JSONValue([left, right]), "vertical"]))
+    let expected = [left, right, tile, twin, member].sorted()
+    XCTAssertEqual(a.store.state.splits.values.first?.tabIds, [left, right])
+    try await a.syncPins(folder)
+    try await b.syncPins(folder)
+    try a.store.dispatch(Command("closeWindow", [.string(a.window)]))
+    let next = try a.restarted(a.store.sessionDocument())
+    try next.store.dispatch(Command("reopenClosedWindow"))
+    let s = next.store.state
+    XCTAssertEqual(s.splits.values.first?.tabIds.compactMap { s.tabs[$0]?.pinKeyOrId }, [left, right])
+    XCTAssertEqual(s.groups.values.first(where: { $0.pinned })?.tabIds.compactMap { s.tabs[$0]?.pinKeyOrId }, [member])
+    try await next.syncPins(folder)
+    try await b.syncPins(folder)
+    XCTAssertEqual(b.store.state.tabs.values.filter { b.store.state.inPinnedContainer($0.id) }.map(\.pinKeyOrId).sorted(), expected)
+  }
+}
+
+extension PrimaryReviewTests {
+  func testReviewPinsClosingOnlyWindowOfOneProfile() async throws {
+    let (a, b, folder) = try await pair()
+    let x = try a.pin("guide")
+    let y = try b.pin("guide/#other", row: true)
+    let window = a.window
+    let work = try a.work()
+    try a.store.dispatch(Command("createWindow", [["profileId": .string(work), "url": "https://work.example"]]))
+    try await a.syncPins(folder)
+    try await b.syncPins(folder)
+    try await a.syncPins(folder)
+    let both = [x, y].sorted()
+    XCTAssertEqual(a.pins(), both)
+    try a.store.dispatch(Command("commitChromeWindowClose", [.string(window)]))
+    XCTAssertEqual(a.store.state.windows.count, 1)
+    XCTAssertEqual(a.store.state.parkedPins["default"]?.tabs.map(\.id).sorted(), both)
+    try await a.syncPins(folder)
+    try await b.syncPins(folder)
+    XCTAssertEqual(b.pins(), both)
+    try a.store.dispatch(Command("createWindow", [["profileId": "default"]]))
+    XCTAssertEqual(a.pins(), both)
+  }
+}
+
+extension PrimaryReviewTests {
+  func testStagedUpgradeAndUnpin() async throws {
+    for beforeSync in [true, false] {
+      let (a, b, folder) = try await pair()
+      let c = ReviewPeer("c")
+      try c.store.dispatch(Command("createWindow"))
+      let x = try a.pin("guide")
+      let y = try a.pin("guide/#end", row: true)
+      for peer in [a, b, c] { try await peer.syncPins(folder) }
+      a.states["pins"]?.unknown["pinKeysChecked"] = nil
+      b.states["pins"]?.unknown["pinKeysChecked"] = nil
+      var doc = a.store.sessionDocument()
+      if beforeSync {
+        try a.store.dispatch(Command("togglePin", [.string(y)]))
+        doc = a.store.sessionDocument()
+      } else {
+        doc.tabs[y] = nil
+        var window = try XCTUnwrap(doc.windows[a.window]?.object)
+        window["tabIds"] = JSONValue(a.store.state.windows[a.window]!.tabIds.filter { $0 != y })
+        doc.windows[a.window] = .object(window)
+      }
+      let next = try a.restarted(doc, elapsed: 604_800_000)
+      try await next.syncPins(folder)
+      XCTAssertEqual(next.states["pins"]?.unknown["pinKeysChecked"], true)
+      if !beforeSync {
+        XCTAssertEqual(next.pins(), [x, y].sorted())
+        let row = try next.pinnedID(y)
+        XCTAssertEqual(next.store.state.tabs[row]?.pinnedAsRow, true)
+        try next.store.dispatch(Command("togglePin", [.string(row)]))
+      }
+      let final = try next.restarted(next.store.sessionDocument())
+      for peer in [final, b, c] {
+        try await peer.syncPins(folder)
+        XCTAssertEqual(peer.pins(), [x])
+      }
+      let files = await folder.read("pins", []).present
+      for _ in 0..<10 {
+        for peer in [final, b, c] {
+          try await peer.syncPins(folder)
+          XCTAssertEqual(peer.pins(), [x])
+        }
+      }
+      let after = await folder.read("pins", []).present
+      XCTAssertEqual(after, files)
+    }
+  }
+
+  func testRestoreOffKeepsFolderTwinsAndNestedMembers() throws {
+    let a = ReviewPeer("a")
+    try a.store.dispatch(Command("createWindow"))
+    let x = try a.pin("doc")
+    let y = try a.pin("doc/#end")
+    try a.store.dispatch(Command("newTileFolder", [JSONValue([x, y]), "Guides"]))
+    let z = try a.open("doc")
+    let w = try a.open("doc")
+    let parent = try XCTUnwrap(a.store.dispatch(Command("groupTabs", [JSONValue([z]), ["name": "Parent"]])).result?.string)
+    let child = try XCTUnwrap(a.store.dispatch(Command("groupTabs", [JSONValue([w]), ["name": "Child"]])).result?.string)
+    try a.store.dispatch(Command("moveGroup", [.string(child), ["pinned": true, "parentId": .string(parent)]]))
+    var doc = a.store.sessionDocument()
+    doc.settings = ["restoreSession": false]
+    try a.store.transact { session in
+      let data = try XCTUnwrap(session.loadSessionData(doc.json(), downloads: nil))
+      let park = try XCTUnwrap(data.parkedPins?["default"])
+      XCTAssertEqual(park.tabs.map(\.id).sorted(), [x, y, z, w].sorted())
+      XCTAssertEqual(park.tabs.compactMap { $0.snapshot.tileFolder?.name }, ["Guides", "Guides"])
+      XCTAssertEqual(park.groups.first { $0.id == child }?.parentId, parent)
+    }
+  }
+}
+
+extension PrimaryReviewTests {
+  func testOlderWriterTombstoneWinsOverUpgrade() async throws {
+    let (a, b, folder) = try await pair()
+    let x = try a.pin("same")
+    let y = try a.pin("same", row: true)
+    try await a.syncPins(folder)
+    try await b.syncPins(folder)
+    try b.store.dispatch(Command("closeWindow", [.string(b.window)]))
+    XCTAssertEqual(b.pins(), [x, y].sorted())
+    var doc = b.store.sessionDocument()
+    var park = try XCTUnwrap(doc.parkedPins["default"]?.object)
+    park["tabs"] = .array(try XCTUnwrap(park["tabs"]?.array).filter { $0["id"] != .string(y) })
+    doc.parkedPins["default"] = .object(park)
+    let old = try b.restarted(doc)
+    let state = try XCTUnwrap(old.states["pins"])
+    let adapters = [PinnedRowsAdapter(store: old.store, profileId: "default") as SyncAdapter,
+      PinnedAdapter(store: old.store, profileId: "default")]
+    _ = try await publish(state, adapters, old.clock, old.device, 1_800_000_000_000)
+    try await flush(state, folder, "pins", old.device, 1_800_000_000_000)
+    XCTAssertEqual(state.records["pin:t:" + y]?.v, .null)
+    a.states["pins"]?.unknown["pinKeysChecked"] = nil
+    try await a.syncPins(folder)
+    XCTAssertEqual(a.pins(), [x])
+  }
+}
+
+extension PrimaryReviewTests {
+  func testSharedAddressUpgradeOnTwoPeers() async throws {
+    let (a, b, folder) = try await pair()
+    var expected = [String]()
+    var rows = Set<String>()
+    for i in 0..<120 {
+      let key = try a.pin("page-\(i % 30)/#\(i)", row: i >= 60)
+      expected.append(key)
+      if i >= 60 { rows.insert(key) }
+    }
+    for peer in [a,b,a] { try await peer.syncPins(folder) }
+    var upgrading = [ReviewPeer]()
+    for peer in [a,b] {
+      let window = peer.window
+      let target = try peer.work()
+      try peer.store.dispatch(Command("createWindow", [["profileId": .string(target), "url": "https://work.example"]]))
+      try peer.store.dispatch(Command("commitChromeWindowClose", [.string(window)]))
+      var doc = peer.store.sessionDocument()
+      var park = try XCTUnwrap(doc.parkedPins["default"]?.object)
+      let tabs = try XCTUnwrap(park["tabs"]?.array)
+      park["tabs"] = .array(Array(tabs.prefix(30)))
+      doc.parkedPins["default"] = .object(park)
+      peer.states["pins"]?.unknown["pinKeysChecked"] = nil
+      let next = try peer.restarted(doc)
+      XCTAssertEqual(next.pins().count, 30)
+      upgrading.append(next)
+    }
+    let before = await folder.read("pins", []).files.count
+    for _ in 0..<3 {
+      for peer in upgrading {
+        try await peer.syncPins(folder)
+        XCTAssertEqual(peer.pins(), expected.sorted())
+        XCTAssertEqual(peer.states["pins"]?.unknown["pinKeysChecked"], true)
+        let parked = peer.store.state.parkedPins["default"]?.tabs ?? []
+        XCTAssertEqual(Set(parked.filter { $0.snapshot.pinnedAsRow == true }.map(\.id)), rows)
+      }
+    }
+    let after = await folder.read("pins", []).files.count
+    XCTAssertEqual(after, before)
+  }
+}

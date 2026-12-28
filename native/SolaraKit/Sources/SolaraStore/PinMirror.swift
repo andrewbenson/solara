@@ -193,14 +193,12 @@ extension Session {
     return false
   }
 
-  func union(_ sections: [Section], samePages: Bool = true) -> Section {
+  func union(_ sections: [Section]) -> Section {
     var spec = Section()
     var keys = Set<String>()
     func within(_ item: SectionItem, _ key: String) -> Bool { chainOf(spec, item.group).contains(key) }
     func lastIn(_ key: String) -> Int { spec.items.lastIndex { within($0, key) } ?? -1 }
     for x in sections {
-      let earlier = spec.items.filter { $0.group == nil }.map(\.tab)
-      let paired = Set((x.splits ?? []).flatMap(\.keys))
       for (key, g) in x.groups where spec.groups[key] == nil { spec.groups[key] = g }
       var anchor = -1
       for item in x.items {
@@ -209,7 +207,6 @@ extension Session {
           anchor = spec.items.firstIndex { $0.tab.pinKeyOrId == key } ?? -1
           continue
         }
-        if samePages, item.group == nil, !paired.contains(key), earlier.contains(where: { samePage(homeOf($0), homeOf(item.tab)) }) { continue }
         keys.insert(key)
         let host = chainOf(spec, item.group).reversed().first { lastIn($0) >= 0 }
         let at: Int
@@ -293,17 +290,12 @@ extension Session {
     tabs.touch()
     var groups = s.groups
     groups.touch()
-    let wantedKeys = Set(spec.items.map(\.tab.pinKeyOrId))
     var byKey = OrderedDict<String, [Tab]>()
     for m in mine { byKey[m.pinKeyOrId, default: []].append(m) }
     func reuse(_ src: Tab, _ tile: Bool) -> String {
       let key = src.pinKeyOrId
       let same = (byKey[key] ?? []).filter { !used.contains($0.id) }
-      var t = same.first(where: hasPage) ?? same.first
-      if t == nil && tile {
-        t = mine.first { m in m.pinned && !used.contains(m.id) && !wantedKeys.contains(m.pinKeyOrId) && samePage(homeOf(m), homeOf(src)) }
-      }
-      guard var t else {
+      guard var t = same.first(where: hasPage) ?? same.first else {
         var copy = copyOf(src, windowId, tile)
         copy.shownAt = 0
         tabs[copy.id] = copy

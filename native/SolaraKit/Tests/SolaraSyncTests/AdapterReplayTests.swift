@@ -304,12 +304,22 @@ func replayAdapterCase(_ json: JSONObject) async throws -> String?? {
     #expect(updates.count == 7)
     let cases = AdapterCases.load(replacements: updates)
     #expect(cases.count > 100)
+    let corrected = try JSONValue.parse(Data(contentsOf: Cases.folder.appending(path: "pin-key-expectations.json")))
     var passed: [String: Int] = [:]
     var failed: [String: Int] = [:]
     var unported: [String: Int] = [:]
     var reports: [String] = []
     for (index, archived) in cases.enumerated() where archived.json["lossy"] == nil {
-      let (file, json) = archived
+      var (file, json) = archived
+      if let fixture = corrected[String(index)] {
+        try #require(file == "adapters__native__adapterFuzz" && json["adapter"]?["name"] == "pinnedAdapter")
+        let after = try #require(json["after"]?.object)
+        json["after"] = .object(AdapterCases.applyDelta(try #require(fixture["after"]?.object), to: after))
+        var memory = try #require(json["memoryAfter"]?.object)
+        memory["counter"] = fixture["counter"]
+        memory["navSeq"] = fixture["navSeq"]
+        json["memoryAfter"] = .object(memory)
+      }
       let label = "\(json["adapter"]?["name"]?.string ?? "?") \(json["call"]?.string ?? "")"
       do {
         guard let outcome = try await replayAdapterCase(json) else { continue }

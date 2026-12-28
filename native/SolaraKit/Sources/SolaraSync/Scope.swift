@@ -243,6 +243,7 @@ public struct ExtractContext {
   public let agreedKeys: () -> [String]
   public let unapplied: (String) -> Bool
   var matchesReplacement: (String, String) -> Bool = { _, _ in false }
+  var pinUpgrade: ScopeState?
   var incoming: (String) -> Bool = { _ in false }
   public var peers: () -> JSMap<Double> = { [:] }
   public var caughtUp: () -> Bool = { false }
@@ -478,6 +479,7 @@ func publishAdapter(_ state: ScopeState, _ adapter: SyncAdapter, _ clock: Clock,
   let pendingApply = beforePull ? OrderedSet(state.unapplied) : incoming
   context.incoming = { pendingApply.contains($0) }
   context.bookmarkWire = state.bookmarkWire
+  if adapter.prefix == "tilefold:", state.unknown["pinKeysChecked"] == nil { context.pinUpgrade = state }
   context.matchesReplacement = state.matchesReplacement
   context.peers = {
     var heard = JSMap<Double>()

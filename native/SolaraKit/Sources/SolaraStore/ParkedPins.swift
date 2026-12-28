@@ -33,13 +33,11 @@ extension Session {
       let mine = w.tabIds.compactMap { s.tabs[$0] }.filter { $0.profileId == profileId }
       if !mine.contains(where: { $0.pinned || groupOf[$0.id] != nil }) { continue }
       let old = next[profileId] ?? ParkedPins(tabs: [], groups: [], splits: nil)
-      let ids = Set(old.tabs.map(\.id))
-      var homes = old.tabs.filter { $0.groupId == nil }.map { homeOf($0.snapshot) }
+      var ids = Set(old.tabs.map(\.id))
       var groups = old.groups
       var tiles: [ParkedTab] = []
       var rest: [ParkedTab] = []
       var paneIds = OrderedDict<String, String>()
-      let splitPanes = Set(s.splits.values.filter { $0.windowId == w.id }.flatMap(\.tabIds))
       func pending(_ t: Tab, _ moved: Bool) -> String? {
         !moved && !Ids.isIncognitoProfile(t.profileId) ? pendingRestore(t) : nil
       }
@@ -52,15 +50,10 @@ extension Session {
       }
       for t in mine {
         if t.pinned ? t.pinnedAsRow == true : groupOf[t.id] != nil { paneIds[t.id] = t.pinKeyOrId }
-        if ids.contains(t.pinKeyOrId) { continue }
         let g = t.pinned ? nil : groupOf[t.id]
+        guard t.pinned || g != nil, ids.insert(t.pinKeyOrId).inserted else { continue }
         if t.pinned {
           let tile = parked(t, history ? atPin(s, t, profileId) : atPin(BrowserState(), t, profileId), groupId: nil)
-          if !splitPanes.contains(t.id) && homes.contains(where: { samePage($0, homeOf(tile.snapshot)) }) {
-            paneIds[t.id] = nil
-            continue
-          }
-          homes.append(homeOf(tile.snapshot))
           if t.pinnedAsRow == true { rest.append(tile) } else { tiles.append(tile) }
         } else if let g {
           let chain = Groups.ancestorIds(s.groups, g.id).filter { ownIds.contains($0) }.reversed().map { s.groups[$0]! } + [g]
@@ -92,15 +85,16 @@ extension Session {
     guard let park = s.parkedPins[profileId], let w = s.windows[windowId], !w.incognito, s.profiles[profileId] != nil else { return s }
     var tabs = s.tabs
     tabs.touch()
-    let homes = w.tabIds.compactMap { tabs[$0] }.filter { $0.pinned && $0.profileId == profileId }.map(homeOf)
     var keyOf: [String: String] = [:]
     var tabOf: [String: String] = [:]
     var added: [String] = []
-    let splitPanes = Set((park.splits ?? []).flatMap(\.ids))
-    for p in park.tabs {
+    for item in sectionOf(s, w, profileId, pinnedGroupsOf(s)).items {
+      let t = item.tab
+      if tabOf[t.pinKeyOrId] == nil || hasPage(t) { tabOf[t.pinKeyOrId] = t.id }
+    }
+    for p in park.tabs where tabOf[p.id] == nil {
       let snap = p.snapshot
       let home = homeOf(snap)
-      if p.groupId == nil && !splitPanes.contains(p.id) && homes.contains(where: { samePage($0, home) }) { continue }
       var patch = TabPatch(snap)
       patch.profileId = profileId
       patch.pinned = p.groupId == nil
@@ -156,7 +150,8 @@ extension Session {
     var order = added + w.tabIds
     for v in park.splits ?? [] {
       let panes = v.ids.map { tabOf[$0] ?? "" }
-      if !panes.allSatisfy({ !$0.isEmpty }) { continue }
+      guard panes.allSatisfy({ !$0.isEmpty }), Set(panes).count == panes.count,
+        !splits.values.contains(where: { !$0.tabIds.allSatisfy { !panes.contains($0) } }) else { continue }
       let id = newId("split")
       splits[id] = SplitView(id: id, windowId: windowId, tabIds: panes, orientation: v.orientation, sizes: v.sizes, stack: v.stack)
       order = Groups.placeBlock(order, order.filter { panes.contains($0) })

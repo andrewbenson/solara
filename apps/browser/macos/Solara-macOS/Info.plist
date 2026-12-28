@@ -134,6 +134,12 @@
 	<true/>
 	<key>SUFeedURL</key>
 	<string>$(AC_FEED_URL)</string>
+	<key>SURequireSignedFeed</key>
+	<true/>
+	<key>SUSignedFeedFailureExpirationInterval</key>
+	<integer>0</integer>
+	<key>SUVerifyUpdateBeforeExtraction</key>
+	<true/>
 	<key>SUPublicEDKey</key>
 	<string>$(AC_PUBLIC_ED_KEY)</string>
 	<key>SUScheduledCheckInterval</key>

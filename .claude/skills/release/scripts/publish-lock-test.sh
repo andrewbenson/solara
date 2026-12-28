@@ -76,6 +76,13 @@ case "$1 $2" in
     if NESTED=1 bash "$publish" 1.2.3 > "$scratch/second" 2>&1; then exit 1; fi
     grep -q 'publishing is locked by' "$scratch/second"
     test -f "$scratch/ref"
+    for asset in "$@"; do
+      if [[ "$asset" = */appcast.xml ]]; then
+        test "$asset" != "$scratch/appcast.xml"
+        cmp "$scratch/appcast.xml" "$asset"
+        echo verified > "$scratch/snapshot"
+      fi
+    done
     echo create >> "$scratch/actions"
     test -z "${FAIL_CREATE:-}" ;;
   *) exit 99 ;;
@@ -91,6 +98,7 @@ test ! -e "$scratch/ref"
 test ! -e "$scratch/actions"
 bash "$publish" 1.2.3
 test ! -e "$scratch/ref"
+test -s "$scratch/snapshot"
 test "$(cat "$scratch/actions")" = $'push\npush\ncreate\npush'
 if FAIL_CREATE=1 bash "$publish" 1.2.3; then exit 1; fi
 test ! -e "$scratch/ref"

@@ -50,10 +50,11 @@ feed="$dist/appcast.xml"
 cli="$dist/solara-cli-$version-macos-arm64.tar.gz"
 
 assets=()
-for file in "$dmg" "$zip" "$feed" "$cli" "$cli.sha256"; do
+for file in "$dmg" "$zip" "$cli" "$cli.sha256"; do
   [ -f "$file" ] || die "no $file (scripts/release.sh $version --channel $channel first)"
   assets+=("$file")
 done
+[ -f "$feed" ] || die "no $feed"
 item="$(awk -v v="$version" '/<item>/ { buf = "" } { buf = buf $0 "\n" } /<\/item>/ && buf ~ ("shortVersionString>" v "<") { print buf; exit }' "$feed")"
 [ -n "$item" ] || die "$feed has no item for $version"
 if [ "$channel" = nightly ]; then
@@ -122,8 +123,11 @@ if [ "$dry" = 1 ]; then
   merge_dist="$work/dist"
 fi
 RELEASE_DIST="$merge_dist" "$here/appcast-merge.sh" "$version" "$source"
-verify_assets "$merge_dist/appcast.xml"
-python3 -I - "$merge_dist/appcast.xml" "$version" <<'PY'
+feed="$work/appcast.xml"
+cp "$merge_dist/appcast.xml" "$feed"
+verify_assets "$feed"
+assets+=("$feed")
+python3 -I - "$feed" "$version" <<'PY'
 import re, sys
 path, version = sys.argv[1:]
 items = re.findall(r"<item>.*?</item>", open(path).read(), re.S)

@@ -87,7 +87,10 @@ dry runs. Use the same account as release.sh (or `SPARKLE_ACCOUNT` or `SPARKLE_K
 ZIP, DMG and its `.edSignature` together. Both release modes verify these against the app and
 `AC_PUBLIC_ED_KEY` before upload. Keep using the separate launch check without signing credentials.
 
-The published feed has been signed since 0.5.2-nightly.2. Every script refuses an unsigned one.
+The published feed has been signed since 0.5.2-nightly.2. Packaging and merging verify the input and
+sign the output. Stable and nightly publishes use a private copy verified after merging for both uploads
+and the served-byte comparison. Rollout edits also sign and verify before upload. Even a first release
+with no base requires a signed result. The old bootstrap exception has been removed.
 
 Sparkle 2.9.6 sign_update embeds a trailing XML comment over the preceding bytes. Keep the complete file
 unchanged, including newlines. `feed.sh <version>` checks the served signature. Keep a verified copy for
@@ -97,10 +100,56 @@ installation or uploads anything. Prefer a fixed build with a higher build numbe
 unsigned release to latest or use an older publish script. A damaged live file must be replaced with a
 known-good signed copy under the publish lock before normal merging resumes.
 
-Keep client enforcement off until all release paths use these scripts, the production URL serves a verified
-feed through both stable and nightly publishes, and recovery with the same key has been rehearsed.
-See [Sparkle settings](https://sparkle-project.org/documentation/customization/) and the
-[2.9.6 driver](https://github.com/sparkle-project/Sparkle/blob/2.9.6/Sparkle/SUAppcastDriver.m).
+Stable 0.5.2 and subsequent nightlies share the signed list. Older clients ignore its trailing comment.
+New clients set `SURequireSignedFeed` and `SUVerifyUpdateBeforeExtraction`. Sparkle requires both
+and verifies the ZIP before unpacking it. `SUSignedFeedFailureExpirationInterval` is zero so even a
+prolonged outage cannot enable Sparkle 2.9.6's default fallback after 20 days. See the
+[feed driver](https://github.com/sparkle-project/Sparkle/blob/2.9.6/Sparkle/SUAppcastDriver.m#L95-L185)
+and [updater](https://github.com/sparkle-project/Sparkle/blob/2.9.6/Sparkle/SPUUpdater.m#L508-L590).
+
+A valid signature gives no guarantee of freshness. A previously signed list can hide a release or offer a
+still-newer eligible build. Sparkle won't downgrade. Don't use a stale backup without checking both
+channels, rollout state and withdrawals. A broken feed doesn't revoke a previously staged update.
+
+### Repair a damaged feed with the same key
+
+1. Stop releases and rollout changes. Save the damaged response for diagnosis. Check the latest stable
+   tag, both channels' build numbers and the last known good signed file against release records.
+   If GitHub's asset is correct, fix the proxy or cache altering the response. Preserve the final newline.
+2. Use a verified backup byte for byte, or reconstruct from trusted release artifacts and sign again with
+   the original private key. Never sign the damaged response. From the repo root in Bash set
+   `root=$PWD`, source `scripts/identity.sh` and `.claude/skills/release/scripts/verify-release.sh`.
+   Run `release_sign_feed /path/to/appcast.xml` only for reconstructed XML. Run
+   `release_verify_feed /path/to/appcast.xml` in either case. Verify the referenced ZIPs and test the
+   choices locally on both channels.
+3. For a broken asset, follow `publish.sh` in a dedicated Bash subshell with `set -euo pipefail`.
+   Set `repo=$(ac_identity AC_RELEASE_REPO)`, `dry=0`, `break_lock=0`, define
+   `die() { echo "$*" >&2; exit 1; }`, source `.claude/skills/release/scripts/publish-lock.sh`,
+   set `trap release_lock EXIT` and run `take_lock feed-repair`. Recheck the latest stable tag and stop
+   if it changed. Replace only its asset with
+   `gh release upload "$stable_tag" -R "$repo" --clobber /path/to/appcast.xml` after setting
+   `stable_tag` to the confirmed stable tag. Keep the backup until the upload succeeds.
+4. Under the lock, fetch the installed app's exact HTTPS feed URL following redirects. Run
+   `release_verify_feed` on the downloaded file and `cmp` it against the repair. Check the newest
+   expected item with `feed.sh <version> <app>`. Exit the subshell to release the lock. Resume
+   publication only after these checks pass. Keep a fresh verified backup after every publish or rollout.
+
+With automatic checks enabled and no staged installer, a failed background check leaves no new restart
+button. The next check normally runs eight hours later, including after another failure. Sleep, network,
+custom settings and staged updates can change the timing. No client reset is needed. Automatic downloads
+stage an eligible update for quit or Restart to Update. A manual check can retry sooner.
+
+### If the private key is lost
+
+Freeze publication. Restore the secured export on the signing Mac and verify a freshly signed local
+fixture against the public key in an installed copy before resuming. A verified backup can restore the
+existing offers without the private key. If no key backup survives, strict clients cannot authenticate
+a new feed. Waiting 20 days, signing a ZIP's contents with Developer ID or switching to a DMG cannot
+repair that trust chain. Keep the old signed asset available. Distribute a separately authenticated,
+notarized replacement for manual installation with the same app identity, a higher build and a new
+backed-up key. Verify a subsequent signed update on both channels before directing users to it.
+Plan a separate feed URL or an explicit migration for that population so old clients keep their last
+working feed. For planned rotation retain the old key until the transition has been tested end to end.
 
 ## Source and licenses
 
@@ -158,7 +207,8 @@ Xcode and the Sparkle signing key on the signing Mac. No Apple identity or notar
   `AC_SPARKLE_ACCOUNT`: `solara`; `SPARKLE_ACCOUNT` overrides). Its public half is `SUPublicEDKey` in
   `apps/browser/macos/Solara-macOS/Info.plist`. Every update must be signed with it, so keep a backup:
   `"$(scripts/lib/sparkle-tools.sh apps/browser/build-release/SparkleTools)/generate_keys" --account <account> -x <file>` exports it, and `-f <file>`
-  imports it on another machine.
+  imports it on another machine. The owner's 1Password has a copy, "Solara Update Signing Key", checked against
+  `AC_PUBLIC_ED_KEY` on 2026-12-27.
 - For notarization, an App Store Connect API key (Team Keys, Developer role). Keep `AuthKey_<id>.p8`
   outside the repo (e.g. `~/.private_keys/`, mode 600) and point `scripts/.notary.env` (untracked) at it:
   `NOTARY_KEY=<path>`, `NOTARY_KEY_ID=<id>`, `NOTARY_ISSUER=<issuer id>`. release.sh prefers it to the
@@ -477,9 +527,9 @@ that comparison to pass when EdDSA passes. Ad hoc helpers have no team; Sparkle'
 requirement in that case, so the unsigned export re-signs Sparkle's tools too.
 [SUCodeSigningVerifier.m, lines 23–156 and 417–431](https://github.com/sparkle-project/Sparkle/blob/2.9.6/Autoupdate/SUCodeSigningVerifier.m#L23).
 
-For our full ZIP app updates, **no intermediate release or `SUVerifyUpdateBeforeExtraction` key is required**.
-`AppInstaller` chooses pre-extraction validation when that key or the archive type requires it, and otherwise validates
-after extraction. Setting the key to YES would also work with the unchanged EdDSA key; it is not a migration fix.
+The historical 0.0.x ZIP transition required no intermediate release or pre-extraction setting.
+`AppInstaller` chooses pre-extraction validation when `SUVerifyUpdateBeforeExtraction` or the archive type requires it, and otherwise validates
+after extraction. Current builds require pre-extraction verification as part of signed feed enforcement.
 [AppInstaller.m, lines 252–294](https://github.com/sparkle-project/Sparkle/blob/2.9.6/Autoupdate/AppInstaller.m#L252).
 
 0.1.0 is not an in-place update from 0.0.x: it changes the bundle id from `com.hill.solara` to `network.benson.solara`

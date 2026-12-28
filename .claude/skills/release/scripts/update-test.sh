@@ -111,7 +111,9 @@ if [ "$(plist -c 'Print :SURequireSignedFeed' "$installed/Contents/Info.plist" 2
   cp "$work/feed/appcast.xml" "$work/feed/other.xml"
   "$tools/sign_update" -p --disable-signing-warning --ed-key-file "$work/other-key" "$work/feed/other.xml"
   "$work/ed25519" verify-feed "$work/feed/other.xml" "$(cat "$work/other-public")"
-  for bad in unsigned changed other; do
+  head -c "$(( $(stat -f %z "$work/feed/appcast.xml") - 20 ))" "$work/feed/appcast.xml" > "$work/feed/truncated.xml"
+  printf '%s\n' '<html><body>Service unavailable</body></html>' > "$work/feed/error.xml"
+  for bad in unsigned changed other truncated error; do
     if HOME="$work/home" CFFIXED_USER_HOME="$work/home" timeout 60 "$work/sparkle-host" "$installed" \
         "http://127.0.0.1:$port/$bad.xml" "$version" $channel > "$work/$bad.log" 2>&1; then
       fail "accepted $bad feed"

@@ -477,6 +477,10 @@ info() { plutil -extract "$1" raw "$app/Contents/Info.plist" 2>/dev/null; }
 [ "$(info CFBundleName)" = "$product_name" ] || die "CFBundleName is $(info CFBundleName), not $product_name"
 [ "$(info CFBundleDisplayName)" = "$product_name" ] || die "CFBundleDisplayName is $(info CFBundleDisplayName), not $product_name"
 [ "$(info SUPublicEDKey)" = "$public_ed_key" ] || die "SUPublicEDKey is $(info SUPublicEDKey), not $public_ed_key"
+for key in SURequireSignedFeed SUVerifyUpdateBeforeExtraction; do
+  [ "$(info "$key")" = true ] || die "$key must be enabled"
+done
+[ "$(info SUSignedFeedFailureExpirationInterval)" = 0 ] || die "signed feed enforcement must not expire"
 [ "$(info CFBundleExecutable)" = "$executable" ] || die "executable is $(info CFBundleExecutable), not $executable"
 [ "$(info CFBundleShortVersionString)" = "$version" ] || die "CFBundleShortVersionString is $(info CFBundleShortVersionString)"
 [ "$(info CFBundleVersion)" = "$release_build" ] || die "CFBundleVersion is $(info CFBundleVersion), not $release_build"

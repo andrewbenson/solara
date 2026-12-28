@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { launch, sleep } from "../../../../scripts/lib/instance.mjs";
@@ -12,16 +12,38 @@ const nativeSignature = (sample) => JSON.stringify({
   groups: sample.groups.map((group) => [group.windowId, group.profileId, group.kind, group.created, group.bound, group.reused, group.live]).sort(),
   hosts: sample.hosts.map((host) => [host.windowId, host.kind, host.count]).sort(),
 });
+
+const catalogs = (app) => app.probe("driver.b", { action: "omniboxCatalogs", windowId: "w-bench" });
+
+async function migrateLibraries(appPath, data, files) {
+  if (existsSync(data)) throw new Error(`library data already exists: ${data}`);
+  files["session.json"].settings.loadAllProfilesAtLaunch = true;
+  const app = await launch(appPath, { data, files, onboarded: true, ready: false, keepData: true });
+  try {
+    const deadline = Date.now() + 180000;
+    while (app.alive && Date.now() < deadline) {
+      if (!existsSync(join(data, "history.json")) && !existsSync(join(data, "bookmarks.json"))) {
+        const { history, bookmarks } = await catalogs(app);
+        if (history.ready && bookmarks.ready && history.count > 0 && bookmarks.count > 0) return;
+      }
+      await sleep(250);
+    }
+    throw new Error(`library migration failed: ${data}`);
+  } finally {
+    assert.equal((await app.quit({ timeout: 30000 })).how, "quit", "fixture migration quit cleanly");
+  }
+}
+
 async function settleFixture(app, path) {
   const started = Date.now();
   const samples = [];
   const read = async () => {
     const nativeWork = await readNativeWork(app);
-    const library = await app.probe("profiles.fixture", { action: "library", profile: "default" });
-    const sample = { historyReady: library.historyReady, nativeWork };
+    const { history, bookmarks } = await catalogs(app);
+    const sample = { historyReady: history.ready, historyCount: history.count, bookmarks, nativeWork };
     validateNativeWork(sample.nativeWork);
     samples.push({ elapsedMs: Date.now() - started, ...sample });
-    writeFileSync(path, JSON.stringify({ settlementVersion: 3, settlement: "defaultHistoryAndNativeQuiet", quietMs: 3000, quietWait: "driver", timeoutMs: 45000, samples }, null, 2));
+    writeFileSync(path, JSON.stringify({ settlementVersion: 4, settlement: "migratedDefaultHistoryAndNativeQuiet", quietMs: 3000, quietWait: "driver", timeoutMs: 45000, samples }, null, 2));
     return sample;
   };
   let before = await read();
@@ -33,7 +55,7 @@ async function settleFixture(app, path) {
       await sleep(Math.min(100, quietUntil - Date.now()));
     }
     const after = await read();
-    const ready = after.historyReady;
+    const ready = after.historyReady && after.historyCount > 0 && after.bookmarks.ready && after.bookmarks.count > 0;
     const quiet = !after.nativeWork.activeAnimationLinks && !after.nativeWork.pendingDeferredJobs;
     if (ready && quiet && nativeSignature(before.nativeWork) === nativeSignature(after.nativeWork)) return;
     before = after;
@@ -50,8 +72,13 @@ const server = createServer((_, response) => { response.writeHead(200, { "conten
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const origin = `http://127.0.0.1:${server.address().port}`;
 const baseFiles = buildSeed(origin);
-const report = { settlementVersion: 3, nativeWorkRevision: NATIVE_WORK_REVISION, viewport: [1440, 900], launchBoundary: "openToSettled", settlement: "defaultHistoryAndNativeQuiet", results: [] };
+const report = { settlementVersion: 4, nativeWorkRevision: NATIVE_WORK_REVISION, viewport: [1440, 900], launchBoundary: "openToSettled", settlement: "migratedDefaultHistoryAndNativeQuiet", results: [] };
 try {
+  const libraries = join(resolve(out), "libraries");
+  delete baseFiles["perf-probe"];
+  await migrateLibraries(resolve(appPath), libraries, structuredClone(baseFiles));
+  delete baseFiles["history.json"];
+  delete baseFiles["bookmarks.json"];
   for (const count of [1, 200, 2000]) {
     const files = structuredClone(baseFiles);
     const fixture = files["session.json"];
@@ -76,7 +103,13 @@ try {
     assert.equal(fixture.tabs.length, count);
     const data = join(resolve(out), `${count}-tabs`, "data");
     if (existsSync(data)) throw new Error(`fixture data already exists; choose a fresh --out directory: ${data}`);
-    delete files["perf-probe"];
+    mkdirSync(data, { recursive: true, mode: 0o700 });
+    writeFileSync(join(data, ".solara-probe-scratch"), "", { flag: "wx", mode: 0o600 });
+    for (const name of readdirSync(libraries)) {
+      if (name === "Chromium" || name.startsWith("bookmarks-")) {
+        cpSync(join(libraries, name), join(data, name), { recursive: true });
+      }
+    }
     const app = await launch(resolve(appPath), { data, files, onboarded: true, ready: false, env: { SOLARA_REACT_NATIVE: null } });
     try {
       await settleFixture(app, join(out, `${count}-settlement.json`));

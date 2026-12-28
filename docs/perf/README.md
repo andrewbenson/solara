@@ -632,10 +632,11 @@ Collect `native-work-report.mjs <Debug app> --out=<scratch>/native-work` beside 
 It retains small/big launch observations and scroll event counts, and expands the fixed 200-tab viewport to 2,000 tabs.
 `launchBoundary: "openToSettled"` measures from the post-gate pre-open timestamp through the settled allocation snapshot,
 excluding UI gate waits. It is a full-settlement diagnostic, separate from native-bench first chrome/page timing.
-`settlement: "shownProfilesAndNativeQuiet"` requires shown-profile history readiness and three seconds without JS
-commits, store updates, document writes or native row/layout/deferred work, with no active links or pending frame jobs. Cold profiles
-remain unloaded; the legacy all-profile history wait is not used by this fixture. Per-sample settlement diagnostics are saved,
-and existing per-count data directories are refused so SQLite state cannot silently replace the fixture.
+Settlement version 4 imports both profiles' libraries once in a separate untimed launch. Each fresh workspace
+starts with a copy of the migrated libraries. The one-tab workspace contains only the default profile.
+`migratedDefaultHistoryAndNativeQuiet` requires populated default history and bookmark catalogs and three seconds
+of unchanged native counters, row groups and hosts, with no active animation links or pending deferred jobs.
+The report saves each sample and refuses existing fixture directories. Compare only runs with the same settlement version.
 The eager allocation remains an explicit legacy control; the development native-layout report requires equal
 sidebar creation/live counts at 200 and 2,000 tabs with the same viewport. The realization validator independently
 requires exact visible bindings and bounded reuse bins. No eager-allocation ceiling is adopted in `ratchet.json`.

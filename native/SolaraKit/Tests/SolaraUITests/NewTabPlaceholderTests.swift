@@ -202,6 +202,26 @@ import Testing
     #expect(counter.layouts > 0)
   }
 
+  @Test func dismissingSetupFocusesTheReplacementField() throws {
+    NSApplication.shared.setActivationPolicy(.prohibited)
+    let window = PlaceholderKeyWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    let hero = NewTabHeroView(frame: window.contentView!.bounds)
+    hero.configure(NewTabIdentity(windowId: "w", tabId: "setup-replacement", profileId: "p"))
+    window.contentView?.addSubview(hero)
+    hero.layoutSubtreeIfNeeded()
+    let original = try #require(hero.model?.field as? HeroFieldCoordinator)
+    #expect(original.hasFocus)
+    hero.onboarding = true
+    hero.layoutSubtreeIfNeeded()
+    hero.onboarding = false
+    hero.layoutSubtreeIfNeeded()
+    let replacement = try #require(hero.model?.field as? HeroFieldCoordinator)
+    #expect(replacement !== original)
+    #expect(replacement.hasFocus)
+  }
+
   @Test func aDetachedOrStaleFieldCannotConsumeTheNewTabsFocus() throws {
     NSApplication.shared.setActivationPolicy(.prohibited)
     let window = PlaceholderKeyWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)

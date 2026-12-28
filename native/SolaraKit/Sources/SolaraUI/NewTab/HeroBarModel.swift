@@ -267,6 +267,10 @@ public final class HeroBarModel {
     events.journey(.committed)
   }
 
+  func prepareForFieldReplacement() {
+    focusedOnce = false
+  }
+
   public func focusOnce() {
     guard !focusedOnce, let field else { return }
     focusedOnce = true

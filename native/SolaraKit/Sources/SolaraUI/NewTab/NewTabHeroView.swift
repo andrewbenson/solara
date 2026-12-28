@@ -33,6 +33,7 @@ public final class NewTabHeroView: NSView {
   public var onboarding = false {
     didSet {
       guard onboarding != oldValue else { return }
+      if !onboarding { model?.prepareForFieldReplacement() }
       rebuildContent()
       guard !onboarding else { return }
       focusWhenAttached()

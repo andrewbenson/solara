@@ -184,6 +184,7 @@ final class NativeOmniboxView: NSView, FocusHandoffDestination {
     frame = container.bounds
     autoresizingMask = [.width, .height]
     installPanelHost()
+    identifier = .shellModal
     isHidden = true
     container.addSubview(self)
     Self.hosts[windowId] = WeakOmniboxHost(view: self)

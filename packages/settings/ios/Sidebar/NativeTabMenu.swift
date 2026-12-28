@@ -381,6 +381,7 @@ enum NativeSidebarMenus {
       }
       dismissProfileForm?(id)
     }
+    view.identifier = .shellModal
     parent.addSubview(view, positioned: .above, relativeTo: nil)
     shell?.setModal(key, shown: true)
   }

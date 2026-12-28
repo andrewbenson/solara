@@ -170,6 +170,7 @@ final class NativeBookmarkForms {
     }
     host.frame = content.bounds
     host.autoresizingMask = [.width, .height]
+    host.identifier = .shellModal
     content.addSubview(host, positioned: .above, relativeTo: nil)
     NativeWindowShell.host(windowId)?.shell.setModal("bookmarkForm", shown: true)
   }

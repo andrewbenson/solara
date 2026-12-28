@@ -76,6 +76,90 @@ struct WindowShellModalAccessibilityTests {
     #expect(reachable(card.cell!, from: window))
   }
 
+  @Test(arguments: ["command", "extensionSheet", "bookmarkForm", "createProfile", "onboarding"])
+  func nativeModalIsolatesTheWindow(owner: String) {
+    let shell = WindowShellView(windowId: "w")
+    checkModal(shell, background: shell.card, overlay: shell.overlay) { shown in
+      if owner == "command" { shell.setCommandPanelModal(shown: shown) }
+      else { shell.setModal(owner, shown: shown) }
+    }
+  }
+
+  @Test func littlePanelIsolatesTheWindow() {
+    let shell = LittleSolaraShellView(windowId: "little")
+    let page = NSView()
+    shell.mount(.page, page)
+    checkModal(shell, background: page, overlay: shell.overlay, show: shell.setCommandPanelModal)
+  }
+
+  @Test func modalExcludesOtherOverlayControls() {
+    let shell = WindowShellView(windowId: "w")
+    shell.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+    let window = NSWindow(contentRect: shell.frame, styleMask: [.titled], backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    window.contentView?.addSubview(shell)
+    let other = NSTextField(frame: NSRect(x: 30, y: 80, width: 130, height: 28))
+    let panel = NSView(frame: shell.bounds)
+    panel.identifier = .shellModal
+    let field = NSTextField(frame: NSRect(x: 30, y: 20, width: 100, height: 28))
+    panel.addSubview(field)
+    shell.overlay.addSubview(other)
+    shell.overlay.addSubview(panel)
+    window.makeFirstResponder(other)
+    shell.setModal("sheet", shown: true)
+    #expect(!reachable(other.cell!, from: window))
+    #expect(reachable(field.cell!, from: window))
+    #expect(other.currentEditor() != nil)
+    let alert = MeetingAlertFrameView(frame: NSRect(x: 200, y: 120, width: 300, height: 100))
+    let join = NSButton(title: "Join", target: nil, action: nil)
+    join.frame = alert.bounds
+    alert.addSubview(join)
+    shell.overlay.addSubview(alert)
+    shell.layoutSubtreeIfNeeded()
+    #expect(reachable(join.cell!, from: window))
+    #expect(reachable(field.cell!, from: window))
+    alert.model.onEvent(.height(100))
+    let point = window.convertPoint(toScreen: join.convert(NSPoint(x: 50, y: 50), to: nil))
+    #expect(shell.accessibilityHitTest(point) as? NSObject === join.cell)
+    alert.isHidden = true
+    #expect(!reachable(join.cell!, from: window))
+    shell.setModal("sheet", shown: false)
+    #expect(other.currentEditor() != nil)
+  }
+
+  private func checkModal(_ shell: NSView, background: NSView, overlay: NSView, show: (Bool) -> Void) {
+    shell.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+    let window = NSWindow(contentRect: shell.frame, styleMask: [.titled, .closable], backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    window.contentView?.addSubview(shell)
+    let field = NSTextField(frame: NSRect(x: 30, y: 80, width: 130, height: 28))
+    background.addSubview(field)
+    let panel = NSTextField(frame: NSRect(x: 30, y: 20, width: 100, height: 28))
+    overlay.addSubview(panel)
+    shell.layoutSubtreeIfNeeded()
+    window.makeFirstResponder(field)
+    let point = window.convertPoint(toScreen: field.convert(NSPoint(x: 10, y: 10), to: nil))
+    let hit = window.accessibilityHitTest(point) as? NSObject
+    #expect(hit === field.cell)
+    #expect(reachable(field.cell!, from: window))
+    for _ in 0..<2 {
+      show(true)
+      #expect(!reachable(field.cell!, from: window))
+      #expect(reachable(panel.cell!, from: window))
+      #expect(!reachable(window.standardWindowButton(.closeButton)!.cell!, from: window))
+      #expect(window.accessibilityHitTest(point) as? NSObject !== hit)
+      #expect(shell.accessibilityHitTest(point) as? NSObject !== hit)
+      #expect(field.currentEditor() != nil)
+      window.makeFirstResponder(panel)
+      #expect(panel.currentEditor() != nil)
+      show(false)
+      #expect(window.accessibilityHitTest(point) as? NSObject === hit)
+      #expect(reachable(field.cell!, from: window))
+      #expect(panel.currentEditor() != nil)
+      window.makeFirstResponder(field)
+    }
+  }
+
   private func reachable(_ target: NSObject, from window: NSWindow) -> Bool {
     var queue: [Any] = window.accessibilityChildren() ?? []
     while !queue.isEmpty {

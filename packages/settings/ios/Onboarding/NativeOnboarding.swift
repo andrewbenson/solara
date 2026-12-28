@@ -42,6 +42,7 @@ enum NativeOnboarding {
     session = current
     let layer = NSView(frame: parent.bounds)
     layer.autoresizingMask = [.width, .height]
+    layer.identifier = .shellModal
     parent.addSubview(layer, positioned: .above, relativeTo: nil)
     surface = layer
     mount = HostedMount(content: HostedContent(view: current.view), in: layer, window: window)

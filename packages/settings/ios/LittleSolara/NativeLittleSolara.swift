@@ -449,6 +449,7 @@ final class LittleSolaraHost {
   func dismissOverlays() {
     NativeExtensionActionPopup.close(windowId: shell.windowId, restoreFocus: false)
     NativeDownloadsPanel.removeSmall(shell.windowId)
+    shell.setCommandPanelModal(shown: false)
     panel.projectSmallPanel(nil, theme: panel.bar.theme)
     placement = nil
   }
@@ -509,6 +510,7 @@ final class LittleSolaraHost {
       placement = NativeOmniboxPanel(open: true, ready: false, tabId: page.id, text: ui?.json["panel"]?["initialText"]?.string ?? "",
         placement: geometry, style: style, variant: .sidebar)
     }
+    shell.setCommandPanelModal(shown: placement != nil)
     panel.projectSmallPanel(placement, theme: .searchSurface(dark: look.dark))
     paneOverlays?.relayout()
   }

@@ -27,6 +27,8 @@ public final class LittleSolaraShellView: NSView {
   public let overlay = LittleSolaraOverlayView()
   public var onWindowChange: (() -> Void)?
   public var onResize: (() -> Void)?
+  private let modalAccess = ShellModalAccessibility()
+  private var panelShown = false
   private let strip = LittleSolaraDragStrip()
   private var mounted: [Slot: NSView] = [:]
 
@@ -72,7 +74,25 @@ public final class LittleSolaraShellView: NSView {
 
   public override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
+    modalAccess.update(window: window, overlay: overlay, shown: panelShown)
     onWindowChange?()
+  }
+
+  public func setCommandPanelModal(shown: Bool) {
+    guard panelShown != shown else { return }
+    panelShown = shown
+    modalAccess.update(window: window, overlay: overlay, shown: shown)
+  }
+
+  public override func accessibilityChildren() -> [Any]? {
+    guard panelShown else { return super.accessibilityChildren() }
+    return modalAccess.children
+  }
+
+  public override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+    let (shown, target) = MainActor.assumeIsolated { (panelShown, modalAccess.target(at: point)) }
+    guard shown else { return super.accessibilityHitTest(point) }
+    return target?.accessibilityHitTest(point) ?? target ?? self
   }
 
   public override func hitTest(_ point: NSPoint) -> NSView? {

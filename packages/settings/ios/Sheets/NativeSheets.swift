@@ -127,6 +127,7 @@ fileprivate final class SheetHost {
     view.frame = parent.bounds
     sheet.frame = view.bounds
     mounted = true
+    view.identifier = .shellModal
     parent.addSubview(view, positioned: .above, relativeTo: nil)
     shell?.setModal(NativeSheets.kind, shown: true)
     closing = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in

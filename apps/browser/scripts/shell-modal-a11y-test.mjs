@@ -61,6 +61,23 @@ try {
   await expectLayers("rest: the card is reachable", null, resting);
   await expectLayers("command panel: only the native overlay is reachable", () => action("openPanel"), ["overlay"]);
   await expectLayers("panel closed: the card is back", () => action("closePanel"), resting);
+  await rep.check("one outside click selects another tab and closes the bar", async () => {
+    const { frame } = await instance.probe("driver.b", { action: "sidebarFrame", windowId, tabId: "b" });
+    if (!frame) throw new Error("missing sidebar row for tab b");
+    const point = `${frame.x + frame.width / 2},${frame.y + frame.height / 2}`;
+    const mouse = (event) => instance.probe("driver.b", { action: "fixtureWindow", windowId, command: `${event}:${point}` });
+    const row = await mouse("hit");
+    const before = await read();
+    if (before.windows[0].selectedTabId !== "a") throw new Error("expected tab a before the click");
+    await action("openPanel");
+    await instance.waitForSnapshot({ windowId }, ({ windows }) => windows[0].omnibox?.focused);
+    const click = await mouse("postClick");
+    await instance.waitForSnapshot({ windowId }, ({ windows }) => windows[0].selectedTabId === "b" && !windows[0].panelOpen);
+    if (click.result !== row.result) throw new Error(`expected ${row.result}, hit ${click.result}`);
+  });
+  await action("closePanel");
+  await instance.probe("window.fixture", { action: "activate", windowId, tabId: "a" });
+  await instance.waitForSnapshot({ windowId }, ({ windows }) => windows[0].selectedTabId === "a");
   await expectLayers("command panel above a page Peek", async () => {
     await action("openPeek", { tabId: "a", url: `${base}/peek` });
     await action("openPanel");

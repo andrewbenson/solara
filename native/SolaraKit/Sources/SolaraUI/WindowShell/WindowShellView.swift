@@ -255,8 +255,7 @@ public final class WindowShellView: FrameLayoutView {
   #endif
   private var modalOwners: Set<String> = []
   private var commandPanelModal = false
-  private weak var titlebarWindow: NSWindow?
-  private var titlebarAccessibility: [(button: NSButton, cell: NSCell, accessible: Bool, children: [Any]?)] = []
+  private let modalAccess = ShellModalAccessibility()
 
   public override var isFlipped: Bool { true }
 
@@ -579,7 +578,7 @@ public final class WindowShellView: FrameLayoutView {
         relayout()
       }
     }
-    syncTitlebarAccessibility()
+    modalAccess.update(window: window, overlay: overlay, shown: modalShown)
     onWindow?(window)
     onCaptionLayout?()
   }
@@ -666,45 +665,19 @@ public final class WindowShellView: FrameLayoutView {
   private func refreshModal(previous: Bool) {
     guard modalShown != previous else { return }
     placeRailToolbar()
-    syncTitlebarAccessibility()
+    modalAccess.update(window: window, overlay: overlay, shown: modalShown)
     NSAccessibility.post(element: self, notification: .layoutChanged)
   }
 
-  private func syncTitlebarAccessibility() {
-    for entry in titlebarAccessibility {
-      entry.cell.setAccessibilityElement(entry.accessible)
-      entry.button.setAccessibilityChildren(entry.children)
-    }
-    if let titlebarWindow { NSAccessibility.post(element: titlebarWindow, notification: .layoutChanged) }
-    titlebarAccessibility.removeAll()
-    titlebarWindow = nil
-    guard modalShown, let window else { return }
-    titlebarWindow = window
-    for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-      guard let button = window.standardWindowButton(kind), let cell = button.cell else { continue }
-      titlebarAccessibility.append((button, cell, cell.isAccessibilityElement(), button.accessibilityChildren()))
-      cell.setAccessibilityElement(false)
-      button.setAccessibilityChildren([])
-    }
-    NSAccessibility.post(element: window, notification: .layoutChanged)
-  }
-
-  private var modalLayers: [NSView]? {
-    guard modalShown, let root = mounted[.react], root.superview === self else { return nil }
-    return overlay.superview === self && !overlay.isHidden ? [root, overlay] : [root]
-  }
-
   public override func accessibilityChildren() -> [Any]? {
-    guard let modalLayers else { return super.accessibilityChildren() }
-    return NSAccessibility.unignoredChildren(from: modalLayers)
+    guard modalShown else { return super.accessibilityChildren() }
+    return modalAccess.children
   }
 
   public override func accessibilityHitTest(_ point: NSPoint) -> Any? {
-    guard let modalLayers, let root = modalLayers.first else { return super.accessibilityHitTest(point) }
-    if modalLayers.contains(where: { $0 === overlay }), let window, overlay.hitTest(convert(window.convertPoint(fromScreen: point), from: nil)) != nil {
-      return overlay.accessibilityHitTest(point)
-    }
-    return root.accessibilityHitTest(point)
+    let (shown, target) = MainActor.assumeIsolated { (modalShown, modalAccess.target(at: point)) }
+    guard shown else { return super.accessibilityHitTest(point) }
+    return target?.accessibilityHitTest(point) ?? target ?? self
   }
 
   public override func mouseMoved(with event: NSEvent) { notePointer(event.locationInWindow) }

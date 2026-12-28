@@ -169,10 +169,16 @@ try {
 
   await rep.check("field-opens-panel", async () => {
     const field = await fieldRect();
+    const tree = async () => (await app.probe("driver.b", { action: "fixtureWindow", command: "ax", windowId: little.id })).result;
+    const barVisible = async () => (await tree()).includes("AXButton: Keep Window on Top");
+    await until("accessible small bar", barVisible);
     await click(centre(field));
     await until("command panel open", () => panel(little.id), 3000);
+    const modal = await tree();
     await drive("closePanel", little.id);
     await until("command panel closed", async () => !await panel(little.id), 3000);
+    await until("accessible small bar restored", barVisible);
+    if (!modal.includes("AXGroup") || modal.includes("AXButton: Keep Window on Top")) throw new Error(modal);
     return true;
   });
 

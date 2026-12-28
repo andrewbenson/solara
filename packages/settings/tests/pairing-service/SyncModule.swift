@@ -18,6 +18,8 @@ public enum SyncDriver {
   }
   private static let unexpectedCall = "Unexpected Settings dispatch"
 
+  @MainActor public static func passwordConflictSites(profile: String, installation: String?) -> [String] { [] }
+
   public static func settingsInstallation(_ id: String) -> (generation: Int, device: String)? {
     id == "fixture" ? (1, "fixture-device") : nil
   }

@@ -1413,3 +1413,53 @@ extension NativeCycleTests {
     #expect(cursor == 1)
   }
 }
+
+extension NativeCycleTests {
+  @Test func pinChecksFollowLocalScopeAcrossDisableAndRelink() async throws {
+    let fixture = try #require(FrozenCycleCase.load().first { $0.description == "deferred" })
+    var snapshot = try fixture.snapshot()
+    snapshot.nativeWorkspace = true
+    snapshot.types = [.pinned]
+    let empty = Listing(files: [], pending: [], damaged: [], present: [])
+    snapshot.listings = ["app": empty, "p:primary": empty, "p:replacement": empty]
+    snapshot.scopes = [:]
+    snapshot.scopeRuntime = [:]
+    let host = try RecordedCycleHost(fixture, snapshot)
+    snapshot.links = snapshot.links.filter { id, _ in host.store.state.profiles[id] != nil }
+    for id in snapshot.links.keys {
+      var link = try #require(snapshot.links[id]?.object)
+      link["enabled"] = .bool(id == "default")
+      snapshot.links[id] = .object(link)
+    }
+    let first = try await replaySyncCycle(snapshot, host: host)
+    #expect(first.scopes["p:primary"]?["pinKeysChecked"] == true)
+    #expect(host.store.state.pinSync["default"]?["pinScope"] == "primary")
+    snapshot.scopes = first.scopes
+    snapshot.links["default"] = ["enabled": false, "syncId": "primary"]
+    try host.store.transact { session in
+      session.update { state in
+        state.pinChoices["default"] = ["remove:offline": 42]
+      }
+    }
+    let paused = try await replaySyncCycle(snapshot, host: host)
+    #expect(paused.scopes["p:primary"]?["pinKeysChecked"] == true)
+    #expect(host.store.state.pinChoices["default"]?["remove:offline"] == 42)
+    snapshot.scopes = paused.scopes
+    snapshot.links["default"] = ["enabled": true, "syncId": "primary"]
+    let resumed = try await replaySyncCycle(snapshot, host: host)
+    #expect(resumed.scopes["p:primary"]?["pinKeysChecked"] == true)
+    #expect(host.store.state.pinChoices["default"]?["remove:offline"] == nil)
+    try host.store.transact { session in
+      session.update { state in
+        state.pinChoices["default"] = ["remove:former": 43]
+      }
+    }
+    snapshot.links["default"] = ["enabled": true, "syncId": "replacement"]
+    snapshot.scopes = [:]
+    let replacement = try await replaySyncCycle(snapshot, host: host)
+    #expect(replacement.scopes["p:replacement"]?["pinKeysChecked"] == true)
+    #expect(host.store.state.pinSync["default"]?["pinScope"] == "replacement")
+    #expect(host.store.state.pinChoices["default"]?["remove:former"] == nil)
+    #expect(replacement.scopes["p:replacement"]?["records"]?["pin:t:former"] == nil)
+  }
+}

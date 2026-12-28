@@ -79,6 +79,7 @@ func livePinTable<V: Sendable & Equatable>(_ table: Table<JSMap<V>>, _ s: Browse
     let mine = table[profileId]!
     let keys = s.profiles[profileId] != nil ? pinned[profileId] : nil
     let kept = mine.filter { key, _ in
+      if key == "pinScope" { return s.profiles[profileId] != nil }
       if key.hasPrefix("remove:") { return s.profiles[profileId] != nil && keys?.contains(placeChoiceKey(key.jsSlice(7))) != true }
       return keys?.contains(key) ?? false
     }

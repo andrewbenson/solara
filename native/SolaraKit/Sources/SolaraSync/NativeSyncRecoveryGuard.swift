@@ -343,7 +343,9 @@ final class NativeSyncRecoveryGuard {
     }
 
     let values = proposed.filter(publishes)
-    let removals = extraction.remove.filter { publishes($0, .null) }
+    let removals = extraction.remove.filter {
+      extraction.departures.contains($0) ? !stillDownloading && !self.downloading : publishes($0, .null)
+    }
     let gone = (noted?.keys ?? kept.keys).filter {
       $0.jsStartsWith(prefix) && proposed[$0] == nil && extraction.ignore?($0) != true && context.known($0)
     }

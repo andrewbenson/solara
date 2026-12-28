@@ -214,6 +214,7 @@ public struct Extraction {
   var durable: (([String], JSMap<HLC>) async -> Void)?
   var durableWhenEmpty = false
   public var stamp: ((String) -> Stamped?)?
+  var departures = JSMap<Double>()
   public var remove: [String]
   public var reapply: [String]
 
@@ -244,6 +245,8 @@ public struct ExtractContext {
   public let unapplied: (String) -> Bool
   var matchesReplacement: (String, String) -> Bool = { _, _ in false }
   var pinUpgrade: ScopeState?
+  var completePinPull = false
+  var deliveredDepartures = JSMap<Double>()
   var incoming: (String) -> Bool = { _ in false }
   public var peers: () -> JSMap<Double> = { [:] }
   public var caughtUp: () -> Bool = { false }
@@ -476,6 +479,10 @@ func publishAdapter(_ state: ScopeState, _ adapter: SyncAdapter, _ clock: Clock,
     stamp: { state.records[$0]?.h }, downloading: { state.downloadingRecently != false },
     agreedKeys: { state.base.keys.filter { key in key.jsStartsWith(adapter.prefix) && !state.unapplied.contains(where: { $0.jsEquals(key) }) } },
     unapplied: { key in state.unapplied.contains(where: { $0.jsEquals(key) }) })
+  if adapter.prefix == "pin" {
+    context.completePinPull = !beforePull && state.waitingAfterPull == false && state.pending == 0 && state.extra.isEmpty
+    context.deliveredDepartures = numbers(state.unknown["pinDepartures"])
+  }
   let pendingApply = beforePull ? OrderedSet(state.unapplied) : incoming
   context.incoming = { pendingApply.contains($0) }
   context.bookmarkWire = state.bookmarkWire
@@ -530,6 +537,14 @@ func publishAdapter(_ state: ScopeState, _ adapter: SyncAdapter, _ clock: Clock,
     guard let record = state.records[key], !record.v.isNull else { continue }
     if put(key, .null) { state.base.removeValue(forKey: key) }
   }
+  if adapter.prefix == "pin" {
+    let live = extraction.departures
+    var delivered = context.deliveredDepartures.filter { key, generation in live[key] == generation || state.records[key]?.v.isNull == true }
+    for key in published.elements {
+      if let generation = live[key] { delivered[key] = generation }
+    }
+    state.unknown["pinDepartures"] = delivered.isEmpty ? nil : .object(delivered.mapValues(JSONValue.number))
+  }
   var reapplying = OrderedSet<String>()
   for key in extraction.reapply { reapplying.insert(key) }
   for key in reapplying.elements where key.jsStartsWith(adapter.prefix) && !state.unapplied.contains(where: { $0.jsEquals(key) }) { state.unapplied.append(key) }
@@ -560,6 +575,10 @@ public func flush(_ state: ScopeState, _ transport: SyncTransport, _ scope: Stri
     if state.journal == nil { state.journal = [] }
     var file = LogFile(device: device, seq: state.seq, at: now, ops: state.outbox)
     if options.nativeJournal != nil { file.unknown["publication"] = 1 }
+    if let departures = state.unknown["pinDepartures"]?.object {
+      let matching = JSONObject(file.ops.compactMap { op in departures[op.k].map { (op.k, $0) } })
+      if !matching.isEmpty { file.unknown["pinDepartures"] = .object(matching) }
+    }
     state.journal!.append(file)
     state.outbox = []
   }
@@ -596,7 +615,7 @@ public func flush(_ state: ScopeState, _ transport: SyncTransport, _ scope: Stri
       if let nativeJournal = options.nativeJournal {
         received = try await nativeJournal.publish(file, scope: scope, transport: transport)
       } else {
-        received = try await transport.write(scope, BookmarkWire.encode(file.json, enabled: options.bookmarkWire))
+        received = try await transport.write(scope, BookmarkWire.encode(file.transportJSON, enabled: options.bookmarkWire))
       }
       guard !received.isEmpty else { throw SyncError(description: "Missing sync publication receipt") }
       id = options.nativeJournal == nil ? received : BookmarkString.encode(received)
@@ -613,10 +632,18 @@ public func flush(_ state: ScopeState, _ transport: SyncTransport, _ scope: Stri
   await settleDurable(state)
 }
 
+func restorePinDepartures(_ value: JSONValue?, in scope: inout JSONObject) {
+  guard let batch = value?.object else { return }
+  var saved = scope["pinDepartures"]?.object ?? [:]
+  for (key, generation) in batch { saved[key] = generation }
+  scope["pinDepartures"] = .object(saved)
+}
+
 public func restoreJournal(_ state: ScopeState, _ batches: [LogFile], _ clock: Clock, _ written: Double = 0) {
   let saved = state.seq
   for file in batches.stableSorted(by: { $0.seq < $1.seq }) {
     if file.seq <= state.seq { continue }
+    restorePinDepartures(file.unknown["pinDepartures"], in: &state.unknown)
     if file.seq == saved + 1 { state.outbox = [] }
     for op in file.ops {
       _ = mergeRecord(state, op.k, SyncRecord(h: op.h, v: op.v, o: Origin(file.device, file.seq)), clock)

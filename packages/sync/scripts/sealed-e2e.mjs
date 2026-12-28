@@ -139,6 +139,7 @@ try {
   await until("A holds its mass deletion", async () => (await heldCount("A")) >= 8, ["A"], 90_000);
   await start("A", true);
   await sync("A", "B", "A");
+  await syncReady(apps.A, async (sync) => Array.isArray((await sync.state()).heldPasswords));
   check("a held mass change stays held across a relaunch", (await heldCount("A")) >= 8, text(await status("A")));
   check("and none of it reaches B", (await mass("B")) === 8, text(await passwords("B")));
 

@@ -142,6 +142,8 @@ final class NativeStringAdapter: SyncAdapter {
     native.matchesReplacement = { wire.matchesReplacement(encode($0), $1) }
     native.incoming = { wire.incoming(encode($0)) }
     native.pinUpgrade = wire.pinUpgrade
+    native.completePinPull = wire.completePinPull
+    native.deliveredDepartures = JSMap(wire.deliveredDepartures.compactMap { key, value in decode(key).map { ($0, value) } })
     native.peers = wire.peers
     native.caughtUp = wire.caughtUp
     guard var result = try await inner.extract(native) else { return nil }
@@ -153,6 +155,7 @@ final class NativeStringAdapter: SyncAdapter {
     }
     result.republish = result.republish.map { republish in { decode($0).map(republish) ?? false } }
     result.stamp = result.stamp.map { stamp in { decode($0).flatMap(stamp) } }
+    result.departures = JSMap(result.departures.map { (encode($0.key), $0.value) })
     result.remove = result.remove.map(encode)
     result.reapply = result.reapply.map(encode)
     result.published = result.published.map { published in

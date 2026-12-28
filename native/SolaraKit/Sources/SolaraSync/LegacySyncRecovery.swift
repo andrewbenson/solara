@@ -265,6 +265,7 @@ private func restoreLegacySyncJournal(_ batches: [JSONValue], in scope: inout JS
   for batch in batches.stableSorted(by: { $0["seq"]!.number! < $1["seq"]!.number! }) {
     let seq = batch["seq"]!.number!
     guard seq > sequence else { continue }
+    restorePinDepartures(batch["pinDepartures"], in: &scope)
     if seq == saved + 1 { scope["outbox"] = [] }
     let device = batch["device"]!.string!
     for op in batch["ops"]!.array! {

@@ -91,7 +91,27 @@ public final class PinnedAdapter: PinnedAreaAdapter, SyncAdapter {
   public override init(store: PinnedSyncStore, profileId: String) { super.init(store: store, profileId: profileId) }
 
   public func extract(_ context: ExtractContext) async throws -> Extraction? {
-    extraction(try PinnedSync.pinnedValues(store.state, profileId, pinnedLookups(context)))
+    let state = store.state
+    var result = extraction(try PinnedSync.pinnedValues(state, profileId, pinnedLookups(context)))
+    guard let choices = state.pinChoices[profileId] else { return result }
+    var settled = JSMap<Double>()
+    for (choice, generation) in choices where choice.jsStartsWith("remove:") {
+      let key = "pin:t:" + choice.jsSlice(7)
+      result.departures[key] = generation
+      let absent = context.completePinPull && !context.known(key) && context.base(key) == nil
+      if context.deliveredDepartures[key] == generation || (absent || context.remote(key) == .null) && !context.queued(key) {
+        settled[choice] = generation
+      } else {
+        result.remove.append(key)
+      }
+    }
+    if !settled.isEmpty {
+      let captured = settled
+      result.committed = { [store, profileId] in
+        try? store.runPinnedWhenFree { $0.settlePinChoices(profileId, captured) }
+      }
+    }
+    return result
   }
 
   public func apply(_ visible: [(key: String, value: JSONValue)], _ changed: [String], _ base: (String) -> JSONValue?, _ records: ApplyRecords) async throws -> Bool? {
@@ -262,6 +282,7 @@ private final class NativePinnedAdapter: SyncAdapter {
       "now": .number(records.now), "horizon": .number(records.horizon),
     ]
     let result = try dispatch(Command("syncPinsApply", [.string(profile), payload]))
+    if let refused = result?["refused"]?.array { throw ApplyRefusal(refused.compactMap(\.string)) }
     if kind == "homes", let keys = result?.array, keys.allSatisfy({ $0.string != nil }) {
       return .written(keys.compactMap(\.string))
     }

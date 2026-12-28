@@ -45,6 +45,28 @@ struct SyncPinsApplyRequest: Sendable {
   }
 
   func apply(_ session: Session) -> JSONValue {
+    let choices = session.state.pinChoices[profileId] ?? JSMap()
+    guard !choices.isEmpty else { return project(session, visible, changed, base) }
+    var protected = OrderedSet<String>()
+    for key in choices.keys {
+      if key.jsStartsWith("remove:") { protected.insert(key.jsSlice(7)) }
+      if key.jsStartsWith("place:"), choices.contains(key.jsSlice(6)) { protected.insert(key.jsSlice(6)) }
+    }
+    func blocked(_ key: String) -> Bool {
+      for prefix in ["pin:t:", "pinn:t:", "pinrow:", "pgh:", "tilefold:"] where key.jsStartsWith(prefix) {
+        return protected.contains(key.jsSlice(prefix.count))
+      }
+      return key.jsStartsWith("pord:g:") && choices.contains(orderChoiceKey(key.jsSlice(7)))
+    }
+    let refused = changed.filter(blocked)
+    let accepted = changed.filter { !blocked($0) }
+    let result = accepted.isEmpty ? JSONValue.bool(true) : project(session, visible.filter { !blocked($0.key) }, accepted, base.filter { key, _ in !blocked(key) })
+    if refused.isEmpty || result == false { return result }
+    let written = OrderedSet(result.array?.compactMap(\.string) ?? accepted)
+    return ["refused": JSONValue(changed.filter { !written.contains($0) })]
+  }
+
+  private func project(_ session: Session, _ visible: [(key: String, value: JSONValue)], _ changed: [String], _ base: JSONObject) -> JSONValue {
     switch kind {
     case .pins:
       return .bool(session.applySyncedPins(profileId, visible, changed, { base[$0] }, known: { known.contains(JSKey($0)) }, now: now, horizon: horizon) ?? true)

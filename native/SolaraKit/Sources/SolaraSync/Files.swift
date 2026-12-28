@@ -84,6 +84,13 @@ public struct LogFile: Sendable, Equatable {
     unknown = unknownKeys(json, ["v", "kind", "device", "seq", "at", "ops"])
   }
 
+  var transportJSON: JSONValue {
+    guard unknown["pinDepartures"] != nil else { return json }
+    var wire = self
+    wire.unknown["pinDepartures"] = nil
+    return wire.json
+  }
+
   public var json: JSONValue {
     withUnknown(["v": 1, "kind": "log", "device": .string(device), "seq": .number(seq), "at": .number(at), "ops": .array(ops.map(\.json))], unknown)
   }

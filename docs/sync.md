@@ -465,6 +465,16 @@ deletion from another Mac still counts. **Update every Mac** for full protection
 drop a twin when parking and send a deletion indistinguishable from an intentional unpin.
 Pin records and clocks are unchanged.
 
+Moving a pin to a different profile records the departure in the same workspace change.
+While it is pending, a pull can still apply unrelated edits without putting that pin back.
+Moving back cancels the departure. A competing pin already using the key in the destination
+blocks the move. A local journal receipt ties the departure to its generation so restarting
+does not publish it twice. Once published, a later winning record can pin the key again,
+including an identical re-pin. With the existing clocks, a winning rename by an older Mac
+can look exactly like a re-pin. Let sync finish before downgrading. An older build can drop
+pending workspace choices or send their local generation with a pending batch. The new build
+recognizes both encodings of that exact batch when checking its receipt.
+
 Native pin publication settlement waits behind a held user transaction and compares stamps when it runs,
 preserving a newer local choice. The 10 s hold limit has no timer: a stale hold is closed by the next relevant
 store operation. A persistence flush can complete while settlement remains queued; an unchanged pending stamp

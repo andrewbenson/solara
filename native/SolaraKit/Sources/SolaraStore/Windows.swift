@@ -336,6 +336,7 @@ extension Session {
 
   public func moveTabToProfile(_ tabId: String, _ profileId: String) {
     guard let tab = state.tabs[tabId], let w = state.windows[tab.windowId], !w.incognito, state.profiles[profileId] != nil, tab.profileId != profileId else { return }
+    guard state.canMoveKeys([tab], to: profileId) else { return }
     var next = movingToProfile([tab], in: w, to: profileId)
     next.windows[w.id]?.tabIds = pinnedFirst(w.tabIds, next.tabs, next.groups)
     set(activated(next, tabId))
@@ -349,6 +350,11 @@ extension Session {
     next.windows[window.id] = base
     next.windowOrder = state.windowOrder
     for tab in tabs {
+      if state.inPinnedContainer(tab.id) {
+        var source = next.pinChoices[tab.profileId] ?? JSMap()
+        source[removalChoiceKey(tab.pinKeyOrId)] = nextPinChoice()
+        next.pinChoices[tab.profileId] = source
+      }
       var moved = tab
       moved.adoptId = nil
       moved.wakeAdoptId = nil
@@ -362,6 +368,16 @@ extension Session {
         next.pinChoices[profileId] = mine
       }
       next.tabs[tab.id] = moved
+    }
+    guard let source = tabs.first?.profileId else { return next }
+    if !window.tabIds.contains(where: { next.tabs[$0]?.profileId == source }) {
+      let leaving = Set(tabs.filter { state.inPinnedContainer($0.id) }.map(\.pinKeyOrId))
+      for other in state.windows.values where other.id != window.id && mirrored(other) && !leaving.isEmpty {
+        var section = sectionOf(next, other, source, pinnedGroupsOf(next))
+        guard section.items.contains(where: { leaving.contains($0.tab.pinKeyOrId) }) else { continue }
+        section.items.removeAll { leaving.contains($0.tab.pinKeyOrId) }
+        next = conform(next, other.id, source, section)
+      }
     }
     return next
   }

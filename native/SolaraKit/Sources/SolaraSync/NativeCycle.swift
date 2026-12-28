@@ -594,6 +594,18 @@ private final class NativeCycle {
     let tabs = LegacyNamesAdapter(DeviceTabsAdapter(
       store: host.store, profileId: id, deviceId: snapshot.device, name: { name }, retired: retiring || !types.contains(.tabs)))
     if retiring { return ([tabs], nil) }
+    if snapshot.nativeWorkspace, types.contains(.pinned), host.store.state.pinSync[id]?["pinScope"] != .string(syncID) {
+      try host.store.runPinned { session in
+        session.update { state in
+          var sync = state.pinSync[id] ?? [:]
+          if sync["pinScope"] != nil, let choices = state.pinChoices[id] {
+            state.pinChoices[id] = choices.filter { key, _ in !key.jsStartsWith("remove:") }
+          }
+          sync["pinScope"] = .string(syncID)
+          state.pinSync[id] = sync
+        }
+      }
+    }
     let applyPins: ((Command) throws -> JSONValue?)? = snapshot.nativeWorkspace ? host.applyNativePins : nil
     var adapters = types.contains(.pinned) ? pinnedAreaAdapters(store: host.store, profileId: id, folders: folders, nativeApply: applyPins, wireStrings: true) : []
     if ownsData, types.contains(.bookmarks) {

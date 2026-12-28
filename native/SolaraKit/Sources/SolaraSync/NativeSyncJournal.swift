@@ -143,7 +143,7 @@ public struct NativeSyncJournal: Sendable {
   func publish(_ batch: LogFile, scope: String, transport: SyncTransport) async throws -> String {
     try Task.checkCancellation()
     let id: String
-    do { id = try await transport.write(scope, batch.json.bookmarkText()) } catch is CancellationError { throw CancellationError() }
+    do { id = try await transport.write(scope, batch.transportJSON.bookmarkText()) } catch is CancellationError { throw CancellationError() }
     catch { throw Failure.refusedPublication }
     try Task.checkCancellation()
     guard !id.isEmpty else { throw Failure.refusedPublication }
@@ -185,7 +185,7 @@ public struct NativeSyncJournal: Sendable {
     func inspect(_ id: String, _ file: JSONValue) throws {
       if file["kind"] == "log" {
         guard file["device"] == .string(device), let sequence = file["seq"]?.number, let batch = matching[sequence] else { return }
-        guard file == batch.json else { throw Failure.conflictingBatch }
+        guard file == batch.transportJSON || file == batch.json else { throw Failure.conflictingBatch }
         matches[sequence] = .log(BookmarkString.encode(id))
       } else {
         coverage = max(coverage, file["vv"]?[device]?.number ?? 0)
@@ -255,13 +255,13 @@ public struct NativeSyncJournal: Sendable {
               continue
             }
             if let orderedDigest {
-              let expected = expectedOrderedDigests[sequence] ?? Self.digest(batch.json, sortedKeys: false)
+              let expected = expectedOrderedDigests[sequence] ?? Self.digest(batch.transportJSON, sortedKeys: false)
               expectedOrderedDigests[sequence] = expected
-              guard orderedDigest == expected else { throw Failure.conflictingBatch }
+              guard orderedDigest == expected || orderedDigest == Self.digest(batch.json, sortedKeys: false) else { throw Failure.conflictingBatch }
             } else {
-              let expected = expectedDigests[sequence] ?? Self.digest(batch.json)
+              let expected = expectedDigests[sequence] ?? Self.digest(batch.transportJSON)
               expectedDigests[sequence] = expected
-              guard meta.batchDigest == expected else { throw Failure.conflictingBatch }
+              guard meta.batchDigest == expected || meta.batchDigest == Self.digest(batch.json) else { throw Failure.conflictingBatch }
             }
             matches[sequence] = .log(entry.id)
           }

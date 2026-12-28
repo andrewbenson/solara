@@ -134,6 +134,13 @@ extension BrowserState {
     })
   }
 
+  func canMoveKeys(_ tabs: [Tab], to target: String) -> Bool {
+    let keys = Set(tabs.map(\.pinKeyOrId))
+    guard keys.count == tabs.count, !self.tabs.values.contains(where: { $0.profileId == target && keys.contains($0.pinKeyOrId) }),
+      parkedPins[target]?.tabs.contains(where: { keys.contains($0.id) }) != true else { return false }
+    return true
+  }
+
   func validProfileDrop(_ drop: Drop, windowId: String, target: String) -> Bool {
     func belongs(_ id: String) -> Bool {
       guard let tab = tabs[id] else { return false }
@@ -168,9 +175,7 @@ extension Session {
     guard let first = tabs.first, tabs.count == ids.count,
       tabs.allSatisfy({ $0.profileId == source && $0.windowId == windowId && Splits.splitOf(s, $0.id) == nil && !isPeekTab(s, $0.id) })
     else { return false }
-    let keys = Set(tabs.map(\.pinKeyOrId))
-    guard keys.count == tabs.count, !s.tabs.values.contains(where: { $0.profileId == target && keys.contains($0.pinKeyOrId) }),
-      s.parkedPins[target]?.tabs.contains(where: { keys.contains($0.id) }) != true else { return false }
+    guard s.canMoveKeys(tabs, to: target) else { return false }
     let pins: Bool
     switch drop {
     case .tabs(let placement): pins = placement.pinned
@@ -189,15 +194,6 @@ extension Session {
     let active = w.activeTabIds[source].flatMap { selected.contains($0) ? $0 : nil } ?? first.id
     let moved = movingToProfile(tabs, in: w, to: target)
     guard var placed = dropping(moved, tabs.map(\.id), drop) else { return false }
-    if !w.tabIds.contains(where: { placed.tabs[$0]?.profileId == source }) {
-      let leaving = Set(tabs.filter { s.inPinnedContainer($0.id) }.map(\.pinKeyOrId))
-      for other in s.windows.values where other.id != windowId && mirrored(other) && !leaving.isEmpty {
-        var section = sectionOf(placed, other, source, pinnedGroupsOf(placed))
-        guard section.items.contains(where: { leaving.contains($0.tab.pinKeyOrId) }) else { continue }
-        section.items.removeAll { leaving.contains($0.tab.pinKeyOrId) }
-        placed = conform(placed, other.id, source, section)
-      }
-    }
     placed.clearSelection(windowId)
     placed.selectionAnchors[windowId] = nil
     set(activated(placed, active))

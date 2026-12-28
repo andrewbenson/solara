@@ -1442,3 +1442,51 @@ private extension DocumentRead {
     return nil
   }
 }
+
+extension NativeSyncJournalTests {
+  @Test func recoveredPinDepartureStaysLocalAcrossALostReceipt() async throws {
+    let (state, options, fixture, disk) = try await freshJournal()
+    let key = "pin:t:departed"
+    state.outbox = [Op(k: key, h: try #require(fixture.batch.ops.first?.h), v: .null)]
+    state.unknown["pinDepartures"] = [key: 123]
+    let folder = JournalFolder()
+    await folder.loseNextReceipt()
+    await #expect(throws: NativeSyncJournal.Failure.refusedPublication) {
+      try await flush(state, folder, fixture.scope, fixture.batch.device, fixture.time, options)
+    }
+    let payload = try #require(await folder.onlyPayload())
+    let wire = try JSONValue.parseBookmark(payload)
+    #expect(wire["pinDepartures"] == nil)
+    let recovery = try recover(fixture.before, files: await disk.files, fixture: fixture)
+    let resumed = ScopeState(json: try #require(recovery.document["scopes"]?[fixture.scope]))
+    #expect(resumed.unknown["pinDepartures"]?[key] == 123)
+    var replay = ScopeOptions()
+    try makeJournal(recovery, disk).configure(&replay)
+    try await flush(resumed, folder, fixture.scope, fixture.batch.device, fixture.time, replay)
+    #expect(await folder.writeCount == 1)
+    #expect(writtenSeq(resumed) == fixture.batch.seq)
+  }
+}
+
+extension NativeSyncJournalTests {
+  @Test func receiptWrittenByDowngradedMacIsStillRecognized() async throws {
+    let (state, options, fixture, disk) = try await freshJournal()
+    let key = "pin:t:departed"
+    state.outbox = [Op(k: key, h: try #require(fixture.batch.ops.first?.h), v: .null)]
+    state.unknown["pinDepartures"] = [key: 123]
+    let folder = JournalFolder()
+    await folder.loseNextReceipt()
+    await #expect(throws: NativeSyncJournal.Failure.refusedPublication) {
+      try await flush(state, folder, fixture.scope, fixture.batch.device, fixture.time, options)
+    }
+    let recovery = try recover(fixture.before, files: await disk.files, fixture: fixture)
+    let resumed = ScopeState(json: try #require(recovery.document["scopes"]?[fixture.scope]))
+    let batch = try #require(resumed.journal?.first)
+    await folder.replaceListing(batch.json.bookmarkText())
+    var replay = ScopeOptions()
+    try makeJournal(recovery, disk).configure(&replay)
+    try await flush(resumed, folder, fixture.scope, fixture.batch.device, fixture.time, replay)
+    #expect(await folder.writeCount == 1)
+    #expect(writtenSeq(resumed) == fixture.batch.seq)
+  }
+}

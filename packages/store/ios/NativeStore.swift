@@ -87,6 +87,9 @@ public final class NativeStore: Sendable {
   }
 
   private let quitCheckpointBase = Mutex<Int?>(nil)
+  #if DEBUG
+  let quitReportHold = Mutex<(@Sendable () -> Bool)?>(nil)
+  #endif
 
   let profileDataCleanup: NativeProfileDataCleanup
   let privateSessionEffects: NativePrivateSessionEffects
@@ -388,7 +391,17 @@ public final class NativeStore: Sendable {
   public func flush(timeout: TimeInterval) -> FlushResult { FlushResult.flushing(writer, timeout: timeout) }
 
   public func flushForQuit(barrierTimeout: TimeInterval = 0.5, writerTimeout: TimeInterval = 0.5) -> QuitFlush.AttemptResult {
+    #if DEBUG
+    let hold = quitReportHold.withLock { pending in
+      defer { pending = nil }
+      return pending
+    }
+    let held = hold?() == true
+    #endif
     let (result, revision) = host.prepareTermination(barrierTimeout: barrierTimeout, writerTimeout: writerTimeout)
+    #if DEBUG
+    if held, result == .reportTimedOut { NSLog("[quit-test] report barrier timed out") }
+    #endif
     if result.flushResult == .saved { quitCheckpointBase.withLock { $0 = revision } }
     return result
   }

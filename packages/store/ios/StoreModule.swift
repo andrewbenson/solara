@@ -31,14 +31,15 @@ public enum QuitDriver {
 
 @MainActor private func devHoldQuitReports(_ tab: String, milliseconds: Int) -> Bool {
   guard SolaraCoreTestHooksAllowed(), devTabSleepScratchData(), (501...3000).contains(milliseconds),
-    let store = NativeStore.shared?.bridge.store, let url = store.state.tabs[tab]?.url,
+    let native = NativeStore.shared, let url = native.bridge.store.state.tabs[tab]?.url,
     let window = NSApp.windows.first(where: { $0.isVisible }), let event = NSEvent.keyEvent(
       with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: ProcessInfo.processInfo.systemUptime,
       windowNumber: window.windowNumber, context: nil, characters: "q", charactersIgnoringModifiers: "q",
       isARepeat: false, keyCode: 12
     ) else { return false }
-  let entered = DispatchSemaphore(value: 0)
-  let observer = NotificationCenter.default.addObserver(forName: Notification.Name("SolaraWillQuit"), object: nil, queue: nil) { _ in
+  let store = native.bridge.store
+  let hold: @Sendable () -> Bool = {
+    let entered = DispatchSemaphore(value: 0)
     DispatchQueue.global(qos: .userInitiated).async {
       store.sequence {
         store.enqueuePageReport(id: tab, report: ["type": "restore", "themes": [
@@ -49,7 +50,10 @@ public enum QuitDriver {
       }
       store.sequence {}
     }
-    _ = entered.wait(timeout: .now() + 1)
+    return entered.wait(timeout: .now() + 1) == .success
+  }
+  let observer = NotificationCenter.default.addObserver(forName: Notification.Name("SolaraWillQuit"), object: nil, queue: nil) { _ in
+    native.quitReportHold.withLock { $0 = hold }
   }
   defer { NotificationCenter.default.removeObserver(observer) }
   return NSApp.mainMenu?.performKeyEquivalent(with: event) == true

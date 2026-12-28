@@ -140,6 +140,7 @@ try {
     await until("the app did not exit after quit continued", () => app.exited, 15000);
     await app.quit();
     const trace = app.output();
+    assert.match(trace, /\[quit-test\] report barrier timed out/);
     assert.match(trace, /\[quit-test\] save=timedOut/);
     assert.equal(trace.split("[quit-test] reply=true").length - 1, 1);
     assert.doesNotMatch(trace, /quit alert|quit cancelled/);

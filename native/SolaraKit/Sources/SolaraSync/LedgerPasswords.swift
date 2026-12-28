@@ -7,7 +7,46 @@ public enum DocumentRead: Sendable, Equatable {
   case failure(String)
 }
 
-public enum PasswordReplacementError: Error { case uncertain }
+public enum PasswordReplacementError: Error { case uncertain, differentSavedValues }
+
+public enum PasswordReplacementReply: Sendable {
+  case saved, refused, differentSavedValues, uncertain, malformed
+
+  public init(_ reply: NSDictionary) {
+    func flag(_ key: String) -> Bool {
+      guard let value = reply[key] as? NSNumber else { return false }
+      return CFGetTypeID(value) == CFBooleanGetTypeID() && value.boolValue
+    }
+    if flag("uncertain") { self = .uncertain }
+    else if flag("ok"), reply.count == 1 { self = .saved }
+    else if flag("refused"), reply.count == 1 { self = .refused }
+    else if flag("refused"), reply.count == 2, let reason = reply["reason"] as? String {
+      self = reason == "differentSavedValues" ? .differentSavedValues : .refused
+    } else { self = .malformed }
+  }
+}
+
+struct PasswordConflictSites: Sendable {
+  private var names = OrderedSet<JSKey>()
+  var hosts: [String] { names.map(\.text) }
+
+  mutating func insert(_ origin: String) {
+    guard origin.utf8.allSatisfy({ (33...126).contains($0) }),
+      let url = URLComponents(string: origin, encodingInvalidCharacters: false),
+      url.scheme == "https" || url.scheme == "http", let host = url.percentEncodedHost?.lowercased(),
+      host.utf8.count <= 253, url.user == nil, url.password == nil, url.path.isEmpty,
+      url.query == nil, url.fragment == nil, !origin.jsEndsWith(":"),
+      url.port.map({ (1...65535).contains($0) }) ?? true,
+      origin.lowercased() == "\(url.scheme ?? "")://\(host)" + (url.port.map { ":\($0)" } ?? "") else { return }
+    let labels = host.jsSplit(".")
+    guard let last = labels.last, last.contains(where: { $0.isLetter }), !last.jsStartsWith("0x"),
+      labels.allSatisfy({ label in
+        (1...63).contains(label.count) && label.first != "-" && label.last != "-" &&
+          label.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" }
+      }) else { return }
+    names.insert(JSKey(host))
+  }
+}
 
 public protocol LedgerPasswordsHost: AnyObject, Sendable {
   func engineProfile(_ profileId: String) -> String

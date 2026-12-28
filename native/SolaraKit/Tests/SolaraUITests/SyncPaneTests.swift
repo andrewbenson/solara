@@ -523,3 +523,28 @@ struct SyncSnapshotTests {
   #expect(SyncText.heldPasswordsTitle(SyncHeldPasswords(profileId: "default", count: 8)) == "8 passwords were removed or changed on this Mac.")
   #expect(SyncText.heldPasswordsTitle(SyncHeldPasswords(profileId: "w", profileName: "Work", count: 1)) == "1 password was removed or changed on this Mac in Work.")
 }
+
+@MainActor @Test func passwordConflictSitesFollowSyncSettings() {
+  var state = SyncFixture.onState()
+  state.installation = "current"
+  func refresh(_ profile: String = "default") {
+    state.showPasswordConflicts(for: profile) { $0 == "current" ? ["site.test"] : [] }
+  }
+  refresh()
+  #expect(state.passwordConflictSites == ["site.test"])
+  #expect(state.passwordConflictProfile == "default")
+  refresh("work")
+  #expect(state.passwordConflictSites.isEmpty)
+  refresh()
+  state.types[.passwords] = false
+  refresh()
+  #expect(state.passwordConflictSites.isEmpty)
+  state.types[.passwords] = true
+  state.installation = "next"
+  refresh()
+  #expect(state.passwordConflictSites.isEmpty)
+  state.installation = "current"
+  state.enabled = false
+  refresh()
+  #expect(state.passwordConflictSites.isEmpty)
+}

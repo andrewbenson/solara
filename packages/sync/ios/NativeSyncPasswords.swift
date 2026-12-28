@@ -115,16 +115,18 @@ final class NativeSyncPasswords: PasswordsHost, LedgerPasswordsHost {
       }
     }
     #endif
-    let changed: Result<Bool, any Error> = try await nativeSyncReply { receive in
+    let reply: PasswordReplacementReply = try await nativeSyncReply { receive in
       SolaraCoreServices.replaceSyncedPassword(profile: engine, origin: origin, username: username,
-        expected: expected, replacement: replacement) { result in
-        if result["uncertain"] as? Bool == true { return receive(.failure(PasswordReplacementError.uncertain)) }
-        if result["refused"] as? Bool == true { return receive(.success(false)) }
-        receive(result["ok"] as? Bool == true && result["error"] == nil ? .success(true) : .failure(NativeSyncEngineFailure.malformedReply))
-      }
+        expected: expected, replacement: replacement) { receive(PasswordReplacementReply($0 as NSDictionary)) }
     }
     try check(engine)
-    return try changed.get()
+    switch reply {
+    case .saved: return true
+    case .refused: return false
+    case .uncertain: throw PasswordReplacementError.uncertain
+    case .differentSavedValues: throw PasswordReplacementError.differentSavedValues
+    case .malformed: throw NativeSyncEngineFailure.malformedReply
+    }
   }
 
   func replacePassword(_ engine: String, _ origin: String, _ username: String, _ expected: String, _ replacement: String) async throws -> Bool {

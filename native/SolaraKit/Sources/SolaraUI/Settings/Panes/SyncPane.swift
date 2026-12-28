@@ -194,6 +194,17 @@ public struct SyncState: Sendable, Equatable {
   public var remoteProfiles: [SyncRemoteProfile]
   public var heldPasswords: [SyncHeldPasswords]
   public var passwordsError: String?
+  private(set) var passwordConflictProfile: String?
+  private(set) var passwordConflictSites: [String] = []
+
+  public mutating func showPasswordConflicts(for profile: String, sites: (String) -> [String]) {
+    passwordConflictProfile = nil
+    passwordConflictSites = []
+    guard enabled, status == .updated, types[.passwords] == true, let installation,
+      localProfiles.contains(where: { $0.id.utf16.elementsEqual(profile.utf16) && $0.synced == true }) else { return }
+    passwordConflictSites = sites(installation)
+    if !passwordConflictSites.isEmpty { passwordConflictProfile = profile }
+  }
 
   public init(
     status: SyncStatus,
@@ -969,6 +980,7 @@ struct SyncOffSection: View {
 }
 
 struct SyncOnSections: View {
+  @Environment(\.settingsContext) private var context
   let model: SyncPaneModel
   let state: SyncState
   @State private var now = Date()
@@ -1074,6 +1086,17 @@ struct SyncOnSections: View {
           Toggle("", isOn: Binding(get: { state.types[type] ?? false }, set: { model.setType(type, $0) }))
             .labelsHidden()
             .toggleStyle(.settingsSwitch)
+        }
+        if type == .passwords, let profile = state.passwordConflictProfile {
+          ForEach(state.passwordConflictSites, id: \.self) { site in
+            HStack(spacing: 3) {
+              Text(verbatim: "Saved passwords for \(site) differ. Review them in")
+                .accessibilityLabel("Saved passwords differ. Review them in")
+              Button("Passwords") { context?.navigation.go(.passwords, profileId: profile) }
+                .buttonStyle(.link)
+            }
+            .font(.callout)
+          }
         }
       }
     }

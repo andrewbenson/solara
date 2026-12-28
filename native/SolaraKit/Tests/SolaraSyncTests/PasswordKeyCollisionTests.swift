@@ -8,6 +8,8 @@ final class CollisionHost: PasswordsHost, @unchecked Sendable {
   var replacements = 0
   var sleeps = 0
   var uncertain = false
+  var removeDuringReplacement = false
+  var conflict = false
   var throwing = false
   var refusing = false
   var deletes = 0
@@ -21,6 +23,8 @@ final class CollisionHost: PasswordsHost, @unchecked Sendable {
     replacements += 1
     if uncertain { throw PasswordReplacementError.uncertain }
     if username == "middle" && refusing {
+      if removeDuringReplacement { logins = [] }
+      if conflict { throw PasswordReplacementError.differentSavedValues }
       if throwing { throw SyncError(description: "call failed") }
       return false
     }
@@ -168,8 +172,22 @@ final class CollisionHost: PasswordsHost, @unchecked Sendable {
     #expect(refused)
   }
 
-  @Test(arguments: [true, false], [true, false])
-  func refusedOrThrownReplacementLeavesOnlyThatKeyPending(legacy: Bool, throwing: Bool) async throws {
+  @Test func removedDuringReplacementHasNoNotice() async throws {
+    let host = CollisionHost()
+    host.logins = [(Self.origin, "middle", "old")]
+    host.refusing = true
+    host.conflict = true
+    host.removeDuringReplacement = true
+    let adapter = PasswordsAdapter(host: host, profileId: "p", forced: { true }, now: { 50000 })
+    let key = "pw:\(Self.origin)\nmiddle"
+    let outcome = try await adapter.applyKeys([(key, Self.value("middle", "new"))], [key],
+      { _ in Self.value("middle", "old") }, ApplyRecords(known: { _ in true }, now: 50000, horizon: 0, joined: true))
+    #expect(outcome == .written([]))
+    #expect(host.replacements == 1 && adapter.conflictSites.isEmpty)
+  }
+
+  @Test(arguments: [true, false], ["refused", "throwing", "conflict"])
+  func refusedOrThrownReplacementLeavesOnlyThatKeyPending(legacy: Bool, reply: String) async throws {
     let host = CollisionHost()
     host.logins = [(Self.origin, "first", "old"), (Self.origin, "middle", "old"), (Self.origin, "last", "old")]
     let plain = PasswordsAdapter(host: host, profileId: "p", forced: { true }, now: { 50000 })
@@ -182,9 +200,11 @@ final class CollisionHost: PasswordsHost, @unchecked Sendable {
       state.records[key] = SyncRecord(h: "2", v: Self.value(row.u, "peer"), o: Origin("peer", 1))
     }
     let original = state.base[keys[1]]
-    host.throwing = throwing
+    host.throwing = reply == "throwing"
+    host.conflict = reply == "conflict"
     host.refusing = true
     let left = await applyAdapter(state, adapter, OrderedSet(keys), 50000, 1e12, true, nil, normalizeWritten: legacy)
+    #expect(plain.conflictSites == (host.conflict ? ["a.test"] : []))
     #expect(left == [keys[1]])
     #expect(state.base[keys[1]] == original)
     #expect(host.logins.map(\.p) == ["peer", "old", "peer"])
@@ -205,6 +225,7 @@ final class CollisionHost: PasswordsHost, @unchecked Sendable {
     host.throwing = false
     let retry = await applyAdapter(state, adapter, OrderedSet(left), 65000, 1e12, true, nil, normalizeWritten: legacy)
     #expect(retry.isEmpty)
+    #expect(plain.conflictSites.isEmpty)
     #expect(host.replacements == 4)
     #expect(host.logins[1].p == "peer")
   }
@@ -282,4 +303,28 @@ final class CollisionHost: PasswordsHost, @unchecked Sendable {
     let edits = try await publishAdapter(resumed, next, clock, "local", 3000)
     #expect(edits.elements == [key])
   }
+}
+
+@Test func replacementReplies() {
+  let reason = "differentSavedValues"
+  #expect(PasswordReplacementReply(["ok": true]) == .saved)
+  #expect(PasswordReplacementReply(["refused": true]) == .refused)
+  #expect(PasswordReplacementReply(["refused": true, "reason": "other"]) == .refused)
+  #expect(PasswordReplacementReply(["refused": true, "reason": reason]) == .differentSavedValues)
+  #expect(PasswordReplacementReply(["uncertain": true, "reason": reason]) == .uncertain)
+  for reply: [String: Any] in [[:], ["reason": reason], ["ok": true, "refused": true],
+    ["refused": 1, "reason": reason], ["refused": true, "reason": reason, "error": "sentinel"],
+    ["refused": true, "reason": 1], ["ok": true, "reason": reason]] {
+    #expect(PasswordReplacementReply(reply as NSDictionary) == .malformed)
+  }
+}
+
+@Test func conflictSitesArePlainHosts() {
+  var sites = PasswordConflictSites()
+  for origin in ["https://Example.test:443", "http://example.test", "https://user-sentinel@site.test",
+    "https://site.test/path-sentinel", "ftp://site.test", "https://site.test?secret", "https://site.test#secret",
+    "https://a..test", "https://127.1", "https://site.test:65536", "https://site.test\n", "https://%73ite.test"] {
+    sites.insert(origin)
+  }
+  #expect(sites.hosts == ["example.test"])
 }

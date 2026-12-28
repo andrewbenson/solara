@@ -28,8 +28,10 @@ struct LedgerHostState: Sendable {
   var mark: String? = nil
   var doc: String? = nil
   var unopened = OrderedSet<String>()
+  var failRead = false
   var failCheck = false
   var failWrite = false
+  var conflict = false
   var failReplacement = false
   var throwReplacement = false
   var uncertainReplacement = false
@@ -66,6 +68,7 @@ final class LedgerTestHost: LedgerPasswordsHost {
   func readMarked(_ engineProfile: String) async throws -> JSONValue? {
     await passGate("readMarked")
     return state.withLock { s in
+      if s.failRead { return nil }
       let logins = s.logins.values.map { l -> JSONValue in
         ["origin": .string(l.value.o), "username": .string(l.value.u), "s": .string(l.value.s), "modified": .number(l.modified), "created": .number(l.modified)]
       }
@@ -88,6 +91,7 @@ final class LedgerTestHost: LedgerPasswordsHost {
     return try state.withLock { s in
       if let previous {
         if s.throwReplacement { throw SyncError(description: "replacement failed") }
+        if s.conflict { throw PasswordReplacementError.differentSavedValues }
         guard !s.failReplacement, s.logins[key]?.value == previous else {
           s.calls.append("replacementRefused")
           return false
@@ -298,16 +302,22 @@ let sevenGone = ledgerUsers(7).map { LedgerTestHost.key(ledgerSite, $0) }
     #expect(extraction.stamp?(key)?.after == future)
   }
 
-  @Test func failedReplacementDoesNotWithholdAnotherLoginsReceipt() async throws {
+  @Test(arguments: [false, true]) func failedReplacementDoesNotWithholdAnotherLoginsReceipt(conflict: Bool) async throws {
     let (host, adapter, _) = heldWorld(held: [])
     let refused = LedgerTestHost.key(ledgerSite, "user7")
     let accepted = LedgerTestHost.key(ledgerSite, "new")
-    host.state.withLock { $0.failReplacement = true }
+    host.state.withLock { $0.failReplacement = true; $0.conflict = conflict }
     let result = try await adapter.applyKeys(
       [(refused, ledgerValue("user7", "replacement").json), (accepted, ledgerValue("new").json)],
       [refused, accepted], { _ in nil }, ApplyRecords(known: { _ in true }, now: ledgerT, horizon: 0, joined: true))
+    #expect(adapter.conflictSites == (conflict ? ["site.example"] : []))
     #expect(result == .written([accepted]))
     #expect(host.ledger?["profiles"]?["A"]?["keys"]?[accepted] != nil)
+    host.state.withLock { $0.failRead = true }
+    let failed = try await adapter.applyKeys([], [refused], { _ in nil },
+      ApplyRecords(known: { _ in true }, now: ledgerT, horizon: 0, joined: true))
+    #expect(failed == .failed)
+    #expect(adapter.conflictSites.isEmpty)
     #expect(host.count("restoreLogin") == 0)
   }
 

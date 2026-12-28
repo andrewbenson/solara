@@ -627,6 +627,7 @@ public final class PasswordsAdapter: SyncAdapter {
   let forced: () -> Bool
   let now: () -> Double
   let redesign: () -> Bool
+  public private(set) var conflictSites: [String] = []
   public private(set) var memory: PasswordsMemory
 
   public init(
@@ -684,6 +685,8 @@ public final class PasswordsAdapter: SyncAdapter {
   }
 
   public func applyKeys(_ visible: [(key: String, value: JSONValue)], _ changed: [String], _ base: (String) -> JSONValue?, _ records: ApplyRecords) async throws -> ApplyOutcome {
+    conflictSites = []
+    var conflicts = JSMap<String>()
     guard let local = try await read() else { return .failed }
     let shown = shown(visible)
     let engine = host.engineProfile(profileId)
@@ -721,7 +724,8 @@ public final class PasswordsAdapter: SyncAdapter {
           } catch {
             if error is CancellationError { throw error }
             try Task.checkCancellation()
-            if error is PasswordReplacementError { records.rememberReplacement(key, replacement) }
+            if case PasswordReplacementError.uncertain = error { records.rememberReplacement(key, replacement) }
+            if case PasswordReplacementError.differentSavedValues = error { conflicts[key] = origin }
             refused.insert(JSKey(key))
           }
         } else {
@@ -750,6 +754,11 @@ public final class PasswordsAdapter: SyncAdapter {
     if !settled { memory.quietUntil = now() + 30_000 }
     if refused.isEmpty && !ok.truthy { return .failed }
     func written(_ key: String) -> Bool { !refused.contains(JSKey(key)) && confirmed(latest, key) }
+    var sites = PasswordConflictSites()
+    for (key, origin) in conflicts where latest?[key] != nil && !confirmed(latest, key) {
+      sites.insert(origin)
+    }
+    conflictSites = sites.hosts
     if !refused.isEmpty && !records.tracksWrittenKeys { throw ApplyRefusal(changed.filter { !written($0) }) }
     return .written(changed.filter { written($0) })
   }

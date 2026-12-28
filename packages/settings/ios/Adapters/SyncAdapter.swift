@@ -21,7 +21,8 @@ final class SyncAdapter: SyncServices, SyncCreationServices {
     let ownership = OwnedStoreStartup()
     ownership.install { store, isCurrent in
       let subscription = store.subscribe { commit in
-        guard !commit.changes.profiles.isEmpty || commit.changes.lists.contains("profileOrder") else { return }
+        guard !commit.changes.profiles.isEmpty || commit.changes.lists.contains("profileOrder") ||
+          ExtensionPresentation.focusedProfileChange(commit, from: nil) != nil else { return }
         Task { @MainActor in
           guard isCurrent() else { return }
           continuation.yield(Self.state(SyncDriver.presentation) ?? Self.unavailable)
@@ -34,9 +35,8 @@ final class SyncAdapter: SyncServices, SyncCreationServices {
       }
     }
     let task = Task {
-      for await json in updates {
-        let value = try? JSONSerialization.jsonObject(with: Data(json.utf8))
-        continuation.yield(Self.state(value) ?? Self.unavailable)
+      for await _ in updates {
+        continuation.yield(Self.state(SyncDriver.presentation) ?? Self.unavailable)
       }
       continuation.finish()
     }
@@ -205,7 +205,7 @@ final class SyncAdapter: SyncServices, SyncCreationServices {
     for type in SyncDataType.allCases { types[type] = typeFlags[type.rawValue] as? Bool ?? true }
     let profiles = WorkspaceWrites.store.map { SettingsModel.profiles($0.state).map(ProfilesAdapter.summary) } ?? []
     let flags = dict.dict("profileFlags") ?? [:]
-    return SyncState(
+    var result = SyncState(
       status: status,
       enabled: dict.bool("enabled") ?? false,
       folder: dict.string("folder"),
@@ -229,6 +229,11 @@ final class SyncAdapter: SyncServices, SyncCreationServices {
                                 attempted: value.bool("attempted") ?? false, error: value.string("error"))
       }
     )
+    if let store = WorkspaceWrites.store {
+      let profile = ExtensionPresentation.focusedProfile(in: store.state)
+      result.showPasswordConflicts(for: profile) { SyncDriver.passwordConflictSites(profile: profile, installation: $0) }
+    }
+    return result
   }
 
   static func badge(_ dict: [String: Any]) -> SyncProfileBadge {

@@ -178,7 +178,18 @@ NSString *StoreFolder(NSString *profile, NSString *extensionId, id version) {
                      expected:(NSString *)expected replacement:(NSString *)replacement completion:(SolaraCoreResult)completion {
   NSAssert(NSThread.isMainThread, @"replaceSyncedPassword off main");
   [self call:@"ac_passwords_replace" profile:profile args:@{@"origin" : origin, @"username" : username}
-      secrets:@{@"expected" : expected, @"replacement" : replacement} completion:completion];
+      secrets:@{@"expected" : expected, @"replacement" : replacement} completion:^(NSDictionary *result) {
+        if (result[@"uncertain"] == (__bridge id)kCFBooleanTrue) return completion(@{@"uncertain" : @YES});
+        if (result.count == 1 && result[@"ok"] == (__bridge id)kCFBooleanTrue) return completion(@{@"ok" : @YES});
+        if (result[@"refused"] == (__bridge id)kCFBooleanTrue) {
+          if (result.count == 1) return completion(@{@"refused" : @YES});
+          if (result.count == 2 && [result[@"reason"] isKindOfClass:NSString.class]) {
+            return completion([result[@"reason"] isEqual:@"differentSavedValues"]
+                ? @{@"refused" : @YES, @"reason" : @"differentSavedValues"} : @{@"refused" : @YES});
+          }
+        }
+        completion(@{});
+      }];
 }
 
 + (void)updatePassword:(NSString *)profile origin:(NSString *)origin username:(NSString *)username

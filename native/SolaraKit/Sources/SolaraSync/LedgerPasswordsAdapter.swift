@@ -27,6 +27,7 @@ struct StoredLedger: Sendable {
 
 struct LedgerPasswordsState: Sendable {
   var memory = LedgerPasswordsMemory()
+  var conflictSites: [String] = []
   var extracting = false
   var writing = Task<Bool, Never> { true }
 }
@@ -54,6 +55,7 @@ public final class LedgerPasswordsAdapter: SyncAdapter, Sendable {
     state = Mutex(LedgerPasswordsState(memory: memory))
   }
 
+  public var conflictSites: [String] { state.withLock { $0.conflictSites } }
   public var memory: LedgerPasswordsMemory { state.withLock { $0.memory } }
 
   public func finishWrites() async -> Bool {
@@ -322,6 +324,8 @@ public final class LedgerPasswordsAdapter: SyncAdapter, Sendable {
   }
 
   public func applyKeys(_ visible: [(key: String, value: JSONValue)], _ changed: [String], _ base: (String) -> JSONValue?, _ records: ApplyRecords) async throws -> ApplyOutcome {
+    state.withLock { $0.conflictSites = [] }
+    var conflicts = JSMap<String>()
     guard ledgerWritable else { return .failed }
     _ = await state.withLock { $0.writing }.value
     guard let before = try await read() else { return .failed }
@@ -363,7 +367,8 @@ public final class LedgerPasswordsAdapter: SyncAdapter, Sendable {
         } catch {
           guard have != nil, !(error is CancellationError) else { throw error }
           try Task.checkCancellation()
-          if error is PasswordReplacementError { records.rememberReplacement(key, v.s) }
+          if case PasswordReplacementError.uncertain = error { records.rememberReplacement(key, v.s) }
+          if case PasswordReplacementError.differentSavedValues = error { conflicts[key] = v.o }
           ok = false
         }
       } else if have != nil {
@@ -408,6 +413,11 @@ public final class LedgerPasswordsAdapter: SyncAdapter, Sendable {
         }
       }
     }
+    var sites = PasswordConflictSites()
+    for (key, origin) in conflicts where latest.local[key] != nil && !confirmed(latest, key) {
+      sites.insert(origin)
+    }
+    state.withLock { $0.conflictSites = sites.hosts }
     if !records.tracksWrittenKeys && !refused.isEmpty {
       let accepted = OrderedSet(written)
       throw ApplyRefusal(changed.filter { !accepted.contains($0) })

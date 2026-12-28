@@ -131,6 +131,15 @@ final class NativeSyncCycleHost: SyncCycleHost {
   private let memory: NativeSyncAdapterMemory
   private let forced: Bool
   private let ledgerPrefix: String
+  private var passwordProfiles = JSMap<NativeSyncProfile>()
+
+  var passwordConflicts: [(NativeSyncProfile, [String])] {
+    passwordProfiles.compactMap { identity, binding in
+      let sites = legacyAdapters[identity]?.conflictSites ?? sealedAdapters[identity]?.conflictSites ?? []
+      return sites.isEmpty ? nil : (binding, sites.sorted())
+    }
+  }
+
   private var legacyAdapters = JSMap<PasswordsAdapter>()
   private var sealedAdapters = JSMap<LedgerPasswordsAdapter>()
   private var sealedProfiles = JSMap<String>()
@@ -176,6 +185,7 @@ final class NativeSyncCycleHost: SyncCycleHost {
     let forced = self.forced
     let ledgerScope = ledgerPrefix + syncID
     let identity = JSONValue.array([.string(profile), .string(engine), .number(binding.createdAt), .string(ledgerScope)]).text()
+    passwordProfiles[identity] = binding
     if passwordsHost.sealed {
       let adapter = LedgerPasswordsAdapter(
         host: host, profileId: profile, forced: { forced }, ledgerScope: { ledgerScope }, now: now,

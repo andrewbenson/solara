@@ -559,6 +559,8 @@ public final class SyncDriver {
 
   @MainActor fileprivate func installationChanged() {
     guard isDriver else { return }
+    conflictGeneration += 1
+    passwordConflicts = []
     publishDriverPresentation()
     Self.events.send("nativeSyncInstallationChanged", [:])
     Task { await resumeDriver() }
@@ -679,6 +681,16 @@ public final class SyncDriver {
     }
   }
 
+  @MainActor private var passwordConflicts: [(NativeSyncProfile, [String])] = []
+  @MainActor private var conflictGeneration = 0
+
+  @MainActor public static func passwordConflictSites(profile: String, installation: String?) -> [String] {
+    guard let owner = presentationOwner, owner.isDriver, let installation, installation == owner.presentedInstallation,
+      owner.syncSession?.admitsSettings == true, let store = nativeSyncStore(),
+      let match = owner.passwordConflicts.first(where: { $0.0.id.jsEquals(profile) && $0.0.matches(store.state) }) else { return [] }
+    return match.1
+  }
+
   @MainActor private var driverProjection: JSONValue?
   @MainActor private var driverSetup: Double?
   @MainActor private var examinedSealingInstallation: String?
@@ -696,9 +708,12 @@ public final class SyncDriver {
     let setup = doc?.fields["setupAt"]?.number
     if driverSetup != setup || presentedDevice != doc?.device {
       driverSetup = setup
+      passwordConflicts = []
+      conflictGeneration += 1
       driverGeneration += 1
       driverProjection = nil
     }
+    if !enabled || status != nil { passwordConflicts = [] }
     let projection = driverProjection
     let scope = syncSession?.replica.removalScope.map(ScopeState.init(json:))
     var fields = NativeSyncSettingsProjection.fields(doc: doc, projection: projection, scope: scope, store: Self.nativeSyncStore())
@@ -2124,6 +2139,7 @@ public final class SyncDriver {
     }
     let keys = SolaraSyncCore.SyncKeys(entropy: installation.entropy)
     var operation: SyncVault.Operation?
+    let conflictTicket = conflictGeneration
     var failure = NativeSyncDiagnostic.chainFailed
     do {
       return try await session.withOperation(ticket: ticket) {
@@ -2305,6 +2321,9 @@ public final class SyncDriver {
         }
         guard let text = DocumentStore.readDurable("sync.json"), case .admitted(let saved) = LegacySyncMetadata(.contents(text)) else {
           throw NativeSyncCheckpointStorage.Failure.refused
+        }
+        if !retiring, admitted(), self.conflictGeneration == conflictTicket, self.syncSession === session {
+          self.passwordConflicts = ledgerPause == nil ? host.passwordConflicts : []
         }
         return NativeSyncReplica.projection(saved: .object(saved), lastSyncedAt: now, result: result, heldPasswords: replica.adapters.heldPasswords, ledgerPause: ledgerPause)
       }

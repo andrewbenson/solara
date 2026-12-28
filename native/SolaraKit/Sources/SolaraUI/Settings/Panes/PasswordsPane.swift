@@ -12,6 +12,29 @@ public struct SavedPassword: Hashable, Sendable, Identifiable {
   }
 
   public var id: String { "\(origin)|\(username)" }
+  private(set) var copies = 1
+
+  var reviewID: [UInt8] { Array(origin.utf8) + [0] + Array(username.utf8) }
+
+  var reviewLabel: String {
+    let name = username.isEmpty ? "(no username)" : username
+    return copies == 1 ? name : "\(name) · \(copies) saved copies · Opens the first match"
+  }
+
+  static func reviewRows(_ entries: [Self]) -> [Self] {
+    var positions: [[UInt8]: Int] = [:]
+    var rows: [Self] = []
+    for entry in entries {
+      let key = entry.reviewID
+      if let index = positions[key] {
+        rows[index].copies += 1
+      } else {
+        positions[key] = rows.count
+        rows.append(entry)
+      }
+    }
+    return rows
+  }
 }
 
 public struct ImportedCredential: Hashable, Sendable {
@@ -205,7 +228,7 @@ public final class PasswordsPaneModel: SettingsPaneProvider {
 
   func filtered(_ profile: String) -> [SavedPassword] {
     let words = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
-    let all = shownList(profile) ?? []
+    let all = SavedPassword.reviewRows(shownList(profile) ?? [])
     guard !words.isEmpty else { return all }
     return all.filter { saved in
       let haystack = services.searchText([saved.origin, saved.username])
@@ -381,8 +404,8 @@ struct PasswordsSavedSections: View {
       if list != nil && shown.isEmpty {
         SettingRow(title: model.query.isEmpty ? "No saved passwords" : "No passwords match", description: .none)
       } else {
-        ForEach(shown) { saved in
-          PasswordsLinkRow(title: model.services.hostLabel(saved.origin), description: saved.username.isEmpty ? "(no username)" : saved.username) {
+        ForEach(shown, id: \.reviewID) { saved in
+          PasswordsLinkRow(title: model.services.hostLabel(saved.origin), description: saved.reviewLabel) {
             SettingsFavicon(url: saved.origin, profile: profile)
           } action: {
             sheet = .password(saved)

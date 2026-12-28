@@ -106,6 +106,25 @@ struct PasswordsPaneTests {
     return (model, services, store, context)
   }
 
+  @Test func differingCopiesHaveOneReviewTargetPerLogin() {
+    let (model, services, _, _) = Self.fixture()
+    let site = "https://orchard.example"
+    let first = SavedPassword(origin: site, username: "reader")
+    let other = SavedPassword(origin: site, username: "editor")
+    model.listProfile = "default"
+    model.list = [first, other, first]
+    let rows = model.filtered("default")
+    #expect(rows.map(\.username) == ["reader", "editor"])
+    #expect(rows.map(\.copies) == [2, 1])
+    #expect(rows.first?.reviewLabel == "reader · 2 saved copies · Opens the first match")
+    #expect(rows.last?.reviewLabel == "editor")
+    #expect(model.shownList("default")?.count == 3)
+    #expect(model.filtered("work").isEmpty)
+    model.query = "reader"
+    #expect(model.filtered("default").count == 1)
+    #expect(services.passwordCalls.isEmpty)
+  }
+
   @Test func prepareLoadsOnlyTheAutofillToggleNeverThePasswordList() async {
     let (model, services, _, _) = Self.fixture()
     let place = SettingsPlace(pane: .passwords)

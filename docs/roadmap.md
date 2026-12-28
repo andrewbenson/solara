@@ -111,7 +111,7 @@ fixing it.
 | Sync: pins at the same address keep their own keys, and an older view never restores a pin moved to another profile | 0.5.3-nightly.1, reviewed before and after. A Mac on 0.5.2 or older can still remove a twin until it is updated |
 | Sync: pairing and local edits stay bound to the verified sync folder when that folder is replaced | built and reviewed for the next nightly: sync pauses when its folder is swapped. A copy with the same marker and data still passes |
 | An extension closing a window still asks before leaving unsaved work in another profile's tab | 2026-12-27: no longer happens, 20 of 20 closes asked. Found on the way and fixed in 0.5.3-nightly.1: Cancel dropped an empty New Tab |
-| Deleting a profile removes its Touch ID passkeys from the Mac's keychain | planned |
+| Deleting a profile removes its Touch ID passkeys from the Mac's keychain | ✅ already in 0.4.9, unloaded profiles and resetting Default included. Left: see a real passkey go on a Mac with Touch ID |
 | The app refuses an update feed that isn't signed as a whole | left over from 0.5.2, the first stable to serve a signed feed. First rehearse recovering with the same key |
 | Settings says when a synced login can't be updated because its saved copies disagree | in progress: needs the engine to give a reason |
 | GitHub issue #3: clicks land where the pointer is, and the window has a place to drag it by when the address bar is in the sidebar | 0.5.3-nightly.1: clicks while the toolbar, sidebar or sharing bar moves landed 10 to 41 px off, now on target. Left: a place to drag the window by, for the owner to choose |

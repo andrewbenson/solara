@@ -317,6 +317,7 @@ final class ShellHost {
       guard let self, !self.layoutStopped, let window = self.shell.window else { return }
       WindowCaptionLayout.refresh(in: window)
     }
+    shell.onMarginMouseDown = { event in SidebarShellColumn.blankMouseDown(event) }
     profilePager = NativeProfilePager.start(shell)
     shell.queueResize = { [weak self] in
       guard let self, self.ownsNativeLayout, self.lastLayoutInput != nil, !self.layoutStopped,

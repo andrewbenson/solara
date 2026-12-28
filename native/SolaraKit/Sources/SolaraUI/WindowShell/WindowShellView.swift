@@ -28,6 +28,7 @@ public final class WindowShellView: FrameLayoutView {
   public var onLightsLayout: (() -> Void)?
   public var onCaptionLayout: (() -> Void)?
   public var onDetach: (() -> Void)?
+  public var onMarginMouseDown: (NSEvent) -> Void = { event in event.window?.performDrag(with: event) }
   public var onWindow: ((NSWindow?) -> Void)?
   public var onSidePanelChange: ((CGFloat) -> Void)?
   public var onSidePanelSettle: ((CGFloat) -> Void)?
@@ -597,7 +598,30 @@ public final class WindowShellView: FrameLayoutView {
     if fullScreenRevealEnabled, fullScreenStripOffset > 0 { return fullScreenStripHit(at: convert(point, from: superview)) }
     let hit = super.hitTest(point)
     if let hit, let toolbar = toolbarHit(over: hit, at: convert(point, from: superview)) { return toolbar }
+    if hit === self || hit == nil, marginCanDrag(convert(point, from: superview)) { return self }
     return hit === self ? nil : hit
+  }
+
+  private func marginCanDrag(_ point: CGPoint) -> Bool {
+    guard input.addressBarInSidebar, !input.topTabs, !input.fullscreen, !input.windowFullscreen,
+      !modalShown, !layoutStopped, !input.peeking, railFraction == 0,
+      bounds.insetBy(dx: 3, dy: 3).contains(point) else { return false }
+    let card = frames.card
+    if point.x >= card.minX, point.x < card.maxX {
+      return point.y >= card.minY - ShellMetrics.cardTop && point.y < card.minY
+    }
+    guard point.y >= card.minY, point.y < card.maxY else { return false }
+    return (card.minX <= 8 && point.x < card.minX) || (bounds.maxX - card.maxX <= 8 && point.x >= card.maxX)
+  }
+
+  public override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+    guard let event else { return false }
+    return marginCanDrag(convert(event.locationInWindow, from: nil))
+  }
+
+  public override func mouseDown(with event: NSEvent) {
+    guard marginCanDrag(convert(event.locationInWindow, from: nil)) else { return super.mouseDown(with: event) }
+    onMarginMouseDown(event)
   }
 
   private func toolbarHit(over hit: NSView, at point: NSPoint) -> NSView? {

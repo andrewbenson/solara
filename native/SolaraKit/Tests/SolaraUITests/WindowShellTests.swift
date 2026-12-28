@@ -322,6 +322,53 @@ struct WindowShellViewTests {
     #expect(shell.hitTest(NSPoint(x: 500, y: 400)) == nil)
   }
 
+  @Test func theMarginAroundThePageDragsTheWindowOnlyWithTheAddressBarInTheSidebar() {
+    for dock in [0.0, 1.0] {
+      let shell = WindowShellView(windowId: "margin")
+      shell.frame = CGRect(x: 0, y: 0, width: 1000, height: 700)
+      shell.update { $0.dock = dock; $0.addressBarInSidebar = true }
+      shell.layoutSubtreeIfNeeded()
+      let card = shell.frames.card
+      let above = NSPoint(x: card.midX, y: card.minY - 1)
+      let beside = NSPoint(x: card.maxX + 1, y: card.midY)
+      #expect(shell.hitTest(above) === shell)
+      #expect(shell.hitTest(beside) === shell)
+      #expect(shell.hitTest(NSPoint(x: card.midX, y: card.minY + 2)) !== shell)
+      #expect(shell.hitTest(NSPoint(x: shell.bounds.maxX - 1, y: card.midY)) !== shell)
+      shell.setModal("sheet", shown: true)
+      #expect(shell.hitTest(above) !== shell)
+      shell.setModal("sheet", shown: false)
+      shell.update { $0.windowFullscreen = true }
+      #expect(shell.hitTest(above) !== shell)
+      shell.update { $0.windowFullscreen = false; $0.addressBarInSidebar = false }
+      #expect(shell.hitTest(above) !== shell)
+    }
+  }
+
+  @Test func onlyPressesInTheMarginReachTheWindowDrag() throws {
+    let shell = WindowShellView(windowId: "margin")
+    let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1000, height: 700), styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: true)
+    window.contentView = shell
+    shell.update { $0.dock = 1; $0.addressBarInSidebar = true }
+    shell.layoutSubtreeIfNeeded()
+    var presses = 0
+    shell.onMarginMouseDown = { _ in presses += 1 }
+    let card = shell.frames.card
+    func press(_ point: CGPoint) throws -> NSEvent {
+      try #require(NSEvent.mouseEvent(
+        with: .leftMouseDown, location: shell.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+    let page = try press(CGPoint(x: card.midX, y: card.midY))
+    shell.mouseDown(with: page)
+    #expect(presses == 0)
+    #expect(!shell.acceptsFirstMouse(for: page))
+    let margin = try press(CGPoint(x: card.midX, y: card.minY - 1))
+    shell.mouseDown(with: margin)
+    #expect(presses == 1)
+    #expect(shell.acceptsFirstMouse(for: margin))
+  }
+
   @Test func hiddenSidebarNavigationStopsDrawingWhenTheSidebarReturns() {
     let shell = WindowShellView(windowId: "navigation")
     shell.frame = CGRect(x: 0, y: 0, width: 1000, height: 700)

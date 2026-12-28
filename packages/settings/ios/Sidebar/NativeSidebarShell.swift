@@ -389,7 +389,7 @@ final class SidebarShellColumn: NSView, DevDropDestination, NSSpringLoadingDesti
     }
   }
 
-  private static func blankMouseDown(_ event: NSEvent) {
+  static func blankMouseDown(_ event: NSEvent) {
     guard let window = event.window else { return }
     var key = NSApp.keyWindow
     while let k = key, k !== window { key = k.parent }

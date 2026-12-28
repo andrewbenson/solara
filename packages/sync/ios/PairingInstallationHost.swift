@@ -30,6 +30,15 @@ final class PairingInstallationHost: PairingInstallationHosting {
   private let legacyAcknowledgements: () -> Bool
   private let io: PairingDurableIO
   private let lock = NSRecursiveLock()
+  private var chainLocations: [String: String] = [:]
+
+  func bindVerifiedChain(_ operation: SyncVault.Operation) throws {
+    lock.lock()
+    defer { lock.unlock() }
+    try operation.verify()
+    guard let location = operation.location else { throw Failure.unavailable }
+    chainLocations[operation.cid.path] = location.chain
+  }
   private var initializedCallbacks: [(Bool) -> Void] = []
   private var readyCallbacks: [(Bool) -> Void] = []
   var onState: ((PairingJoinState) -> Void)?
@@ -252,15 +261,26 @@ final class PairingInstallationHost: PairingInstallationHosting {
     var info = stat()
     guard fstat(fd, &info) == 0, Data("\(info.st_dev):\(info.st_ino)".utf8) == identity else { throw Failure.invalid }
     let chain = openat(fd, cid, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-    if chain >= 0 { close(chain) }
-    else {
+    let directory: URL
+    let descriptor: Int32
+    if chain >= 0 {
+      directory = folder
+      descriptor = chain
+    } else {
       guard let container = containerForLegacy(folder, cid) else { throw Failure.unavailable }
       let relocated = open(container.appendingPathComponent(cid, isDirectory: true).path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
       guard relocated >= 0 else { throw Failure.unavailable }
-      close(relocated)
-      try accounting.validatePlacement(pairingFolder: container)
+      directory = container
+      descriptor = relocated
     }
+    defer { close(descriptor) }
+    let path = directory.appendingPathComponent(cid).path
+    guard fstat(descriptor, &info) == 0 else { throw Failure.unavailable }
+    let current = "\(info.st_dev):\(info.st_ino)"
+    if let prior = chainLocations[path], prior != current { throw Failure.unavailable }
+    if directory != folder { try accounting.validatePlacement(pairingFolder: directory) }
     try accounting.validatePlacement(pairingFolder: folder)
+    chainLocations[path] = current
   }
   private func root(_ record: Record) throws -> Data {
     guard try stop() <= record.stopGeneration else { throw Failure.stopped }
@@ -434,6 +454,7 @@ final class PairingInstallationHost: PairingInstallationHosting {
   func finishStop() {
     lock.lock()
     defer { lock.unlock() }
+    chainLocations.removeAll()
     initializedCallbacks.removeAll()
     readyCallbacks.removeAll()
   }

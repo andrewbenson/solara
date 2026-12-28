@@ -263,7 +263,7 @@ public struct SyncFolderMove: Sendable {
     Data(keys.tag("icloud-move/\(name)").utf8)
   }
 
-  private func hasMarker(_ name: String, in folder: URL) throws -> Bool {
+  func hasMarker(_ name: String, in folder: URL) throws -> Bool {
     let url = marker(name, in: folder)
     if kind(url) == nil && !SyncFolderLocations.isPlaceholder(url) { return false }
     guard try read(url) == markerBytes(name) else { throw Failure.collision }

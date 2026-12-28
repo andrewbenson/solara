@@ -635,3 +635,25 @@ final class PairingInstallationHostTests: XCTestCase {
     XCTAssertEqual(PairingInstallationHost.priorState("😀"), "2:1kdnhdk")
   }
 }
+
+extension PairingInstallationHostTests {
+  func testPairingReplacementAroundInitialization() throws {
+    for chainOnly in [false, true] {
+      let f = try Fixture()
+      try f.admit()
+      let dto = try f.dto()
+      try f.document(dto)
+      let transaction = try XCTUnwrap(dto["transaction"] as? String)
+      _ = try f.host.readInstallation(dto)
+      let current = chainOnly ? f.folder.appendingPathComponent(f.installation.cid) : f.folder
+      let old = f.root.appendingPathComponent("original")
+      try FileManager.default.moveItem(at: current, to: old)
+      try FileManager.default.copyItem(at: old, to: current)
+      XCTAssertThrowsError(try f.host.acknowledgeInitialization(transaction: transaction, generation: 1), "chainOnly=\(chainOnly)")
+      XCTAssertThrowsError(try f.host.readInstallation(dto), "chainOnly=\(chainOnly)")
+      try FileManager.default.removeItem(at: current)
+      try FileManager.default.moveItem(at: old, to: current)
+      try f.host.acknowledgeInitialization(transaction: transaction, generation: 1)
+    }
+  }
+}

@@ -357,6 +357,8 @@ private final class NativeCycle {
   }
 
   func run() async throws -> SyncCycleReplay {
+    let folder = transport as? NativeSyncFolderTransport
+    try folder?.operation.verify()
     var waiting = OrderedSet(snapshot.waitingForEngines.filter { !snapshot.loadedEngines.contains(JSKey($0)) })
     let app = scopes["app"] ?? ScopeState()
     if scopes["app"] == nil {
@@ -378,6 +380,7 @@ private final class NativeCycle {
     if !snapshot.retiring, !snapshot.joining, app.unknown["folderPullScan"] == nil { try linkProfiles(app) }
     let appProgress = try await runScope("app", state: app, adapters: appAdapters(app), retiring: snapshot.retiring)
     try Task.checkCancellation()
+    try folder?.operation.verify()
     if appProgress != .deferred, app.joined {
       do {
         try linkProfiles(app)
@@ -389,7 +392,6 @@ private final class NativeCycle {
     if appProgress != .deferred { confirmThemes(app) }
 
     var pending = app.pending
-    let folder = transport as? NativeSyncFolderTransport
     let ordered = folder?.scanMemory.orderedProfiles(links.keys) ?? links.keys
     for id in ordered {
       guard let link = links[id] else { continue }

@@ -512,7 +512,7 @@ public final class SyncDriver {
       return account
   }
 
-  fileprivate static func enterPhrase(account: String, text: String, folder: String, beforeSave: (String, Data) throws -> Void = { _, _ in }) throws -> [String: Any] {
+  fileprivate static func enterPhrase(account: String, text: String, folder: String, installationFolder: String, beforeSave: (String, Data) throws -> Void = { _, _ in }) throws -> [String: Any] {
       guard !SolaraCoreHost.safeMode else { return ["error": "safe mode"] }
       let entropy: Data
       do {
@@ -542,7 +542,7 @@ public final class SyncDriver {
     if !vault.chainExists() {
       return ["error": SyncFolder.hasSyncData(folderURL) ? "mismatch" : "noData"]
     }
-    Self.rememberDeleteTarget(vault, account: account)
+    Self.rememberDeleteTarget(vault, account: account, folder: installationFolder)
       try beforeSave(account, entropy)
       guard Self.keyStore.save(entropy, account: account) else { return ["error": "keychain"] }
       if Self.nativeInstallationEnabled { Self.nativeSyncBoundary(directory: Self.pairingDataDirectory)("installationKey") }
@@ -741,7 +741,7 @@ public final class SyncDriver {
       publishDriverPresentation(status: "unavailable", error: Self.localRecoveryMessage)
       outcome = "retry"
     case "unavailable":
-      publishDriverPresentation(status: "offline")
+      publishDriverPresentation(status: "offline", error: "Solara can’t verify the sync folder. Check that the original drive is connected or the folder is downloaded. Solara will retry automatically.")
       outcome = "retry"
     case "pairing-offline":
       publishDriverPresentation(status: "offline", error: "Waiting for the synced default profile and its required data.")
@@ -1103,7 +1103,7 @@ public final class SyncDriver {
       else { return false }
       let pairing = try await nativePairing(doc)
       try requireNativeSync(admitted)
-      try pairing.complete(doc, transaction: transaction, generation: generation)
+      try await NativeSyncPairing.onWorker { try pairing.complete(doc, transaction: transaction, generation: generation) }
       return true
     } catch { return false }
   }
@@ -1178,7 +1178,7 @@ public final class SyncDriver {
       PairingServices.shared.invalidate("rekey")
       let target = doc.enabled ? doc.fields["icloudMovedFolder"]?.string ?? doc.folder ?? folder : folder
       let result = try await NativeSyncPairing.onWorker {
-        try Self.enterPhrase(account: account, text: phrase, folder: target) { _, entropy in
+        try Self.enterPhrase(account: account, text: phrase, folder: target, installationFolder: doc.enabled ? doc.folder ?? target : target) { _, entropy in
           try requireNativeSync(admitted)
           if !doc.enabled {
             let container = target != Self.legacySyncFolder.path && Self.syncLocations().container?.path == target
@@ -1319,6 +1319,9 @@ public final class SyncDriver {
       let selected = locations.isLegacy(url) && prior.fields["customSyncFolder"] != true && (try? move.route()) == .container
         ? locations.container ?? url : url
       let vault = SyncVault(folder: selected, keys: keys)
+      guard let original = prior.folder, let target = recordedDeleteTarget(account: device),
+        (try? vault.verifyChain(previous: target, folder: original, requireApp: true, admitted: current)) != nil
+      else { return }
       let publisher = SyncKeys.newFileId()
       let at = Date().timeIntervalSince1970 * 1000
       let clock = Clock(device: publisher, last: prior.fields["clock"]?.string, now: { at })
@@ -1574,6 +1577,25 @@ public final class SyncDriver {
     let target = SyncVault.DeleteTarget(folder: folder ?? found.folder, tag: found.tag, identity: found.identity)
     do { try PairingPOSIXDurableIO().createExclusive(JSONEncoder().encode(target), at: file) }
     catch { NativeSyncDiagnostic.identitySaveFailed.log(type: .error) }
+  }
+
+  static func verifiedOperation(_ vault: SyncVault, account: String, folder: String, requireApp: Bool,
+    admitted: () -> Bool
+  ) throws -> SyncVault.Operation {
+    do {
+      let previous = recordedDeleteTarget(account: account)
+      if previous == nil, let file = deleteRecordFile(account: account), FileManager.default.fileExists(atPath: file.path) {
+        throw SyncVault.Operation.Unavailable()
+      }
+      try vault.verifyChain(previous: previous, folder: folder, requireApp: requireApp, admitted: admitted)
+      recordLiveIdentities(vault, account: account, folder: folder, admitted: { admitted() && vault.operation.current })
+      guard let saved = recordedDeleteTarget(account: account) else { throw SyncVault.Operation.Unavailable() }
+      if saved != previous {
+        try vault.verifyChain(previous: saved, folder: folder, requireApp: false, admitted: admitted)
+      }
+      try vault.operation.verify()
+      return vault.operation
+    } catch { throw SyncVault.Operation.Unavailable() }
   }
 
   static func recordLiveIdentities(_ vault: SyncVault, account: String, folder: String, admitted: () -> Bool) {
@@ -1924,6 +1946,10 @@ public final class SyncDriver {
         }
         if status == "ready" { nativeReadyTransaction = doc.fields["joinTransaction"]?.string }
         return JSONValue.object(["status": .string("pairing-\(status)")]).text()
+      } catch is SyncVault.Operation.Unavailable {
+        return JSONValue.object(["status": "unavailable"]).text()
+      } catch PairingInstallationHost.Failure.unavailable {
+        return JSONValue.object(["status": "unavailable"]).text()
       } catch {
         NativeSyncDiagnostic.replicaFailed.log(type: .error)
         return JSONValue.object(["status": "pairing-stalled"]).text()
@@ -2097,6 +2123,7 @@ public final class SyncDriver {
       permit.admitted && storeFence() && installation.admitted()
     }
     let keys = SolaraSyncCore.SyncKeys(entropy: installation.entropy)
+    var operation: SyncVault.Operation?
     var failure = NativeSyncDiagnostic.chainFailed
     do {
       return try await session.withOperation(ticket: ticket) {
@@ -2107,13 +2134,22 @@ public final class SyncDriver {
           try await Task.sleep(for: .milliseconds(6500))
         }
         #endif
-        if !retiring, initialMetadata["icloudMovedFolder"] == nil, initialMetadata["icloudContainerFolder"] != true {
-          try await NativeSyncPairing.onWorker {
-            let vault = SyncVault(folder: URL(fileURLWithPath: folder, isDirectory: true), keys: SyncKeys(entropy: installation.entropy))
-            if Self.recordedDeleteTarget(account: device) == nil { try? vault.adoptLegacyChainIdentity(admitted: installationAdmitted) }
-            Self.recordLiveIdentities(vault, account: device, folder: folder, admitted: installationAdmitted)
-          }
+        let transportFolder = initialMetadata["icloudMovedFolder"]?.string.flatMap(NativeWireKeys.decode) ?? folder
+        let replica = session.replica
+        let previous = replica.transportLocation
+        let verified = try await NativeSyncPairing.onWorker { () -> SyncVault.Operation? in
+          let vault = SyncVault(folder: URL(fileURLWithPath: transportFolder, isDirectory: true), keys: SyncKeys(entropy: installation.entropy))
+          guard vault.chainExists() else { return nil }
+          return try Self.verifiedOperation(vault, account: device, folder: folder,
+            requireApp: previous != vault.operation.location && initialMetadata["lastSyncedAt"]?.number != nil,
+            admitted: installationAdmitted)
         }
+        guard let verified else {
+          replica.discardTransport()
+          return JSONValue.object(["status": initialMetadata["v"] == 2 ? "unavailable" : "missing"]).text()
+        }
+        operation = verified
+        let active: @Sendable () -> Bool = { installationAdmitted() && (Thread.isMainThread ? !verified.invalidated : verified.current) }
         failure = .recoveryFailed
         let ledger = NativeSyncPasswords.readLedgerDocument(directory.appendingPathComponent("sync-pw-ledger.json"))
         let ledgerState = SolaraSync.readLedgerDocument(ledger)
@@ -2122,7 +2158,7 @@ public final class SyncDriver {
           return JSONValue.object(["status": "local-recovery-refused"]).text()
         }
         if !Self.sealed.latched {
-          let probe = try NativeSyncCheckpointStorage(directory: directory, keys: keys, admitted: installationAdmitted)
+          let probe = try NativeSyncCheckpointStorage(directory: directory, keys: keys, admitted: active)
           try await probe.recoverReplicaSealing(latched: Self.sealed.latched, latch: { Self.sealed.latch() })
           let setup = Self.installationIdentity(initialMetadata)
           if !Self.sealed.latched, examinedSealingInstallation != setup {
@@ -2136,24 +2172,25 @@ public final class SyncDriver {
         guard let text = DocumentStore.readDurable("sync.json"),
           case .admitted(let metadata) = LegacySyncMetadata(.contents(text)),
           Self.installationIdentity(metadata) == Self.installationIdentity(initialMetadata),
-          metadata["folder"] == initialMetadata["folder"]
+          metadata["folder"] == initialMetadata["folder"], metadata["icloudMovedFolder"] == initialMetadata["icloudMovedFolder"]
         else { throw SyncSession.Failure.interrupted }
 
         let sealed = Self.sealed.latched
-        let admitted: @Sendable () -> Bool = { installationAdmitted() && Self.sealed.latched == sealed }
+        let admitted: @Sendable () -> Bool = { active() && Self.sealed.latched == sealed }
         let anchor = OSAllocatedUnfairLock<(@Sendable () -> Bool)?>(initialState: nil)
         let setupAt = metadata["setupAt"]?.number ?? 0
         let prefix = "\(folder)\n\(device)@\(JSONValue.number(setupAt).text())\n"
-        let replica = session.replica
         replica.bind(prefix)
-        let transportFolder = metadata["icloudMovedFolder"]?.string.flatMap(NativeWireKeys.decode) ?? folder
-        replica.bindTransport(transportFolder)
+        replica.bindTransport(verified.location)
         let watchdog = SyncSession.replicaWatchdogMilliseconds
-        let transport = NativeSyncFolderTransport(
-          folder: URL(fileURLWithPath: transportFolder, isDirectory: true), keys: keys, sealedPasswords: sealed, admitted: admitted,
-          scanBudget: retiring ? nil : .milliseconds(min(8_000, watchdog / 8)),
-          cycleDeadline: retiring ? nil : ContinuousClock.now.advanced(by: .milliseconds(watchdog / 2)),
-          scanMemory: replica.scans)
+        let scans = replica.scans
+        let transport = try await NativeSyncPairing.onWorker {
+          NativeSyncFolderTransport(
+            folder: URL(fileURLWithPath: transportFolder, isDirectory: true), keys: keys, sealedPasswords: sealed, admitted: admitted,
+            verifyFolder: { try verified.verify() }, scanBudget: retiring ? nil : .milliseconds(min(8_000, watchdog / 8)),
+            cycleDeadline: retiring ? nil : ContinuousClock.now.advanced(by: .milliseconds(watchdog / 2)),
+            scanMemory: scans)
+        }
         let durable = NativeSyncApplyFence(admitted: admitted)
         guard let host = makeNativeCycleHost(
           device: device, ledgerPrefix: prefix, forced: forced, memory: replica.adapters, intents: replica.intents,
@@ -2165,7 +2202,7 @@ public final class SyncDriver {
 
         let storage = try NativeSyncCheckpointStorage(
           directory: directory, keys: keys, admitted: admitted,
-          pruningIsAnchored: { anchor.withLock { $0?() == true } },
+          pruningIsAnchored: { (try? verified.verify()) != nil && anchor.withLock { $0?() == true } },
           boundary: Self.nativeSyncBoundary(directory: directory))
         let now = (Date().timeIntervalSince1970 * 1000).rounded(.down)
         failure = .recoveryFailed
@@ -2210,12 +2247,6 @@ public final class SyncDriver {
           NativeSyncDiagnostic.chainRefused.log()
           return JSONValue.object(["status": .string(status)]).text()
         }
-        if !retiring, transportFolder != folder || metadata["icloudContainerFolder"] == true {
-          try await NativeSyncPairing.onWorker {
-            let vault = SyncVault(folder: URL(fileURLWithPath: transportFolder, isDirectory: true), keys: SyncKeys(entropy: installation.entropy))
-            Self.recordLiveIdentities(vault, account: device, folder: folder, admitted: admitted)
-          }
-        }
         let local = host.store.state
         let profiles = local.profiles.values.filter { !Ids.isIncognitoProfile($0.id) }
         let engines = Set(profiles.map { local.engineProfile($0.id) }.filter { services.engineLoaded($0) }.map(JSKey.init))
@@ -2254,6 +2285,7 @@ public final class SyncDriver {
         anchor.withLock { $0 = fence }
         let pruning = recovery.journal.filter { scope, _ in result.recoveryMemory?.canPrune(scope: scope) == true }
         failure = .checkpointFailed
+        try await NativeSyncPairing.onWorker { try verified.verify() }
         let generation = try await admission.checkpoint.save(document: document, pruning: pruning)
         try requireNativeSync(admitted)
         _ = try? await storage.removeObsoleteDeltas(recovery: recovery, checkpoint: generation)
@@ -2277,6 +2309,10 @@ public final class SyncDriver {
         return NativeSyncReplica.projection(saved: .object(saved), lastSyncedAt: now, result: result, heldPasswords: replica.adapters.heldPasswords, ledgerPause: ledgerPause)
       }
     } catch {
+      if error is SyncVault.Operation.Unavailable || operation?.invalidated == true {
+        session.replica.discardTransport()
+        return JSONValue.object(["status": "unavailable"]).text()
+      }
       failure.log(type: .error)
       if installationAdmitted(), !Task.isCancelled, failure == .recoveryFailed {
         return JSONValue.object(["status": "local-recovery-refused"]).text()

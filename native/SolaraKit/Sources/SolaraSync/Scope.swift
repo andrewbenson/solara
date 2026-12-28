@@ -621,6 +621,7 @@ public func flush(_ state: ScopeState, _ transport: SyncTransport, _ scope: Stri
       id = options.nativeJournal == nil ? received : BookmarkString.encode(received)
     }
     try Task.checkCancellation()
+    try (transport as? NativeSyncFolderTransport)?.operation.verify()
     if let id, state.files[id]?.fingerprint == nil {
       state.files[id] = FileMeta(d: file.device, k: .log, s: file.seq, at: file.at)
     }
@@ -936,7 +937,7 @@ private func finishPull(_ state: ScopeState, present ids: [String], pending: [St
 func applyAdapter(
   _ state: ScopeState, _ adapter: SyncAdapter, _ keys: OrderedSet<String>, _ now: Double, _ horizon: Double, _ writtenKeysOnly: Bool,
   _ beforeApply: (([String]) -> Void)?, scope: String = "", durableApply: SyncDurableApply? = nil,
-  normalizeWritten: Bool = false, recoveryBase: ((String) -> String?)? = nil
+  operation: SyncVault.Operation? = nil, normalizeWritten: Bool = false, recoveryBase: ((String) -> String?)? = nil
 ) async -> [String] {
   let mine = keys.elements.filter { $0.jsStartsWith(adapter.prefix) }
   if mine.isEmpty { return mine }
@@ -957,6 +958,7 @@ func applyAdapter(
   var refused = Set<JSKey>()
   do {
     let apply = {
+      try operation?.verify()
       let outcome = try await adapter.applyKeys(view, mine, { key in
         BookmarkWire.base(state.base[key] ?? effectiveBase[key], enabled: state.bookmarkWire)
       }, records)
@@ -1068,6 +1070,7 @@ public func compact(
     throw error
   }
   try Task.checkCancellation()
+  try (transport as? NativeSyncFolderTransport)?.operation.verify()
   guard !receipt.isEmpty else { throw SyncError(description: "Missing sync snapshot receipt") }
   let id = options.nativeJournal == nil ? receipt : BookmarkString.encode(receipt)
   state.records = records
@@ -1127,6 +1130,7 @@ public func syncScope(
     return CycleResult(published: published, changed: 0, pending: state.pending, compacted: false, scanDeferred: true)
   }
   try Task.checkCancellation()
+  try folder?.operation.verify()
   try options.didPull?()
   let trackWireRefusals = options.nativeJournal != nil
   var refusals = OrderedSet(trackWireRefusals ? state.unknown["wireRefusals"]?.array?.compactMap(\.string) ?? [] : [])
@@ -1164,7 +1168,7 @@ public func syncScope(
     let normalizeWritten = options.legacyNativeWorkspaceOutcomes && !nativePinPrefixes.contains(JSKey(adapter.prefix))
     let left = await applyAdapter(
       state, adapter, keys, now(), 2 * options.tombstoneTTL, options.writtenKeysOnly, options.beforeApply,
-      scope: scope, durableApply: options.durableApply, normalizeWritten: normalizeWritten,
+      scope: scope, durableApply: options.durableApply, operation: folder?.operation, normalizeWritten: normalizeWritten,
       recoveryBase: options.recoveryBase.map { recover in { recover($0, adapter.prefix) } })
     try Task.checkCancellation()
     unapplied += left
@@ -1175,6 +1179,7 @@ public func syncScope(
       }
     }
   }
+  try folder?.operation.verify()
   state.unapplied = unapplied + keys.elements.filter { key in !adapters.contains { key.jsStartsWith($0.prefix) } }
   if state.awaitRemote != true || state.seen.keys.contains(where: { $0 != device }) {
     state.joined = true

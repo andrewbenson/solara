@@ -124,6 +124,7 @@ public actor NativeSyncFolderTransport: SyncTransport {
   }
 
   private let vault: SyncVault
+  nonisolated let operation: SyncVault.Operation
   private let keys: SyncKeys
   private let sealedPasswords: Bool
   private let admitted: @Sendable () -> Bool
@@ -139,12 +140,15 @@ public actor NativeSyncFolderTransport: SyncTransport {
 
   public init(
     folder: URL, keys: SyncKeys, sealedPasswords: Bool, admitted: @escaping @Sendable () -> Bool = { true },
+    verifyFolder: @escaping @Sendable () throws -> Void = {},
     scanBudget: Duration? = nil, cycleDeadline: ContinuousClock.Instant? = nil,
     scanMemory: NativeSyncScanMemory = NativeSyncScanMemory(),
     scanShouldYield: (@Sendable (ContinuousClock.Instant) -> Bool)? = nil
   ) {
 
-    vault = SyncVault(folder: folder, keys: keys)
+    let binding = SyncVault.Operation(folder: folder, keys: keys, verifyOwner: verifyFolder)
+    self.operation = binding
+    vault = SyncVault(folder: folder, keys: keys, operation: binding)
     self.keys = keys
     self.sealedPasswords = sealedPasswords
     self.admitted = admitted
@@ -188,13 +192,21 @@ public actor NativeSyncFolderTransport: SyncTransport {
   func checkAdmission() throws {
     try Task.checkCancellation()
     guard admitted() else { throw CancellationError() }
+    try checkLocation()
+  }
+
+  private func checkLocation() throws {
+    guard operation.current else { throw SyncVault.Operation.Unavailable() }
   }
 
   public func chainStatus() throws -> String {
-    try checkAdmission()
+    try Task.checkCancellation()
+    guard admitted() else { throw CancellationError() }
     let values = try? vault.folder.resourceValues(forKeys: [.isDirectoryKey])
     guard values?.isDirectory == true else { return "unavailable" }
     let present = vault.chainExists()
+    if !present && operation.location == nil { return "missing" }
+    try operation.verify()
     try checkAdmission()
     return present ? "ok" : "missing"
   }
@@ -225,6 +237,7 @@ public actor NativeSyncFolderTransport: SyncTransport {
         files.append((file.id, payload))
       }
     }
+    try checkAdmission()
     return Listing(files: files, pending: raw.pending, damaged: damaged, present: raw.present)
   }
 
@@ -238,7 +251,9 @@ public actor NativeSyncFolderTransport: SyncTransport {
   func inventory(_ scope: String) throws -> [SyncVault.Entry] {
     try checkAdmission()
     do {
-      return try autoreleasepool { try vault.entriesFromExistingChain(scope) }
+      let entries = try autoreleasepool { try vault.entriesFromExistingChain(scope) }
+      try checkLocation()
+      return entries
     } catch {
       throw NativeSyncJournal.Failure.inconclusiveListing
     }
@@ -246,12 +261,14 @@ public actor NativeSyncFolderTransport: SyncTransport {
 
   func receiptAvailable(_ scope: String, _ entry: SyncVault.Entry) throws -> Bool {
     try checkAdmission()
-    return vault.receiptAvailable(entry, scope: scope)
+    let result: Bool = vault.receiptAvailable(entry, scope: scope)
+    try checkLocation()
+    return result
   }
 
   func readReplica(_ scope: String, _ entry: SyncVault.Entry, requestDownload: Bool) throws -> ReplicaRead {
     try checkAdmission()
-    return autoreleasepool {
+    let result: ReplicaRead = autoreleasepool {
       switch vault.readEntry(entry, scope: scope, requestDownload: requestDownload) {
       case .pending: return .pending
       case .notDownloaded: return .notDownloaded
@@ -267,6 +284,8 @@ public actor NativeSyncFolderTransport: SyncTransport {
         return .file(converted)
       }
     }
+    try checkLocation()
+    return result
   }
 
   private func hasPasswordRecords(_ file: JSONValue) -> Bool {
@@ -278,7 +297,9 @@ public actor NativeSyncFolderTransport: SyncTransport {
 
   func firstPruneWitness(_ scope: String, candidates: [(id: String, fingerprint: String)]) throws -> String? {
     try checkAdmission()
-    return vault.firstPruneWitness(scope: scope, candidates: candidates)
+    let result: String? = vault.firstPruneWitness(scope: scope, candidates: candidates)
+    try checkLocation()
+    return result
   }
 
   func prune(_ scope: String, snapshot: String, version: String, targets: [(id: String, fingerprint: String)], before: Double,
@@ -292,7 +313,8 @@ public actor NativeSyncFolderTransport: SyncTransport {
   }
 
   public func write(_ scope: String, _ payload: String) throws -> String {
-    try checkAdmission()
+    do { try checkAdmission() }
+    catch is SyncVault.Operation.Unavailable { throw Failure.writeRefused }
     guard let file = try? JSONValue.parseBookmark(payload, strictSyntax: true), admissibleReplicaFile(file) else {
       throw Failure.writeRefused
     }

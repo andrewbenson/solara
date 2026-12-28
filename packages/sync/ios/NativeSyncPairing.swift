@@ -185,7 +185,31 @@ struct NativeSyncPairing {
     }
   }
 
+  private func bound(to doc: NativeSyncInstallationDocument) throws -> NativeSyncPairing {
+    guard let device = doc.device, let folder = doc.folder else { throw PairingInstallationHost.Failure.invalid }
+    let routed = doc.fields["icloudMovedFolder"]?.string ?? folder
+    let vault = SyncVault(folder: URL(fileURLWithPath: routed, isDirectory: true), keys: keys)
+    let operation = try SyncDriver.verifiedOperation(vault, account: device, folder: folder, requireApp: true, admitted: admitted)
+    try host.bindVerifiedChain(operation)
+    return NativeSyncPairing(host: host, store: store, entropy: entropy, sealed: sealed,
+      admitted: { admitted() && (Thread.isMainThread ? !operation.invalidated : (try? operation.verify()) != nil) }, boundary: boundary)
+  }
+
   @MainActor func run(_ starting: NativeSyncInstallationDocument) async throws -> String {
+    let pairing = try await Self.onWorker { try bound(to: starting) }
+    do {
+      let status = try await pairing.runBound(starting)
+      guard try await Self.onWorker({ pairing.admitted() }) else { throw SyncVault.Operation.Unavailable() }
+      return status
+    } catch {
+      if !pairing.admitted() || error as? PairingInstallationHost.Failure == .unavailable {
+        throw SyncVault.Operation.Unavailable()
+      }
+      throw error
+    }
+  }
+
+  @MainActor private func runBound(_ starting: NativeSyncInstallationDocument) async throws -> String {
     var doc = starting
     guard let transaction = doc.fields["joinTransaction"]?.string,
       let generation = doc.fields["bootstrap"]?["generation"]?.number,
@@ -214,13 +238,11 @@ struct NativeSyncPairing {
     let now = (Date().timeIntervalSince1970 * 1000).rounded(.down)
     let clock = Clock(device: device, last: doc.fields["clock"]?.string, now: { now })
     let transportFolder = doc.fields["icloudMovedFolder"]?.string ?? folder
-    let transport = NativeSyncFolderTransport(folder: URL(fileURLWithPath: transportFolder, isDirectory: true),
-      keys: SolaraSyncCore.SyncKeys(entropy: entropy), sealedPasswords: sealed, admitted: admitted)
-    guard try await transport.chainStatus() == "ok" else { return "offline" }
-    try await Self.onWorker {
-      let vault = SyncVault(folder: URL(fileURLWithPath: transportFolder, isDirectory: true), keys: keys)
-      SyncDriver.recordLiveIdentities(vault, account: device, folder: folder, admitted: admitted)
+    let transport = try await Self.onWorker {
+      NativeSyncFolderTransport(folder: URL(fileURLWithPath: transportFolder, isDirectory: true),
+        keys: SolaraSyncCore.SyncKeys(entropy: entropy), sealedPasswords: sealed, admitted: admitted)
     }
+    guard try await transport.chainStatus() == "ok" else { return "offline" }
     let before = app.json
     try await PairingBindingPlan.read(app, transport: transport, clock: clock, now: now)
     try requireNativeSync(admitted)
@@ -229,18 +251,19 @@ struct NativeSyncPairing {
 
     var existingLinks = replica["plan"]?["links"]?.object ?? [:]
     for (id, link) in doc.fields["profiles"]?.object ?? [:] { existingLinks[id] = link }
+    try requireNativeSync(admitted)
     let proposed = try PairingBindingPlan.build(app: app, transaction: transaction, generation: generation,
       links: existingLinks, settingsEnabled: doc.fields["types"]?["settings"] != false, store: store)
     if let previous = replica["plan"]?.object,
       proposed.map({ previous["links"] == $0["links"] && PairingBindingPlan.matches(previous, expected: $0) }) != true {
       replica["superseded"] = .array((replica["superseded"]?.array ?? []) + [.object(previous)])
       replica["plan"] = nil
-      try checkpoint("awaiting-profile", doc: &doc, replica: &replica, app: app)
+      try await checkpointOnWorker("awaiting-profile", doc: &doc, replica: &replica, app: app)
     }
     if replica["plan"] == nil {
       guard var proposed, let operations = proposed["operations"]?.array else {
         if app.json != before && doc.fields["bootstrap"]?["checkpoint"] == starting.fields["bootstrap"]?["checkpoint"] {
-          try checkpoint("awaiting-profile", doc: &doc, replica: &replica, app: app)
+          try await checkpointOnWorker("awaiting-profile", doc: &doc, replica: &replica, app: app)
         }
         return "offline"
       }
@@ -253,9 +276,10 @@ struct NativeSyncPairing {
         })
       }
       replica["plan"] = .object(proposed)
-      try checkpoint("binding-persisted", doc: &doc, replica: &replica, app: app)
+      try await checkpointOnWorker("binding-persisted", doc: &doc, replica: &replica, app: app)
     }
 
+    try requireNativeSync(admitted)
     guard var plan = replica["plan"]?.object, let links = plan["links"]?.object,
       var operations = plan["operations"]?.array, !operations.isEmpty, var outcomes = plan["outcomes"]?.object,
       let expected = try PairingBindingPlan.build(app: app, transaction: transaction, generation: generation,
@@ -263,7 +287,7 @@ struct NativeSyncPairing {
       PairingBindingPlan.matches(plan, expected: expected)
     else { throw PairingInstallationHost.Failure.invalid }
     if doc.phase == "binding-persisted" {
-      try checkpoint("applying", doc: &doc, replica: &replica, app: app, links: .object(links))
+      try await checkpointOnWorker("applying", doc: &doc, replica: &replica, app: app, links: .object(links))
     }
     for index in operations.indices {
       try requireNativeSync(admitted)
@@ -288,7 +312,7 @@ struct NativeSyncPairing {
         plan["operations"] = .array(operations)
         plan["outcomes"] = .object(outcomes)
         replica["plan"] = .object(plan)
-        try checkpoint("applying", doc: &doc, replica: &replica, app: app)
+        try await checkpointOnWorker("applying", doc: &doc, replica: &replica, app: app)
       }
       let intended = JSONValue.object(operation)
       if matches(outcomes[key], intended), current == operation["localValue"] { continue }
@@ -296,6 +320,10 @@ struct NativeSyncPairing {
         ? try await Self.receipt(host, operation: intended, checkpoint: false, admitted: admitted) : nil
       try requireNativeSync(admitted)
       if !matches(receipt, intended) && operation["disposition"] == "applied" && current != desired {
+        try await Self.onWorker { try requireNativeSync(admitted) }
+        guard try PairingBindingPlan.localValue(key, desired: desired, links: .object(links), store: store) == current,
+          !setting || store.state.settings.own.chosen?.contains(key.jsSlice(4)) != true
+        else { throw PairingInstallationHost.Failure.unavailable }
         try apply(intended, key: key, links: links, doc: doc)
         boundary("pairingApplied")
       }
@@ -316,15 +344,27 @@ struct NativeSyncPairing {
         app.base[wireKey] = syncCanonical(try requireDecoded(value))
       }
       app.unapplied.removeAll { $0.jsEquals(wireKey) }
-      try checkpoint("applying", doc: &doc, replica: &replica, app: app)
+      try await checkpointOnWorker("applying", doc: &doc, replica: &replica, app: app)
     }
     app.joined = true
     app.awaitRemote = nil
-    try seedAppScope(app, transaction: transaction, device: device)
-    try checkpoint("ready", doc: &doc, replica: &replica, app: app)
+    try await Self.onWorker { try seedAppScope(app, transaction: transaction, device: device) }
+    try await checkpointOnWorker("ready", doc: &doc, replica: &replica, app: app)
     try await acknowledgeReady(doc, transaction: transaction, generation: UInt64(generation))
     boundary("pairingReadyAcknowledged")
     return "ready"
+  }
+
+  private func checkpointOnWorker(_ phase: String, doc: inout NativeSyncInstallationDocument, replica: inout JSONObject,
+    app: ScopeState, links: JSONValue? = nil) async throws {
+    let original = doc
+    let prior = replica
+    (doc, replica) = try await Self.onWorker {
+      var next = original
+      var saved = prior
+      try checkpoint(phase, doc: &next, replica: &saved, app: app, links: links)
+      return (next, saved)
+    }
   }
 
   private func seedAppScope(_ app: ScopeState, transaction: String, device: String) throws {
@@ -343,7 +383,7 @@ struct NativeSyncPairing {
     if doc.phase == "onboarding-completed" { return }
     let (app, loaded) = try Self.load(doc, transaction: transaction, generation: generation, keys: keys)
     var replica = loaded
-    try checkpoint("onboarding-completed", doc: &doc, replica: &replica, app: app)
+    try bound(to: original).checkpoint("onboarding-completed", doc: &doc, replica: &replica, app: app)
   }
 
   private func requireDecoded(_ value: JSONValue) throws -> JSONValue {

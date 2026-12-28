@@ -364,3 +364,206 @@ final class SyncVaultTests: XCTestCase {
     XCTAssertTrue(listed.files.first?.payload == Data("fixture".utf8))
   }
 }
+
+extension SyncVaultTests {
+  func testCoordinatedWriteRejectsSwapAndReopensRedownloadedChain() throws {
+    try vault.createChain()
+    let fm = FileManager.default
+    let chain = vault.chainURL
+    let parked = folder.appendingPathComponent("parked")
+    let payload = Data("app".utf8)
+    try vault.write(scope: "app", payload: payload)
+    var calls = 0
+    XCTAssertThrowsError(try vault.writeToExistingChain(scope: "app", payload: payload, admitted: {
+      calls += 1
+      if calls == 2 {
+        try? fm.moveItem(at: chain, to: parked)
+        try? fm.copyItem(at: parked, to: chain)
+      }
+      return true
+    }))
+    XCTAssertTrue(fm.fileExists(atPath: parked.path))
+    let restored = SyncVault(folder: folder, keys: vault.keys)
+    XCTAssertEqual(try restored.entriesFromExistingChain("app").count, 1)
+    XCTAssertNoThrow(try restored.writeToExistingChain(scope: "app", payload: payload))
+  }
+}
+
+extension SyncVaultTests {
+  func testMarkerAndAppPlaceholdersRecoverWithoutAdoptingAnotherChain() throws {
+    try vault.createChain()
+    let target = try XCTUnwrap(vault.deleteTarget())
+    let fm = FileManager.default
+    let marker = vault.chainURL.appendingPathComponent(".chain-id")
+    let stub = vault.chainURL.appendingPathComponent("..chain-id.icloud")
+    func check(_ requireApp: Bool) throws {
+      let cycle = SyncVault(folder: folder, keys: vault.keys)
+      try cycle.verifyChain(previous: target, folder: folder.path, requireApp: requireApp, admitted: { true })
+    }
+    try check(false)
+    try fm.moveItem(at: marker, to: stub)
+    XCTAssertThrowsError(try check(false))
+    XCTAssertFalse(fm.fileExists(atPath: marker.path))
+    try fm.moveItem(at: stub, to: marker)
+    let id = try vault.write(scope: "app", payload: Data("proof".utf8))
+    let app = vault.scopeURL("app")
+    let file = app.appendingPathComponent(id + ".nns")
+    let placeholder = app.appendingPathComponent("." + id + ".nns.icloud")
+    try fm.moveItem(at: file, to: placeholder)
+    try check(false)
+    XCTAssertThrowsError(try check(true))
+    try fm.moveItem(at: placeholder, to: file)
+    try check(true)
+    try vault.verifyChain(previous: target, folder: folder.path, requireApp: true, admitted: { true })
+    try Data(SyncKeys.newFileId().utf8).write(to: marker, options: .atomic)
+    XCTAssertThrowsError(try check(true))
+    XCTAssertThrowsError(try vault.writeToExistingChain(scope: "app", payload: Data()))
+    try Data(try XCTUnwrap(target.identity).utf8).write(to: marker, options: .atomic)
+    XCTAssertThrowsError(try vault.writeToExistingChain(scope: "app", payload: Data()))
+    try check(true)
+  }
+
+  func testLegacyAdoptionAliasAndMovedReplicaAfterSleep() throws {
+    let fm = FileManager.default
+    let keys = vault.keys
+    let id = try vault.write(scope: "app", payload: Data("old writer".utf8))
+    let source = SyncVault(folder: folder, keys: keys)
+    try source.verifyChain(previous: nil, folder: folder.path, requireApp: true, admitted: { true })
+    let target = try XCTUnwrap(source.deleteTarget())
+    let alias = SyncKeys.newFileId()
+    try Data(alias.utf8).write(to: source.chainURL.appendingPathComponent(".chain-id-" + alias))
+    let shared = try XCTUnwrap(source.authenticatedDeleteTarget(previous: target, folder: folder.path, admitted: { true }))
+    let container = folder.appendingPathComponent("Documents")
+    let move = SyncFolderMove(locations: .init(legacy: folder, container: container), keys: keys)
+    XCTAssertEqual(try move.advance(authorized: true), .container)
+    let moved = SyncVault(folder: container, keys: keys)
+    let primary = ".chain-id-" + (try XCTUnwrap(target.identity))
+    try fm.moveItem(at: moved.chainURL.appendingPathComponent(primary),
+      to: moved.chainURL.appendingPathComponent("." + primary + ".icloud"))
+    let file = moved.scopeURL("app").appendingPathComponent(id + ".nns")
+    try fm.setAttributes([.modificationDate: Date().addingTimeInterval(-8 * 86_400)], ofItemAtPath: file.path)
+    try moved.verifyChain(previous: shared, folder: folder.path, requireApp: true, admitted: { true })
+    XCTAssertThrowsError(try SyncVault(folder: container, keys: keys).verifyChain(
+      previous: target, folder: folder.path, requireApp: true, admitted: { true }))
+    let old = folder.appendingPathComponent("oldReplica")
+    try fm.moveItem(at: container, to: old)
+    try fm.copyItem(at: old, to: container)
+    XCTAssertThrowsError(try moved.writeToExistingChain(scope: "app", payload: Data()))
+    let refreshed = SyncVault(folder: container, keys: keys)
+    try refreshed.verifyChain(previous: shared, folder: folder.path, requireApp: true, admitted: { true })
+    XCTAssertNoThrow(try refreshed.writeToExistingChain(scope: "app", payload: Data()))
+  }
+}
+
+extension SyncVaultTests {
+  func testVerificationBoundsDownloadsAndResumesAfterWake() throws {
+    try vault.createChain()
+    let target = try XCTUnwrap(vault.deleteTarget())
+    let fm = FileManager.default
+    let marker = vault.chainURL.appendingPathComponent(".chain-id")
+    let stub = vault.chainURL.appendingPathComponent("..chain-id.icloud")
+    let scope = vault.scopeURL("app")
+    try fm.createDirectory(at: scope, withIntermediateDirectories: false)
+    for _ in 0..<20 {
+      try Data().write(to: scope.appendingPathComponent(".\(SyncKeys.newFileId()).nns.icloud"))
+    }
+    func check() throws {
+      let next = SyncVault(folder: folder, keys: vault.keys)
+      try next.verifyChain(previous: target, folder: folder.path, requireApp: true, admitted: { true })
+    }
+    let requests = NSMutableArray()
+    let method = try XCTUnwrap(class_getInstanceMethod(FileManager.self, #selector(FileManager.startDownloadingUbiquitousItem(at:))))
+    let capture: @convention(block) (FileManager, NSURL, NSErrorPointer) -> Bool = { _, url, _ in
+      requests.add(url)
+      return true
+    }
+    let replacement = imp_implementationWithBlock(capture)
+    let original = method_setImplementation(method, replacement)
+    defer {
+      method_setImplementation(method, original)
+      imp_removeBlock(replacement)
+    }
+    try fm.moveItem(at: marker, to: stub)
+    for _ in 0..<4 { XCTAssertThrowsError(try check()) }
+    XCTAssertEqual(requests.count, 1)
+    requests.removeAllObjects()
+    try fm.moveItem(at: stub, to: marker)
+    for _ in 0..<4 { XCTAssertThrowsError(try check()) }
+    XCTAssertEqual(requests.count, 1)
+    try vault.write(scope: "app", payload: Data("awake".utf8))
+    try check()
+    XCTAssertEqual(requests.count, 1)
+  }
+
+  func testReplacedFilesAndRepeatedRemountsBetweenCycles() throws {
+    try vault.createChain()
+    let target = try XCTUnwrap(vault.deleteTarget())
+    let id = try vault.write(scope: "app", payload: Data("app".utf8))
+    let item = vault.scopeURL("app").appendingPathComponent(id + ".nns")
+    let fm = FileManager.default
+    let parked = folder.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: parked) }
+    for _ in 0..<5 {
+      let active = SyncVault(folder: folder, keys: vault.keys)
+      try active.verifyChain(previous: target, folder: folder.path, requireApp: true, admitted: { true })
+      for file in [item, active.chainURL.appendingPathComponent(".chain-id")] {
+        try Data(contentsOf: file).write(to: file, options: .atomic)
+      }
+      try active.operation.verify()
+      try fm.moveItem(at: folder, to: parked)
+      XCTAssertThrowsError(try active.operation.verify())
+      try fm.copyItem(at: parked, to: folder)
+      try fm.removeItem(at: parked)
+      XCTAssertThrowsError(try active.operation.verify())
+    }
+  }
+}
+
+extension SyncVaultTests {
+  func testSimultaneousLegacyAdoptionCanJoinWithOneHydratedAlias() throws {
+    let fm = FileManager.default
+    try vault.write(scope: "app", payload: Data("legacy".utf8))
+    let other = folder.appendingPathComponent("replica", isDirectory: true)
+    try fm.createDirectory(at: other, withIntermediateDirectories: false)
+    let peer = SyncVault(folder: other, keys: vault.keys)
+    try fm.copyItem(at: vault.chainURL, to: peer.chainURL)
+    for replica in [vault!, peer] {
+      try replica.verifyChain(previous: nil, folder: replica.folder.path, requireApp: true, admitted: { true })
+    }
+    let local = try XCTUnwrap(vault.deleteTarget())
+    let remote = try XCTUnwrap(peer.deleteTarget())
+    XCTAssertNotEqual(local.identity, remote.identity)
+    let name = ".chain-id-" + (try XCTUnwrap(remote.identity))
+    let stub = vault.chainURL.appendingPathComponent("." + name + ".icloud")
+    try fm.copyItem(at: peer.chainURL.appendingPathComponent(name), to: stub)
+    let joining = SyncVault(folder: folder, keys: vault.keys)
+    try joining.verifyChain(previous: nil, folder: folder.path, requireApp: true, admitted: { true })
+    let saved = try XCTUnwrap(joining.authenticatedDeleteTarget(previous: nil, folder: folder.path, admitted: { true }))
+    XCTAssertEqual(saved.identity, local.identity)
+    try fm.moveItem(at: stub, to: vault.chainURL.appendingPathComponent(name))
+    let merged = try XCTUnwrap(joining.authenticatedDeleteTarget(previous: saved, folder: folder.path, admitted: { true }))
+    XCTAssertEqual(merged.identities, local.identities.union(remote.identities))
+  }
+}
+
+extension SyncVaultTests {
+  func testPhraseJoinRecordedContainerWhileInstallationKeptLegacyPath() throws {
+    try vault.createChain()
+    try vault.write(scope: "app", payload: Data("legacy".utf8))
+    let container = folder.appendingPathComponent("Documents", isDirectory: true)
+    let move = SyncFolderMove(locations: .init(legacy: folder, container: container), keys: vault.keys)
+    XCTAssertEqual(try move.advance(authorized: true), .container)
+    try FileManager.default.removeItem(at: vault.chainURL)
+    XCTAssertEqual(try move.route(), .container)
+    let moved = SyncVault(folder: container, keys: vault.keys)
+    let recorded = try XCTUnwrap(moved.deleteTarget())
+    XCTAssertEqual(recorded.folder, container.path)
+    try moved.verifyChain(previous: recorded, folder: folder.path, requireApp: true, admitted: { true })
+    let repaired = try XCTUnwrap(moved.authenticatedDeleteTarget(previous: recorded, folder: folder.path, admitted: { true }))
+    XCTAssertEqual(repaired.folder, folder.path)
+    XCTAssertEqual(repaired.identity, recorded.identity)
+    let unrelated = SyncVault.DeleteTarget(folder: folder.appendingPathComponent("other").path,
+      tag: recorded.tag, identity: recorded.identity)
+    XCTAssertThrowsError(try moved.verifyChain(previous: unrelated, folder: folder.path, requireApp: true, admitted: { true }))
+  }
+}

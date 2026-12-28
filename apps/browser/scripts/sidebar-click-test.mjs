@@ -63,6 +63,7 @@ async function asCardMounts(hoverId, clickId, rounds) {
   for (let tries = 0; clicked < rounds && tries < rounds * 4; tries++) {
     assert.equal(await clickTab("c"), "c", "c opens before each round");
     await selectedByNative("c");
+    await app.probe("sidebar.driver", { action: "pointer", windowId: "w1", x: -1, y: 1 });
     const r = await app.probe("sidebar.hoverClick", { windowId: "w1", hoverId, clickId });
     if (!r.fading) continue;
     const state = await app.waitForSnapshot({ windowId: "w1", fields: ["windows.selectedTabId"] },

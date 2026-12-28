@@ -94,8 +94,9 @@ try {
     await address("toolbar");
     await sleep(900);
     const { windowDragCount: beforeCount } = await untilSnapshot("header drag counter before click", (_, snapshot) => Number.isInteger(snapshot.windowDragCount));
+    const blankHeaderX = (column) => sidebarPosition === "right" ? sidebarPointX(column, 0.75) : Math.round(column.frame[0] + column.frame[2] - 18);
     const header = await col();
-    const hx = Math.round(header.frame[0] + header.frame[2] - 18), hy = Math.round(header.frame[1] + 20);
+    const hx = blankHeaderX(header), hy = Math.round(header.frame[1] + 20);
     const hit = await driver().hit(hx, hy);
     await driver().click(hx, hy);
     const dragged = await untilSnapshot("header drag counter after click", (_, snapshot) => snapshot.windowDragCount === beforeCount + 1);
@@ -106,7 +107,7 @@ try {
       (window) => window?.sidebarShell?.chrome?.header === 46 && !isDeepStrictEqual(window.frame, before));
     if (!/SidebarChromeView/.test(hit)) throw new Error(`header hit ${hit}`);
     const next = await col();
-    const zx = Math.round(next.frame[0] + next.frame[2] - 18), zy = Math.round(next.frame[1] + 20);
+    const zx = blankHeaderX(next), zy = Math.round(next.frame[1] + 20);
     await driver().click(zx, zy);
     await driver().click(zx, zy, 2);
     await sleep(900);

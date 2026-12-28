@@ -1,6 +1,6 @@
 import { workspace, command, closeDriver, pager, gesture as sendGesture, registrations } from "../../../scripts/lib/workspace-probe.mjs";
 import assert from "node:assert/strict";
-import { sidebarSession, assertSidebarPosition } from "./sidebar-position-test.mjs";
+import { sidebarSession, assertSidebarPosition, sidebarEdgeX } from "./sidebar-position-test.mjs";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -61,7 +61,8 @@ const model = () => workspace(owned);
 const drive = (method, ...args) => command(owned, method, ...args);
 const inspect = (action = "read") => pager(owned, "w1", action);
 const pagerState = async () => (await inspect()).state;
-const surfaceSwipe = (steps, x = 120, y = 400, interrupt) => sendGesture(owned, "w1", x, y, steps, interrupt);
+let sidebarX = 120;
+const surfaceSwipe = (steps, x = sidebarX, y = 400, interrupt) => sendGesture(owned, "w1", x, y, steps, interrupt);
 const fixtureSelection = async () => {
   const window = (await model()).windows.w1;
   return { profileId: window.profileId, activeTabId: window.activeTabIds.default };
@@ -259,7 +260,7 @@ function alternatingGestures(count, gapMs = 112) {
 }
 async function nativeBatch(steps, deferredMs = 0, interrupt) {
   const start = Date.now();
-  const result = await surfaceSwipe(steps, 120, 400, interrupt);
+  const result = await surfaceSwipe(steps, sidebarX, 400, interrupt);
   await sleep(Math.max(650, deferredMs - (Date.now() - start)));
   const { state, description } = await inspect();
   saveSimulation(result);
@@ -365,7 +366,8 @@ try {
 
   evidence.owner = { pid: owned.pid, port: owned.port, binary: owned.binary, started: owned.started, js: owned.js };
   appendFileSync(rep.logFile, `instance pid ${owned.pid}, DevTools port ${owned.port}, data ${data}\n`);
-  await assertSidebarPosition(owned);
+  const placement = await assertSidebarPosition(owned);
+  if (placement) sidebarX = sidebarEdgeX(placement.bounds[2], 120);
 
   stage = "the cases";
 
@@ -502,7 +504,7 @@ try {
         await sleep(250);
         const results = [];
         for (const [sign, expected] of [[-1, "work"], [1, "default"], [-1, "work"]]) {
-          const result = await surfaceSwipe(flick(sign), ...(surface === "strip" ? [700, 22] : [120, 400]));
+          const result = await surfaceSwipe(flick(sign), ...(surface === "strip" ? [700, 22] : [sidebarX, 400]));
           saveSimulation(result);
           results.push(result);
           const leaked = (result.events ?? []).filter((e) => e.phase.startsWith("momentum") && e.monitorSwallowed !== true);

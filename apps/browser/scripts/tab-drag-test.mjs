@@ -408,7 +408,11 @@ try {
   const initialNative = await untilSnapshot("native drag workspace", (s) => s.windows.length === 5);
   for (const field of ["windows.sidebarDrag", "windows.savedFrame", "windows.screenFrame", "tabs.tileFolderId", "groups", "splits", "dragPreview", "tabDrag", "fileDragURLs", "fileDropResults", "windows.dragPoints", "haptics"]) assert.ok(initialNative.capabilities.available.includes(field), field);
   await sleep(1500);
-  await assertSidebarPosition(app);
+  if (process.env.SOLARA_NATIVE_WINDOW_LAYOUT === "1") {
+    const top = await app.probe("sidebar.placement", { windowId: "w1" });
+    assert.equal(top.layout.topTabs, true);
+    assert.equal(top.layout.sidebarPosition, "left");
+  }
 
   await run(async () => act("w1", "windowDrags"));
 
@@ -815,8 +819,10 @@ try {
 
   await check("sidebar: a row dragged into another window's sidebar moves there", async () => {
     await drive("updateSettings", { tabLayout: "sidebar" });
-    const wa = await drive("createWindow", { frame: [100, 60, 560, 420], url: "data:text/html,<title>xa1</title>xa1" });
-    const wb = await drive("createWindow", { frame: [700, 60, 560, 420], url: "data:text/html,<title>xb1</title>xb1" });
+    await assertSidebarPosition(app);
+    const right = sidebarPosition === "right";
+    const wa = await drive("createWindow", { frame: [right ? 700 : 100, 60, 560, 420], url: "data:text/html,<title>xa1</title>xa1" });
+    const wb = await drive("createWindow", { frame: [right ? 100 : 700, 60, 560, 420], url: "data:text/html,<title>xb1</title>xb1" });
     const [id] = await newTabs(["xb2", "xb3"], wb);
     await sleep(2000);
 
@@ -832,7 +838,8 @@ try {
 
       const ticksBefore = (await probeOf(wb))?.windowTicks;
       const refreshesBefore = await refreshesOf(wa);
-      const samples = await pollDrag(wb, `${sx},${sy};${sx + 10},${sy + 6};-60,${sy};${tx},${ty};${tx + 2},${ty + 2};${tx},${ty}`, 1600, async () => {
+      const outside = sidebarEdgeX(560, -60);
+      const samples = await pollDrag(wb, `${sx},${sy};${sx + 10},${sy + 6};${outside},${sy};${tx},${ty};${tx + 2},${ty + 2};${tx},${ty}`, 1600, async () => {
         const s = await app.snapshot({ windowId: wa, tabDrag: true });
         return { over: s.tabDrag.overWindow, glow: nativeWindow(s, wa).sidebarShell?.chrome?.dropGlow };
       }, 40);

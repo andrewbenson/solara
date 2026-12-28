@@ -331,7 +331,7 @@ class PasswordReplacement final : public password_manager::PasswordStoreConsumer
     if (!profile_) {
       return Finish(false);
     }
-    pending_ = account_ ? 2 : 1;
+    read_ = LoginRead<Row>(!!account_);
     profile_->GetAllLogins(weak_.GetWeakPtr());
     if (account_) {
       account_->GetAllLogins(weak_.GetWeakPtr());
@@ -345,7 +345,7 @@ class PasswordReplacement final : public password_manager::PasswordStoreConsumer
     weak_.InvalidateWeakPtrs();
     expected_.secure_clear();
     replacement_.secure_clear();
-    rows_.clear();
+    read_.rows.clear();
     profile_.reset();
     account_.reset();
     Reply reply = std::move(*reply_);
@@ -353,8 +353,12 @@ class PasswordReplacement final : public password_manager::PasswordStoreConsumer
     if (confirmed) {
       return reply.Ok();
     }
-    reply.Send(base::DictValue().Set(ids_.empty() ? "refused" : "uncertain",
-                                     true));
+    base::DictValue response;
+    response.Set(ids_.empty() ? "refused" : "uncertain", true);
+    if (ids_.empty() && decision_ == LoginDecision::kDifferentSavedValues) {
+      response.Set("reason", "differentSavedValues");
+    }
+    reply.Send(std::move(response));
   }
 
  private:
@@ -362,20 +366,20 @@ class PasswordReplacement final : public password_manager::PasswordStoreConsumer
       Store* store,
       base::expected<std::vector<Row>, password_manager::PasswordStoreBackendError>
           result) override {
-    if (!result.has_value()) {
+    if (!store || (store != profile_.get() && store != account_.get())) {
       return Finish(false);
     }
-    for (auto& row : *result) {
-      if (row.IsUsingAccountStore() != (store == account_.get())) {
+    switch (read_.Add(store == account_.get(), result.has_value() ? &*result : nullptr)) {
+      case StoreRead::kFailed:
         return Finish(false);
-      }
-      rows_.push_back(std::move(row));
+      case StoreRead::kWaiting:
+        return;
+      case StoreRead::kComplete:
+        break;
     }
-    if (--pending_) {
-      return;
-    }
-    auto rows = MatchingLogins(std::move(rows_), origin_, username_,
-                               ids_.empty() ? expected_ : replacement_);
+    auto rows = MatchingLogins(std::move(read_.rows), origin_, username_,
+                               ids_.empty() ? expected_ : replacement_,
+                               &decision_, !ids_.empty());
     auto ids = LoginIds(rows);
     if (ids.empty()) {
       return Finish(false);
@@ -404,8 +408,8 @@ class PasswordReplacement final : public password_manager::PasswordStoreConsumer
   password_manager::PasswordString replacement_;
   scoped_refptr<Store> profile_;
   scoped_refptr<Store> account_;
-  int pending_ = 0;
-  std::vector<Row> rows_;
+  LoginRead<Row> read_{false};
+  LoginDecision decision_ = LoginDecision::kRefused;
   LoginIdentities ids_;
   base::WeakPtrFactory<PasswordReplacement> weak_{this};
 };

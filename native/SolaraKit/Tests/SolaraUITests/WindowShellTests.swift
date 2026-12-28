@@ -325,7 +325,9 @@ struct WindowShellViewTests {
   @Test func theMarginAroundThePageDragsTheWindowOnlyWithTheAddressBarInTheSidebar() {
     for dock in [0.0, 1.0] {
       let shell = WindowShellView(windowId: "margin")
-      shell.frame = CGRect(x: 0, y: 0, width: 1000, height: 700)
+      let host = FlippedContainerView(frame: CGRect(x: 0, y: 0, width: 1000, height: 700))
+      host.addSubview(shell)
+      shell.frame = host.bounds
       shell.update { $0.dock = dock; $0.addressBarInSidebar = true }
       shell.layoutSubtreeIfNeeded()
       let card = shell.frames.card

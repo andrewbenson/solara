@@ -749,17 +749,25 @@ NSEvent *PresentedPageEvent(NSView *page, NSEvent *event) {
                         windowNumber:window.windowNumber context:nil eventNumber:event.eventNumber clickCount:event.clickCount pressure:event.pressure] ?: event;
 }
 
-void InstallPageClicks() {
+void InstallPageInputHooks() {
   Class cls = NSClassFromString(@"RenderWidgetHostViewCocoa");
   if (!cls) return;
   static dispatch_once_t once;
   dispatch_once(&once, ^{
-    for (SEL selector : {@selector(mouseDown:), @selector(mouseUp:), @selector(rightMouseDown:), @selector(rightMouseUp:)}) {
+    const SEL mouseEvent = NSSelectorFromString(@"mouseEvent:");
+    for (SEL selector : {@selector(mouseDown:), @selector(mouseUp:), @selector(rightMouseDown:), @selector(rightMouseUp:),
+                         mouseEvent, @selector(scrollWheel:)}) {
       Method method = class_getInstanceMethod(cls, selector);
       if (!method) continue;
       IMP original = method_getImplementation(method);
       IMP replacement = imp_implementationWithBlock(^(NSView *page, NSEvent *event) {
-        ((void (*)(id, SEL, NSEvent *))original)(page, selector, PresentedPageEvent(page, event));
+        if (selector == mouseEvent || selector == @selector(scrollWheel:)) {
+          NSPoint point = event.locationInWindow;
+          if (!isfinite(point.x) || !isfinite(point.y)) return;
+        } else {
+          event = PresentedPageEvent(page, event);
+        }
+        ((void (*)(id, SEL, NSEvent *))original)(page, selector, event);
       });
       if (!class_addMethod(cls, selector, replacement, method_getTypeEncoding(method))) class_replaceMethod(cls, selector, replacement, method_getTypeEncoding(method));
     }
@@ -767,7 +775,7 @@ void InstallPageClicks() {
 }
 
 void ConfigureWindow(NSWindow *window) {
-  InstallPageClicks();
+  InstallPageInputHooks();
   InstallDragCarryLifecycle();
   InstallTrafficLightsLog();
   Class<ACWindowCaptionLayout> layout = NSClassFromString(@"SolaraWindowCaptionLayout");

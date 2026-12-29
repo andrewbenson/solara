@@ -614,6 +614,30 @@ enum ProbeHostB {
       try await Task.sleep(for: .milliseconds(60))
       _ = ACChromeWindowHost.devAction("mouse:up:\(x),\(y)", window: window)
       return ["ok": true]
+    case "pageMouseBoundary":
+      try checkAction(window)
+      guard let frame = window.contentView?.superview else { throw ProbeFailure.notReady }
+      let center = NSPoint(x: frame.bounds.midX, y: frame.bounds.midY)
+      guard let page = frame.hitTest(center), NSStringFromClass(type(of: page)) == "RenderWidgetHostViewCocoa",
+        page.window === window, !page.isHiddenOrHasHiddenAncestor else { throw ProbeFailure.notReady }
+      let point: NSPoint
+      let entering = args["kind"] as? String == "enter"
+      switch args["kind"] as? String {
+      case "enter": point = center
+      case "finite": point = NSPoint(x: -10, y: center.y)
+      case "nan": point = NSPoint(x: CGFloat.nan, y: center.y)
+      case "infinite": point = NSPoint(x: center.x, y: CGFloat.infinity)
+      default: throw ProbeFailure.invalidArgument
+      }
+      guard let event = NSEvent.enterExitEvent(with: entering ? .mouseEntered : .mouseExited, location: point,
+        modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+        context: nil, eventNumber: 0, trackingNumber: 0, userData: nil) else { throw ProbeFailure.notReady }
+      let actual = event.locationInWindow
+      guard (point.x.isNaN ? actual.x.isNaN : actual.x == point.x), actual.y == point.y else {
+        return ["delivered": false]
+      }
+      if entering { page.mouseEntered(with: event) } else { page.mouseExited(with: event) }
+      return ["delivered": true]
     case "fixtureWindow":
       guard let command = args["command"] as? String else { throw ProbeFailure.invalidArgument }
       if command != "winfo" { try checkAction(window) }

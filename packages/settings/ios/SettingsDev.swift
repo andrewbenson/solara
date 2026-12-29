@@ -538,16 +538,22 @@ enum SecureFieldProbe {
     }
     let before = holder()
     if sheet { settings?.beginSheet(probe) } else { probe.makeKeyAndOrderFront(nil) }
-    let focused = probe.makeFirstResponder(field)
+    probe.makeKey()
+    let focused = probe.makeFirstResponder(secureField(in: field) ?? field)
     RunLoop.current.run(until: Date().addingTimeInterval(0.1))
     let during = holder(), enabled = IsSecureEventInputEnabled(), key = probe.isKeyWindow
     let responder = probe.firstResponder.map { String(describing: type(of: $0)) } ?? "nil"
+    let trace = ProcessInfo.processInfo.environment["SOLARA_DATA_DIR"].map { URL(fileURLWithPath: $0).appendingPathComponent("secure-input.trace") }
+    let offset = trace.flatMap { try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize }
+    let editor = (secureField(in: field) as? NSSecureTextField)?.currentEditor()
+    let editing = editor != nil && editor === probe.firstResponder && (!sheet || probe.sheetParent === settings)
     probe.makeFirstResponder(nil)
     if sheet { settings?.endSheet(probe) }
     probe.orderOut(nil)
     RunLoop.current.run(until: Date().addingTimeInterval(0.05))
     return [
       "variant": variant, "pid": Int(getpid()), "fieldFound": field !== probe.contentView, "focused": focused, "responder": responder,
+      "editing": editing, "traceOffset": offset ?? -1,
       "isKey": key, "appActive": NSApp.isActive, "holderBefore": before, "holderDuring": during, "enabledDuring": enabled,
       "holderAfter": holder(),
     ]
@@ -662,7 +668,7 @@ public enum SyncFixtureProbe {
 @MainActor
 public enum SettingsDriverProbe {
   public static let uiActions: Set<String> = ["filterList", "filterListResult", "open", "navigate", "switch", "state", "close", "type", "search",
-    "focusSearch", "timings", "configFiles", "profileStats", "liveControl", "pairingStatus", "pairingFixture", "capture", "bundledSiteIcons"]
+    "focusSearch", "timings", "configFiles", "profileStats", "liveControl", "pairingStatus", "pairingFixture", "capture", "bundledSiteIcons", "secureFieldProbe"]
   public static let writeActions: Set<String> = ["snapshot", "state", "create", "update", "delete", "reorder", "arcThemeChoices",
     "layout", "openURLs", "openInNewTab", "openInBrowser", "openInternalPage", "openImport", "clear", "installCli", "cliStatus", "manageExtensions"]
   public static let importActions: Set<String> = ["state", "select", "next", "unlock", "target", "restoreArc",

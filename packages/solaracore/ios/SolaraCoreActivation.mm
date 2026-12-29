@@ -622,14 +622,26 @@ void NoteSuppressedSecureInput(const void *caller) {
   close(fd);
 }
 
+void TraceSuppressedSecureInput(char event) {
+  const char *dataDir = getenv("SOLARA_DATA_DIR");
+  if (!dataDir || !*dataDir) return;
+  NSString *path = [@(dataDir) stringByAppendingPathComponent:@"secure-input.trace"];
+  int fd = open(path.fileSystemRepresentation, O_WRONLY | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+  if (fd < 0) return;
+  write(fd, &event, 1);
+  close(fd);
+}
+
 OSStatus SolaraEnableSecureEventInput() {
   if (!solaracore_host::TestHooksAllowed()) return EnableSecureEventInput();
+  TraceSuppressedSecureInput('+');
   NoteSuppressedSecureInput(__builtin_return_address(0));
   return noErr;
 }
 
 OSStatus SolaraDisableSecureEventInput() {
   if (!solaracore_host::TestHooksAllowed()) return DisableSecureEventInput();
+  TraceSuppressedSecureInput('-');
   return noErr;
 }
 

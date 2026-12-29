@@ -1,0 +1,15 @@
+--- a/content/browser/renderer_host/render_widget_host_view_mac.mm
++++ b/content/browser/renderer_host/render_widget_host_view_mac.mm
+@@ -792,8 +792,10 @@
+   const ui::mojom::TextInputState* state =
+       text_input_manager->GetTextInputState();
+-  if (state)
++  if (state) {
+     ns_view_->SetTextInputState(state->type, state->flags);
+-  else
++  } else {
++    password_input_enabler_.reset();
+     ns_view_->SetTextInputState(ui::TEXT_INPUT_TYPE_NONE, 0);
++  }
+
+   // |updated_view| is the last view to change its TextInputState which can be

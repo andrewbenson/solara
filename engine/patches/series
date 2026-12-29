@@ -106,6 +106,7 @@ chromium chromium-capture-scrollbar-layout.patch
 chromium chromium-capture-viewport-layout.patch
 chromium chromium-agent-viewport.patch
 chromium chromium-recording-isolation.patch
+chromium chromium-secure-input-blur.patch
 
 layer engine/chromium
 layer engine/solaracore

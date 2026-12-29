@@ -126,8 +126,18 @@ final class LiveSpinGlyph: NSView {
     syncSpin()
   }
 
+  override func viewDidHide() {
+    super.viewDidHide()
+    syncSpin()
+  }
+
+  override func viewDidUnhide() {
+    super.viewDidUnhide()
+    syncSpin()
+  }
+
   private func syncSpin() {
-    guard spinning, window != nil else { return glyph.removeAnimation(forKey: "spin") }
+    guard spinning, window != nil, !isHiddenOrHasHiddenAncestor else { return glyph.removeAnimation(forKey: "spin") }
     guard glyph.animation(forKey: "spin") == nil else { return }
     let turn = CABasicAnimation(keyPath: "transform.rotation.z")
     turn.fromValue = 0

@@ -115,14 +115,20 @@ class StripHoverView: NSView {
   override func isAccessibilityElement() -> Bool { !passive && accessibleName?.isEmpty == false }
   override func accessibilityRole() -> NSAccessibility.Role? { accessibleSelected == nil ? .button : .radioButton }
   override func accessibilityLabel() -> String? { accessibleName }
+  override func accessibilityFrame() -> NSRect {
+    page?.alignForInput()
+    return super.accessibilityFrame()
+  }
   override func accessibilityValue() -> Any? { accessibleSelected.map { NSNumber(value: $0) } }
 
   override func accessibilityPerformPress() -> Bool {
+    guard !isHiddenOrHasHiddenAncestor else { return false }
     press(SidebarClickMods(NSEvent.ModifierFlags()))
     return true
   }
 
   override func accessibilityPerformShowMenu() -> Bool {
+    guard !isHiddenOrHasHiddenAncestor else { return false }
     contextMenu()
     return true
   }
@@ -143,6 +149,7 @@ class StripHoverView: NSView {
   }
 
   override func mouseDragged(with event: NSEvent) {
+    page?.alignForInput()
     if page?.drag.dragged(self, event) == true {
       pressed = false
       return
@@ -151,6 +158,7 @@ class StripHoverView: NSView {
   }
 
   override func mouseUp(with event: NSEvent) {
+    page?.alignForInput()
     if page?.drag.released(self, event) == true {
       pressed = false
       return

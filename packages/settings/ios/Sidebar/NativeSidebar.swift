@@ -183,8 +183,8 @@ final class SidebarHost {
     #endif
     pagerObserver = NotificationCenter.default.addObserver(forName: Notification.Name("SolaraPagerPosition"), object: nil, queue: nil) {
       [weak self] note in
-      guard note.userInfo?["key"] as? String == windowId, let position = note.userInfo?["position"] as? Double else { return }
-      MainActor.assumeIsolated { self?.view.setPagerPosition(position) }
+      guard let motion = ProfileMotion(note, windowId: windowId) else { return }
+      MainActor.assumeIsolated { self?.view.move(motion) }
     }
     mediaListener = NativeMediaStack.listen { [weak self] in
       guard let self, !self.stopped, !self.fedByShell else { return }

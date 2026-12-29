@@ -344,7 +344,7 @@ enum ProbeHostA {
         let window = WindowHost.window(id: id), let store = NativeStoreHandle.store, store.state.windows[id] != nil,
         let x = number(args["x"]), let y = number(args["y"]), x >= 0, y >= 0, x <= window.frame.width, y <= window.frame.height,
         let steps = args["steps"] as? [[String: Any]], (1...128).contains(steps.count),
-        let interrupt = args["interrupt"] as? String, ["none", "switch", "reorder"].contains(interrupt)
+        let interrupt = args["interrupt"] as? String, ["none", "switch", "reorder", "stall"].contains(interrupt)
       else { throw ProbeFailure.invalidArgument }
       for step in steps {
         guard Set(step.keys).isSubset(of: ["phase", "dx", "dy", "atMs", "timestampMs", "wrongRendererHit", "legacyHitRouting", "dispatch"]),
@@ -359,7 +359,20 @@ enum ProbeHostA {
       guard !gestureRunning else { throw ProbeFailure.notReady }
       gestureRunning = true
       begin()
-      if interrupt != "none" {
+      var stall: [[Double]] = []
+      let pager = ACPager.existing(id)
+      if interrupt == "stall" {
+        let page = WindowFixtureProbe.movingPage(id)
+        pager?.probeAfterRelease = {
+          guard stall.isEmpty, let page else { return }
+          let start = CACurrentMediaTime()
+          for i in 0...5 {
+            if i > 0 { Thread.sleep(forTimeInterval: 0.030) }
+            CATransaction.flush()
+            stall.append([CACurrentMediaTime() - start, page.presentation()?.frame.minX ?? 1e9, page.frame.width])
+          }
+        }
+      } else if interrupt != "none" {
         Task { @MainActor in
           try await Task.sleep(for: .milliseconds(interrupt == "switch" ? 40 : 200))
           try checkGate()
@@ -377,6 +390,9 @@ enum ProbeHostA {
       _ = SwipeInput.perform(windowNumber: window.windowNumber, x: x, y: y, steps: steps, ignorePreference: true, detailed: true,
         shouldContinue: { (try? checkGate()) != nil && WindowHost.window(id: id) === window }) { result in
           gestureRunning = false
+          pager?.probeAfterRelease = nil
+          var result = result
+          if interrupt == "stall" { result["stall"] = stall }
           lastGesture = result
           finish(response(gesturePage(result, index: 0) ?? result))
         }

@@ -226,6 +226,7 @@ public final class SidebarDragController {
 
   func collect() {
     guard let view, let context else { return }
+    if !followsProfilePager { view.alignForInput() }
     items = [:]
     order = []
     passive = []

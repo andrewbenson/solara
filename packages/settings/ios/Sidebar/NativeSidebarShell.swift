@@ -149,8 +149,8 @@ final class SidebarShellColumn: NSView, DevDropDestination, NSSpringLoadingDesti
     addSubview(chrome)
     pagerObserver = NotificationCenter.default.addObserver(forName: Notification.Name("SolaraPagerPosition"), object: nil, queue: nil) {
       [weak self] note in
-      guard note.userInfo?["key"] as? String == windowId, let position = note.userInfo?["position"] as? Double else { return }
-      MainActor.assumeIsolated { self?.chrome.setPagerPosition(position) }
+      guard let motion = ProfileMotion(note, windowId: windowId) else { return }
+      MainActor.assumeIsolated { self?.chrome.move(motion) }
     }
     dragObserver = NotificationCenter.default.addObserver(forName: TabDragSession.changed, object: nil, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated { self?.dragChanged() }

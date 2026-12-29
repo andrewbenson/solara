@@ -359,12 +359,14 @@ public final class StripPageView: NSView {
 
   @objc private func devPointer(_ note: Notification) {
     guard DevPointer.inside(self, note), let window, let screen = (note.object as? NSValue)?.pointValue else { return hover(at: nil) }
+    alignForInput()
     let point = fullScreenPoint(window.convertPoint(fromScreen: screen))
     hover(at: bounds.contains(point) && !isHiddenOrHasHiddenAncestor ? point : nil)
   }
 
   func syncHover() {
     guard let window, !isHiddenOrHasHiddenAncestor else { return hover(at: nil) }
+    alignForInput()
     let point = fullScreenPoint(window.mouseLocationOutsideOfEventStream)
     hover(at: bounds.contains(point) && isHitAt(window.mouseLocationOutsideOfEventStream) ? point : nil)
   }
@@ -392,7 +394,12 @@ public final class StripPageView: NSView {
 
   public var groupTrace: [[Double]] { groupSamples }
 
+  func alignForInput() {
+    (superview as? TopStripView)?.alignForInput()
+  }
+
   public func dragCarryTab(at windowPoint: NSPoint) -> String? {
+    alignForInput()
     let point = fullScreenPoint(windowPoint)
     guard !stopped, !isHiddenOrHasHiddenAncestor, bounds.contains(point), let superview,
       var view = hitTest(convert(point, to: superview)) else { return nil }
@@ -410,6 +417,7 @@ public final class StripPageView: NSView {
 
   public func incoming(at point: CGPoint?) -> String?? {
     guard !stopped else { return nil }
+    if point != nil { alignForInput() }
     let top = pageLayout.top
     if point == nil, incomingAt == nil { return nil }
     if incomingRooms.count != top.slots.count + 1 { incomingRooms = (0...top.slots.count).map { StripTimedValue($0 == incomingAt ? 1 : 0) } }

@@ -15,6 +15,7 @@ public final class SidebarView: NSView {
     }
   }
 
+  var paging = false
   private var stopped = false
   var context: SidebarContext?
   private let fixed = SidebarLayer()
@@ -316,8 +317,13 @@ public final class SidebarView: NSView {
     }
   }
 
+  func alignForInput() {
+    (superview as? SidebarPagerView)?.alignForInput()
+  }
+
   func logicalAccessibilityFrame(_ key: String) -> CGRect {
-    guard let item = logicalItems[logicalBase(key)], let window else { return .zero }
+    alignForInput()
+    guard !isHiddenOrHasHiddenAncestor, let item = logicalItems[logicalBase(key)], let window else { return .zero }
     return window.convertToScreen(convert(modelFrame(item), to: nil))
   }
 
@@ -337,7 +343,7 @@ public final class SidebarView: NSView {
   }
 
   func performLogicalAction(_ key: String, action: String) -> Bool {
-    guard !stopped, virtualizesRows, logicalLabel(key) != nil, revealLogical(key), let row = views[logicalBase(key)] as? SidebarRowView else { return false }
+    guard !stopped, !isHiddenOrHasHiddenAncestor, virtualizesRows, logicalLabel(key) != nil, revealLogical(key), let row = views[logicalBase(key)] as? SidebarRowView else { return false }
     if action == "press" {
       switch key {
       case "divider|tidy": context?.send(.tidy); return true
@@ -670,13 +676,18 @@ public final class SidebarView: NSView {
     SidebarDragController.placed(self)
   }
 
+  private var canKeepRowsHidden: Bool { paging && context?.host.renaming == nil }
+
   var effectiveClip: CGRect {
-    guard !stopped, !detachedFromWindow, !windowSuppressed, !isHiddenOrHasHiddenAncestor, bounds.width > 0, bounds.height > 0, window?.isMiniaturized != true else { return .zero }
+    guard !stopped, !detachedFromWindow, !windowSuppressed, canKeepRowsHidden || !isHiddenOrHasHiddenAncestor,
+      bounds.width > 0, bounds.height > 0, window?.isMiniaturized != true else { return .zero }
     var result = bounds
     var ancestor = superview
     while let current = ancestor {
       if current.isHidden { return .zero }
-      result = result.intersection(convert(current.bounds, from: current))
+      var clip = convert(current.bounds, from: current)
+      if paging { clip.origin.x += frame.minX }
+      result = result.intersection(clip)
       if result.isNull || result.isEmpty { return .zero }
       ancestor = current.superview
     }
@@ -1130,13 +1141,17 @@ public final class SidebarView: NSView {
         drag.cancelForModeChange()
       }
       viewportWatch.stop()
-      clearRealization()
+      stopViewportLink()
+      if !canKeepRowsHidden || superview?.isHiddenOrHasHiddenAncestor != false { clearRealization() }
     }
   }
 
   public override func viewDidUnhide() {
     super.viewDidUnhide()
-    if virtualizesRows { watchViewport(); reconcileViewport() }
+    if virtualizesRows {
+      watchViewport()
+      if !paging || views.isEmpty { reconcileViewport() }
+    }
   }
 
   public override func viewDidMoveToSuperview() {
@@ -1160,6 +1175,7 @@ public final class SidebarView: NSView {
     guard virtualizesRows, !stopped, !isHiddenOrHasHiddenAncestor, !detachedFromWindow else { viewportWatch.stop(); return }
     viewportWatch.watch(self) { [weak self] in
       guard let self, !self.stopped else { return }
+      if (self.superview as? SidebarPagerView)?.aligning == true { return }
       if self.bounds.size != self.lastSize {
         self.lastSize = self.bounds.size
         self.reconcile()
@@ -1178,10 +1194,10 @@ public final class SidebarView: NSView {
     onLayoutAnchorsChange?()
   }
 
-  private func syncPointer() {
+  func syncPointer() {
     guard let window, !isHiddenOrHasHiddenAncestor else { return }
     let at = window.convertPoint(fromScreen: DevPointer.screenPoint(in: window))
-    if bounds.contains(convert(at, from: nil)) { point(at) } else { setHover(nil, group: nil) }
+    point(at)
   }
 
   @objc private func devPointer(_ note: Notification) {
@@ -1204,7 +1220,8 @@ public final class SidebarView: NSView {
   }
 
   private func point(_ windowPoint: NSPoint) {
-    if FullScreenIslandCoverage.contains(windowPoint, in: window) || covered() { return setHover(nil, group: nil) }
+    alignForInput()
+    if !bounds.contains(convert(windowPoint, from: nil)) || FullScreenIslandCoverage.contains(windowPoint, in: window) || covered() { return setHover(nil, group: nil) }
     let row = rowAt(windowPoint)
     let groups = groupsAt(windowPoint)
     setHover(row, group: groups)
@@ -1212,6 +1229,7 @@ public final class SidebarView: NSView {
   }
 
   public func dragCarryTab(at windowPoint: NSPoint) -> String? {
+    alignForInput()
     guard !stopped, !isHiddenOrHasHiddenAncestor, bounds.contains(convert(windowPoint, from: nil)),
       let context, let kind = rowAt(windowPoint)?.item?.kind else { return nil }
     let id: String?
@@ -1258,6 +1276,7 @@ public final class SidebarView: NSView {
       return
     }
     let location = windowPoint ?? window.map { $0.convertPoint(fromScreen: DevPointer.screenPoint(in: $0)) }
+    if let location, paging { return point(location) }
     if let location, FullScreenIslandCoverage.contains(location, in: window) { return setHover(nil, group: nil) }
     setHover(row, group: row.item?.groups.last)
   }

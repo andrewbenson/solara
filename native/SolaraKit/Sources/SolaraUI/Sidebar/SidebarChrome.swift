@@ -409,6 +409,15 @@ public final class SidebarChromeView: NSView {
     layoutSubtreeIfNeeded()
   }
 
+  public func move(_ motion: ProfileMotion) {
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    defer { CATransaction.commit() }
+    pagerPosition = motion.position
+    paintDots()
+    for dot in dots { dot.move(motion) }
+  }
+
   public func setPagerPosition(_ next: Double) {
     pagerPosition = next
     paintDots()
@@ -863,6 +872,20 @@ final class SidebarProfileDot: NSView {
   override func layout() {
     super.layout()
     glyph.frame = bounds
+  }
+
+  func move(_ motion: ProfileMotion) {
+    guard let slot else { return }
+    func selectedAt(_ p: Double) -> Bool { abs(p - slot) * 13 < 5 }
+    func fill(_ p: Double) -> CGColor {
+      SidebarProfileStyle.fill(dark: dark, selected: selectedAt(p), hovered: hovered, pressed: pressed).cgColor
+    }
+    func alpha(_ p: Double) -> CGFloat {
+      pressed || selectedAt(p) ? 1 : SidebarChromeMetrics.dotOpacity(slot: slot, position: p, hovered: hovered)
+    }
+    motion.animate(layer, key: "backgroundColor", value: fill)
+    motion.animate(layer, key: "borderWidth") { selectedAt($0) ? 0.5 : 0.0 }
+    motion.animate(glyph.layer, key: "opacity", value: alpha)
   }
 
   private func repaint() {

@@ -29,24 +29,8 @@ private let omega = 2 * Double.pi / 0.25
 private let restDisplacement = 0.003
 private let restSpeed = 0.1
 private let historyWindow = 0.1
-private let linkStall = 0.05
-
 private func rubberBand(_ value: Double, _ dimension: Double) -> Double {
   (1 - 1 / (value * rubberCoefficient / dimension + 1)) * dimension
-}
-
-private final class ACPagerFrames: NSObject {
-  weak var pager: ACPager?
-  let generation: Int
-
-  init(_ pager: ACPager, generation: Int) {
-    self.pager = pager
-    self.generation = generation
-  }
-
-  @objc func frame(_ link: CADisplayLink) {
-    guard let pager, pager.frame(generation: generation, fromLink: true) else { return link.invalidate() }
-  }
 }
 
 public final class ACPager {
@@ -62,6 +46,24 @@ public final class ACPager {
     let target: Int
     let velocity: Double
     let start: CFTimeInterval
+
+    func sample(_ time: Double) -> (position: Double, velocity: Double) {
+      let x = from - Double(target)
+      let b = velocity + omega * x
+      let decay = exp(-omega * time)
+      return (Double(target) + (x + b * time) * decay, (velocity - omega * b * time) * decay)
+    }
+
+    var path: [Double] {
+      var values = [from]
+      for tick in 1...240 {
+        let next = sample(Double(tick) / 240)
+        if abs(next.position - Double(target)) < restDisplacement && abs(next.velocity) < restSpeed { break }
+        values.append(next.position)
+      }
+      values.append(Double(target))
+      return values
+    }
   }
 
   private static var pagers: [String: ACPager] = [:]
@@ -101,12 +103,12 @@ public final class ACPager {
   private var drag = Drag()
   #if SOLARA_PROBES
   private weak var probeArea: AnyObject?
+  public var probeAfterRelease: (() -> Void)?
   #endif
   private var history: [(time: TimeInterval, position: Double)] = []
   private var spring: Spring?
-  private var link: CADisplayLink?
-  private var lastLinkFrame: CFTimeInterval = 0
-  private var timer: Timer?
+  public var presentedPosition: (() -> Double?)?
+  private var completion: DispatchWorkItem?
   private var generation = 0
   #if DEBUG
   private var lastInput: [String: Any] = [:]
@@ -197,9 +199,10 @@ public final class ACPager {
     case "prepare":
       announceActivity(["seconds": 1, "speculative": true])
       if phase == .settling {
-        stopSpring()
+        catchSpring()
         phase = .holding
         publish()
+        emitPosition()
       }
     case "abandon":
       if phase == .holding {
@@ -220,14 +223,17 @@ public final class ACPager {
       let releasedAt = CACurrentMediaTime()
       track(distance, direction, timestamp, sample: false)
       release(velocity: releaseVelocity(at: timestamp), cancelled: input == "cancelled", at: releasedAt)
+      #if SOLARA_PROBES
+      if ACSwipe.probeDelivery { probeAfterRelease?() }
+      #endif
     default:
       break
     }
   }
 
   private func begin(_ area: ACPagerSurface) {
+    catchSpring()
     announceActivity()
-    stopSpring()
     let home = selected
     let x = position
     let lo = max(0, min(home - 1, Int(x.rounded(.down))))
@@ -276,6 +282,7 @@ public final class ACPager {
     velocity = 0
     phase = .idle
     publish()
+    emitPosition()
   }
   #endif
 
@@ -296,7 +303,7 @@ public final class ACPager {
       target = !flick ? Int(position.rounded()) : v > 0 ? Int(position.rounded(.down)) + 1 : Int(position.rounded(.up)) - 1
       target = max(0, home - 1, min(count - 1, home + 1, target))
     }
-    settle(to: target, velocity: towards(target, v), from: area, at: timestamp)
+    settle(to: target, velocity: towards(target, v), at: timestamp)
   }
 
   private func towards(_ target: Int, _ v: Double) -> Double {
@@ -309,6 +316,7 @@ public final class ACPager {
     sync(order: newOrder)
     let target = min(max(index, 0), count - 1)
     drag.area = nil
+    catchSpring()
     let v = phase == .settling ? velocity : 0
     settle(to: target, velocity: towards(target, v))
     return true
@@ -342,78 +350,61 @@ public final class ACPager {
     return target == selected || switchTo(target)
   }
 
-  private func settle(to target: Int, velocity v: Double, from origin: ACPagerSurface? = nil, at timestamp: TimeInterval? = nil) {
-    let startedAt = timestamp ?? CACurrentMediaTime()
-    announceActivity()
-    if target != selected {
+  private func settle(to target: Int, velocity v: Double, at timestamp: TimeInterval? = nil) {
+    stopSpring()
+    let token = generation
+    let changed = target != selected
+    if changed {
       selected = target
       sequence = ACPager.next()
       selectionSequence = sequence
-      publish()
-      emitState("selected")
     }
-    stopSpring()
     phase = .settling
     velocity = v
-    spring = Spring(from: position, target: target, velocity: v, start: startedAt)
-    let generation = self.generation
-    if let screen = origin?.surfaceWindow?.screen ?? surfaces.lazy.compactMap({ $0.surfaceWindow?.screen }).first {
-      let link = screen.displayLink(target: ACPagerFrames(self, generation: generation), selector: #selector(ACPagerFrames.frame(_:)))
-      let fps = Float(max(60, screen.maximumFramesPerSecond))
-      link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: fps, preferred: fps)
-      link.add(to: .main, forMode: .common)
-      self.link = link
-      lastLinkFrame = CACurrentMediaTime()
-    }
-    let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
-      guard let self else { return timer.invalidate() }
-      if self.link != nil, CACurrentMediaTime() - self.lastLinkFrame < linkStall { return }
-      if !self.frame(generation: generation) { timer.invalidate() }
-    }
-    RunLoop.main.add(timer, forMode: .common)
-    self.timer = timer
+    let motion = Spring(from: position, target: target, velocity: v, start: timestamp ?? CACurrentMediaTime())
+    let path = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? [] : motion.path
+    let duration = Double(max(0, path.count - 1)) / 240
+    if !path.isEmpty { spring = motion }
+    position = Double(target)
     publish()
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    emitPosition(path: path, duration: duration)
+    CATransaction.commit()
+    CATransaction.flush()
+    guard token == generation else { return }
+    announceActivity()
+    guard token == generation else { return }
+    if changed { emitState("selected") }
+    guard token == generation else { return }
+    let work = DispatchWorkItem { [weak self] in
+      guard let self, self.generation == token else { return }
+      self.stopSpring()
+      self.velocity = 0
+      self.phase = .idle
+      self.sequence = ACPager.next()
+      self.publish()
+      self.emitPosition()
+      self.emitState("settled")
+      self.reconcile()
+    }
+    completion = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + max(0, motion.start + duration - CACurrentMediaTime()), execute: work)
   }
 
-  fileprivate func frame(generation: Int, fromLink: Bool = false) -> Bool {
-    guard generation == self.generation, spring != nil else { return false }
-    if fromLink { lastLinkFrame = CACurrentMediaTime() }
-    step()
-    return generation == self.generation
-  }
-
-  private func step() {
-    guard let s = spring else { return }
-    let t = CACurrentMediaTime() - s.start
-    let x0 = s.from - Double(s.target)
-    let b = s.velocity + omega * x0
-    let decay = exp(-omega * t)
-    let x = (x0 + b * t) * decay
-    let v = (s.velocity - omega * b * t) * decay
-    if abs(x) < restDisplacement && abs(v) < restSpeed {
-      stopSpring()
-      position = Double(s.target)
-      velocity = 0
-      phase = .idle
-      sequence = ACPager.next()
-      publish()
-      emitPosition()
-      emitState("settled")
-      reconcile()
-      return
-    }
-    position = Double(s.target) + x
-    velocity = v
-    publish()
-    emitPosition()
+  private func catchSpring() {
+    guard phase == .settling else { return }
+    defer { stopSpring() }
+    guard let spring else { return }
+    let sample = spring.sample(max(0, CACurrentMediaTime() - spring.start))
+    position = presentedPosition?() ?? sample.position
+    velocity = sample.velocity
   }
 
   private func stopSpring() {
     generation += 1
-    link?.invalidate()
-    link = nil
-    timer?.invalidate()
-    timer = nil
+    completion?.cancel()
+    completion = nil
     spring = nil
   }
 
@@ -429,12 +420,18 @@ public final class ACPager {
     return counter
   }
 
-  private func emitPosition() {
+  private func emitPosition(path: [Double] = [], duration: Double = 0) {
     let timestamp = CACurrentMediaTime()
     let area = phase == .tracking ? drag.area as? ACPagerSurface : nil
     let all = surfaces
     (area ?? all.first { $0.surfaceWindow != nil } ?? all.first)?.pagerMoved(position)
-    NotificationCenter.default.post(name: pagerPosition, object: nil, userInfo: ["key": key, "position": position, "timestamp": timestamp])
+    var info: [String: Any] = ["key": key, "position": position, "timestamp": timestamp, "tracking": phase == .tracking || phase == .holding]
+    if let spring {
+      info["start"] = spring.start
+      info["duration"] = duration
+      info["path"] = path
+    }
+    NotificationCenter.default.post(name: pagerPosition, object: nil, userInfo: info)
   }
 
   private func emitState(_ name: String) {

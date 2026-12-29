@@ -221,8 +221,8 @@ final class TopStripHost {
     #endif
     pagerObserver = NotificationCenter.default.addObserver(forName: Notification.Name("SolaraPagerPosition"), object: nil, queue: nil) {
       [weak self] note in
-      guard note.userInfo?["key"] as? String == windowId, let position = note.userInfo?["position"] as? Double else { return }
-      MainActor.assumeIsolated { self?.view.setPagerPosition(position) }
+      guard let motion = ProfileMotion(note, windowId: windowId) else { return }
+      MainActor.assumeIsolated { self?.view.move(motion) }
     }
     if subscribeToStore, takesDrops {
       dragObserver = NotificationCenter.default.addObserver(forName: TabDragSession.changed, object: nil, queue: .main) {

@@ -149,6 +149,10 @@ public enum WindowFixtureProbe {
   }
 
   #if SOLARA_PROBES
+  public static func movingPage(_ id: String) -> CALayer? {
+    NativeSidebar.hosts[id]?.view.current?.layer ?? NativeTopStrip.hosts[id]?.view.current?.layer
+  }
+
   public static func pager(_ id: String) throws -> [String: Any] {
     func json(_ text: String) throws -> Any {
       try JSONSerialization.jsonObject(with: Data(text.utf8), options: .fragmentsAllowed)

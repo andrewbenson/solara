@@ -58,6 +58,9 @@ public final class SidebarPagerView: NSView {
   private var order: [String] = []
   private var pagerPosition: Double?
   private var warm: DispatchWorkItem?
+  private var warmed: String?
+  private var motion: ProfileMotion?
+  private var movingPages: [(slot: Int, view: SidebarView)] = []
   public var pendingScrollOffsets: [String: CGFloat] = [:]
 
   static let warmDelay: TimeInterval = 0.3
@@ -79,6 +82,7 @@ public final class SidebarPagerView: NSView {
     stopped = true
     warm?.cancel()
     warm = nil
+    endMotion()
     state = nil
     host = nil
     order = []
@@ -94,6 +98,11 @@ public final class SidebarPagerView: NSView {
   }
 
   public var current: SidebarView? { host.flatMap { pages[$0.profileId] } }
+
+  public override func hitTest(_ point: NSPoint) -> NSView? {
+    alignForInput()
+    return super.hitTest(point)
+  }
 
   public func profileDragPage(_ id: String) -> SidebarView? {
     guard host?.profileId == id, let current else { return nil }
@@ -116,7 +125,7 @@ public final class SidebarPagerView: NSView {
   public func describePages() -> [[String: Any]] {
     order.compactMap { id in
       guard let page = pages[id] else { return ["id": id, "made": false] }
-      return ["id": id, "made": true, "x": page.frame.minX, "hidden": page.isHidden, "docked": page.pageLayout.docked, "current": id == host?.profileId]
+      return ["id": id, "made": true, "x": page.frame.minX + (page.layer?.affineTransform().tx ?? 0), "hidden": page.isHidden, "docked": page.pageLayout.docked, "current": id == host?.profileId]
     } + [["position": position], ["player": playerDescription], ["views": Self.count(self), "windowViews": window?.contentView.map { Self.count($0) } ?? 0,
           "layers": layer.map { Self.layers($0) } ?? 0, "windowLayers": window?.contentView?.layer.map { Self.layers($0) } ?? 0, "classes": Self.classes(self)]]
   }
@@ -146,6 +155,11 @@ public final class SidebarPagerView: NSView {
     self.host = host
     order = ProfilePagerSelection.pageOrder(profileId: host.profileId, profiles: Self.profileIDs(state: state, windowId: windowId), looks: host.pages)
     pagerPosition = ProfilePagerSelection.retainedPosition(pagerPosition, previous: previous, next: order, selectionChanged: selectionChanged)
+    if previous != order {
+      endMotion()
+      if let warmed { pages[warmed]?.paging = false }
+      warmed = nil
+    }
     stale = Set(pages.keys)
     pendingScrollOffsets = pendingScrollOffsets.filter { order.contains($0.key) }
     for id in pages.keys where !order.contains(id) {
@@ -155,13 +169,64 @@ public final class SidebarPagerView: NSView {
       stale.remove(id)
     }
     place()
-    if !virtualizesRows { scheduleWarm() }
+    scheduleWarm()
+  }
+
+  public var presentedPosition: Double? { ProfileMotion.presented(order, pages) }
+
+  public func move(_ next: ProfileMotion) {
+    guard !stopped, order.count > 1 else { return }
+    guard next.moving else { return setPagerPosition(next.position) }
+    pagerPosition = next.position
+    motion = next
+    if next.tracking, let warm { warm.cancel(); self.warm = nil }
+    guard bounds.width > 0 else { return }
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    defer { CATransaction.commit() }
+    if next.tracking && !movingPages.isEmpty && movingPages.allSatisfy({ next.covers($0.slot) }) &&
+      (movingPages.count == 2 || next.position <= 0 || next.position >= Double(order.count - 1)) {
+      for (slot, page) in movingPages { next.move(page, slot: slot, width: bounds.width) }
+    } else {
+      place()
+    }
+  }
+
+  private(set) var aligning = false
+
+  func alignForInput() {
+    guard let motion, !aligning else { return }
+    aligning = true
+    defer { aligning = false }
+    motion.align(movingPages)
+  }
+
+  private func endMotion() {
+    for (_, page) in movingPages {
+      ProfileMotion.reset(page)
+      page.paging = false
+    }
+    movingPages = []
+    motion = nil
   }
 
   public func setPagerPosition(_ position: Double) {
     guard !stopped else { return }
+    let wasMoving = motion != nil
+    if virtualizesRows, wasMoving, let warm = neighbour, let page = pages[warm], page.paging {
+      warmed = warm
+    }
+    endMotion()
+    if let warmed, warmed != host?.profileId { pages[warmed]?.paging = true }
     pagerPosition = position
     place()
+    if wasMoving { current?.syncPointer() }
+    scheduleWarm()
+  }
+
+  public override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    if window != nil { scheduleWarm() }
   }
 
   public override func layout() {
@@ -186,20 +251,46 @@ public final class SidebarPagerView: NSView {
     guard let host, state != nil, bounds.width > 0 else { return }
     let ids = order
     let at = position
+    if let motion {
+      movingPages = []
+      if ids.contains(host.profileId) { sharedPlayer.driver = page(host.profileId) }
+      for (slot, id) in ids.enumerated() {
+        guard motion.covers(slot) else {
+          if let page = pages[id], !page.isHidden {
+            page.isHidden = true
+            page.paging = false
+            ProfileMotion.reset(page)
+          }
+          continue
+        }
+        let page = page(id)
+        page.paging = true
+        let x = motion.tracking ? page.frame.minX : (Double(slot) - at) * bounds.width
+        let frame = CGRect(x: x, y: 0, width: bounds.width, height: bounds.height)
+        if frame != page.frame { page.frame = frame }
+        if stale.contains(id) { refresh(id) }
+        page.isHidden = false
+        motion.move(page, slot: slot, width: bounds.width)
+        movingPages.append((slot, page))
+      }
+      return
+    }
     if ids.contains(host.profileId) { sharedPlayer.driver = page(host.profileId) }
     for (slot, id) in ids.enumerated() {
       let offset = Double(slot) - at
       let shown = abs(offset) < 1 || id == host.profileId && ids.count == 1
       if !shown {
         pages[id]?.isHidden = true
+        if id == warmed, stale.contains(id), pages[id]?.paging == true { refresh(id) }
         continue
       }
       let page = page(id)
+      page.paging = false
       let frame = NSRect(x: (offset * bounds.width).rounded(), y: 0, width: bounds.width, height: bounds.height)
       if page.frame != frame { page.frame = frame }
       page.isHidden = false
       if stale.contains(id) { refresh(id) }
-      if virtualizesRows { page.reconcileViewport() }
+      if virtualizesRows && page.views.isEmpty { page.reconcileViewport() }
     }
   }
 
@@ -207,7 +298,15 @@ public final class SidebarPagerView: NSView {
     if let page = pages[id] { return page }
     let page = SidebarView(windowId: windowId, favicons: favicons, virtualizesRows: virtualizesRows)
     page.bottomBarHeight = bottomBarHeight
-    page.onAction = { [weak self] action in self?.onAction(action) }
+    page.onAction = { [weak self] action in
+      guard let self else { return }
+      switch action {
+      case .newTab, .newTabDoubleClick, .tidy, .clear, .cleanUp, .scrolled:
+        guard id == host?.profileId else { return }
+      default: break
+      }
+      onAction(action)
+    }
     page.onLayoutAnchorsChange = { [weak self] in self?.onLayoutAnchorsChange?() }
     page.isHidden = true
     page.sharedPlayer = sharedPlayer
@@ -231,20 +330,47 @@ public final class SidebarPagerView: NSView {
     }
   }
 
+  private var neighbour: String? {
+    guard order.count > 1, let host, let home = order.firstIndex(of: host.profileId) else { return nil }
+    return order[home + 1 < order.count ? home + 1 : home - 1]
+  }
+
   private func scheduleWarm() {
-    warm?.cancel()
+    guard warm == nil, motion?.tracking != true, let neighbour else { return }
+    if virtualizesRows {
+      guard window != nil, !isHiddenOrHasHiddenAncestor else { return }
+      if pages.count <= 2, warmed == neighbour, pages[neighbour]?.paging == true, !stale.contains(neighbour),
+         pages[neighbour]?.views.isEmpty == false { return }
+    }
     let work = DispatchWorkItem { [weak self] in
-      guard let self, !self.stopped, let host else { return }
-      let ids = order
-      guard let home = ids.firstIndex(of: host.profileId) else { return }
-      for slot in [home - 1, home + 1] where slot >= 0 && slot < ids.count {
-        let id = ids[slot]
-        _ = page(id)
+      guard let self else { return }
+      warm = nil
+      guard !stopped, motion?.tracking != true, let host, bounds.width > 0, let neighbour = self.neighbour else { return }
+      if virtualizesRows && (window == nil || isHiddenOrHasHiddenAncestor) { return }
+      guard let home = order.firstIndex(of: host.profileId) else { return }
+      if virtualizesRows {
+        for (id, page) in pages where page.isHidden && id != neighbour && id != host.profileId {
+          if SidebarDragController.existing(page)?.followsProfilePager == true { continue }
+          pendingScrollOffsets[id] = page.scroll.contentView.bounds.minY
+          page.stop()
+          page.removeFromSuperview()
+          pages[id] = nil
+          stale.remove(id)
+        }
+        warmed = neighbour
+      }
+      let ids = !virtualizesRows && home > 0 && order[home - 1] != neighbour ? [neighbour, order[home - 1]] : [neighbour]
+      for id in ids {
+        let page = page(id)
+        guard page.isHidden else { continue }
+        page.paging = virtualizesRows
         if stale.contains(id) { refresh(id) }
+        else if virtualizesRows && page.views.isEmpty { page.reconcileViewport() }
+        page.layoutSubtreeIfNeeded()
       }
     }
     warm = work
-    DispatchQueue.main.asyncAfter(deadline: .now() + Self.warmDelay, execute: work)
+    DispatchQueue.main.asyncAfter(deadline: .now() + (motion == nil ? Self.warmDelay : 0.05), execute: work)
   }
 }
 

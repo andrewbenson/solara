@@ -59,6 +59,27 @@ import Testing
     return nil
   }
 
+  @Test func aHiddenMeetingDoesNotConsumeItsCountdownAlert() throws {
+    let (window, sidebar, view) = try header(with: nil)
+    let previous = SidebarMeetingCountdown.wiggled
+    defer {
+      sidebar.stop()
+      window.contentView = nil
+      SidebarLiveFeed.shared.apply(LiveState())
+      SidebarMeetingCountdown.wiggled = previous
+    }
+    let row = try #require(view as? GroupHeaderView)
+    sidebar.isHidden = true
+    var live = LiveState()
+    live.meetingGroups["g1"] = meeting(endingIn: 4.5)
+    SidebarLiveFeed.shared.apply(live)
+    SidebarMeetingCountdown.wiggled = []
+    row.render()
+    #expect(SidebarMeetingCountdown.wiggled.isEmpty)
+    sidebar.isHidden = false
+    #expect(SidebarMeetingCountdown.wiggled.contains("g1:5.0"))
+  }
+
   @Test func theLabelReadsLikeRNs() {
     let now = 1_000_000_000.0
     #expect(SidebarMeetingCountdown.timeRemaining(end: now + 4.2 * minute, now: now) == "5 min left")

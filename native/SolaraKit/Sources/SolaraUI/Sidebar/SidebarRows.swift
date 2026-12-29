@@ -302,15 +302,19 @@ class SidebarRowView: NSView {
   override func isAccessibilityElement() -> Bool { !retired && context?.virtualizesRows != true && accessibleTitle != nil }
   override func accessibilityRole() -> NSAccessibility.Role? { .button }
   override func accessibilityLabel() -> String? { accessibleTitle }
+  override func accessibilityFrame() -> NSRect {
+    hoverHost?.alignForInput()
+    return super.accessibilityFrame()
+  }
 
   override func accessibilityPerformPress() -> Bool {
-    guard !retired, accessibleTitle != nil else { return false }
+    guard !retired, !isHiddenOrHasHiddenAncestor, accessibleTitle != nil else { return false }
     click(SidebarClickMods([]), count: 1)
     return true
   }
 
   override func accessibilityPerformShowMenu() -> Bool {
-    guard !retired, accessibleTitle != nil else { return false }
+    guard !retired, !isHiddenOrHasHiddenAncestor, accessibleTitle != nil else { return false }
     contextMenu()
     return true
   }
@@ -333,6 +337,7 @@ class SidebarRowView: NSView {
   }
 
   override func mouseDragged(with event: NSEvent) {
+    hoverHost?.alignForInput()
     if let host = hoverHost, SidebarDragController.of(host).dragged(self, event) {
       pressed = false
       return
@@ -342,6 +347,7 @@ class SidebarRowView: NSView {
   }
 
   override func mouseUp(with event: NSEvent) {
+    hoverHost?.alignForInput()
     if let host = hoverHost, SidebarDragController.of(host).release(self, event) {
       pressed = false
       return
@@ -363,6 +369,7 @@ class SidebarRowView: NSView {
   override func otherMouseDown(with event: NSEvent) { pressToken = bindingToken }
 
   override func otherMouseUp(with event: NSEvent) {
+    hoverHost?.alignForInput()
     if context?.virtualizesRows == true && pressToken != bindingToken { return }
     pressToken = nil
     guard event.buttonNumber == 2, bounds.contains(convert(event.locationInWindow, from: nil)) else { return super.otherMouseUp(with: event) }
@@ -1001,7 +1008,17 @@ final class GroupHeaderView: SidebarRowView {
 
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
-    if window == nil { stopMeetingTick() }
+    if window == nil { stopMeetingTick() } else { renderMeeting() }
+  }
+
+  override func viewDidHide() {
+    super.viewDidHide()
+    stopMeetingTick()
+  }
+
+  override func viewDidUnhide() {
+    super.viewDidUnhide()
+    renderMeeting()
   }
 
   override func clearIdentity() {
@@ -1054,7 +1071,7 @@ final class GroupHeaderView: SidebarRowView {
       needsLayout = true
     }
     meetingLabel.textColor = countdown.urgent ? SidebarMeetingCountdown.nowColor(dark: context.palette.dark) : context.palette.textSecondary
-    if let left = countdown.minutesLeft {
+    if window != nil, !isHiddenOrHasHiddenAncestor, let left = countdown.minutesLeft {
       if meetingTick == nil {
         meetingTick = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
           MainActor.assumeIsolated { self?.renderMeeting() }
@@ -1797,7 +1814,7 @@ final class SidebarRenameField: NSTextField, NSTextFieldDelegate {
   required init?(coder: NSCoder) { fatalError() }
 
   func begin() {
-    guard let window else { return }
+    guard !finished, !isHiddenOrHasHiddenAncestor, let window else { return }
     window.makeFirstResponder(self)
     currentEditor()?.selectAll(nil)
     watchClicksAway()

@@ -216,6 +216,21 @@ try {
     return { frames: mine.flick.length, settle: mine.flick.at(-1)[0], duration, expectedDuration, worst, engine };
   });
 
+  for (const [id, point] of [["w1", SIDEBAR], ["w2", STRIP]]) {
+    await rep.check(`${tag}-glides-through-main-thread-stall-${id}`, async () => {
+      await reset();
+      const { stall } = await gesture(app, id, ...point, flick(-1), "stall");
+      rep.log(JSON.stringify({ id, stall }));
+      if (stall?.length !== 6 || stall.at(-1)[0] < 0.15 ||
+        stall.some(([, x, width]) => !(width > 0 && Math.abs(x) <= width * 1.01))) throw new Error(JSON.stringify(stall));
+      const progress = stall.map(([, x, width]) => -x / width);
+      const advances = progress.slice(1).filter((p, i) => p > progress[i] + 0.01);
+      if (advances.length < 3 || progress.at(-1) - progress[0] < 0.45) throw new Error(`glide stopped: ${JSON.stringify(stall)}`);
+      await nativeProfile(id, "work");
+      return stall;
+    });
+  }
+
   await rep.check(`${tag}-reverse-mid-settle`, async () => {
     await reset();
     const second = steps([18, 22, 22], true).map((s) => ({ ...s, atMs: s.atMs + 140, timestampMs: s.timestampMs + 140 }));

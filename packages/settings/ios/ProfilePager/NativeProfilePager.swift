@@ -125,10 +125,10 @@ final class ProfilePagerHost {
     commits.host = self
     positionObserver = NotificationCenter.default.addObserver(forName: Notification.Name("SolaraPagerPosition"), object: nil, queue: nil) {
       [weak self] note in
-      guard note.userInfo?["key"] as? String == windowId, let position = note.userInfo?["position"] as? Double else { return }
+      guard let motion = ProfileMotion(note, windowId: windowId) else { return }
       MainActor.assumeIsolated {
         guard let self, !self.stopped else { return }
-        self.tint.position = position
+        self.tint.move(motion)
       }
     }
     loadObserver = NotificationCenter.default.addObserver(forName: Notification.Name("SolaraCoreProfileDidLoad"), object: nil, queue: .main) {
@@ -157,6 +157,9 @@ final class ProfilePagerHost {
     loadObserver = nil
     if let swap { CFRunLoopRemoveObserver(CFRunLoopGetMain(), swap, .commonModes) }
     swap = nil
+    #if DEBUG
+    PagerTrace.stopSampling(self)
+    #endif
     sidebarTarget.use(nil)
     stripTarget.use(nil)
     peekTarget.use(nil)
@@ -218,6 +221,9 @@ final class ProfilePagerHost {
     }
     let pager = ACPager.named(windowId)
     self.pager = pager
+    pager.presentedPosition = { [weak self] in
+      MainActor.assumeIsolated { self?.presentedPosition }
+    }
     sidebarTarget.use(pager)
     stripTarget.use(pager)
     peekTarget.use(pager)
@@ -227,6 +233,12 @@ final class ProfilePagerHost {
     }
     guard previous != nil, selectionRequested || previous?.profileId != w.profileId && selectedProfile != w.profileId else { return }
     if pager.select(w.profileId, order: w.order.joined(separator: "\n")) { acknowledge() }
+  }
+
+  var presentedPosition: Double? {
+    if !sidebarTarget.isHidden { return NativeSidebar.hosts[windowId]?.view.presentedPosition }
+    if !peekTarget.isHidden { return TopStripPeekHost.hosts[windowId]?.strip.view.presentedPosition }
+    return NativeTopStrip.hosts[windowId]?.view.presentedPosition
   }
 
   private var selectedProfile: String? {
@@ -428,12 +440,21 @@ final class ProfileTintView: NSView {
     k == 0 ? 1 : min(1, max(0, position - Double(k - 1)))
   }
 
+  func move(_ motion: ProfileMotion) {
+    position = motion.position
+    for (k, page) in pages.enumerated() where k > 0 {
+      motion.animate(page.view.layer, key: "opacity") { Self.opacity(k, position: $0) }
+    }
+  }
+
   private func fade() {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     for (k, page) in pages.enumerated() { page.view.alphaValue = CGFloat(Self.opacity(k, position: position)) }
     CATransaction.commit()
   }
+
+  var presentedOpacities: [Double] { pages.map { Double($0.view.layer?.presentation()?.opacity ?? Float($0.view.alphaValue)) } }
 
   var opacities: [Double] { pages.map { Double($0.view.alphaValue) } }
 
@@ -447,19 +468,46 @@ final class ProfileTintView: NSView {
 enum PagerTrace {
   private static var observer: NSObjectProtocol?
   private static var samples: [[Any]] = []
+  private static var sampling: Timer?
+  private static weak var sampledHost: ProfilePagerHost?
+
+  static func stopSampling(_ host: ProfilePagerHost) {
+    guard sampledHost === host else { return }
+    sampling?.invalidate()
+    sampling = nil
+    sampledHost = nil
+  }
 
   static func toggle(_ windowId: String, _ on: Bool) -> String {
     if let observer { NotificationCenter.default.removeObserver(observer) }
     observer = nil
+    sampling?.invalidate()
+    sampling = nil
     let taken = samples
     samples = []
     if on {
       observer = NotificationCenter.default.addObserver(forName: Notification.Name("SolaraPagerPosition"), object: nil, queue: nil) { note in
         guard note.userInfo?["key"] as? String == windowId, let position = note.userInfo?["position"] as? Double else { return }
         let timestamp = note.userInfo?["timestamp"] as? Double ?? CACurrentMediaTime()
+        let settling = note.userInfo?["path"] != nil
         MainActor.assumeIsolated {
-          let tint = NativeProfilePager.hosts[windowId]?.tint.opacities ?? []
-          samples.append([timestamp, position, tint])
+          sampling?.invalidate()
+          sampling = nil
+          guard let host = NativeProfilePager.hosts[windowId] else { return }
+          if settling {
+            sampledHost = host
+            let timer = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak host] _ in
+              MainActor.assumeIsolated {
+                CATransaction.flush()
+                guard let host, let p = host.presentedPosition else { return }
+                samples.append([CACurrentMediaTime(), p, host.tint.presentedOpacities])
+              }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            sampling = timer
+          } else {
+            samples.append([timestamp, position, host.tint.opacities])
+          }
         }
       }
     }

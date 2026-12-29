@@ -643,6 +643,7 @@ final class ExtensionActionPopupHost: NSObject, SolaraCoreWebViewDelegate {
     let rect = root?.isFlipped == true ? native : CGRect(x: native.minX, y: (root?.bounds.height ?? 0) - native.maxY, width: native.width, height: native.height)
     return ["extensionId": intent.extensionId, "tabId": intent.tabId as Any? ?? NSNull(),
       "frame": Self.rect(rect), "anchor": Self.rect(anchor), "appeared": appeared,
+      "preferred": [preferred.width, preferred.height], "receivedPreferredSize": sized,
       "browserId": page?.browserId as Any? ?? NSNull()]
   }
 

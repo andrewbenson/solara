@@ -1,4 +1,3 @@
-import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 import { escapeHtml } from "../../../scripts/lib/fixture-html.mjs";
 import assert from "node:assert/strict";
 import { extensionsProbe } from "../../../scripts/lib/extensions-probe.mjs";
@@ -168,20 +167,46 @@ try {
   await rep.check("size-and-page-dismissal", async () => {
     const page = await app.page(`${extensionId}/popup.html`);
     try {
-      for (const [width, height] of [[420, 230], [60, 30]]) {
-        await page.eval(`document.body.style.width=${jsLiteral(`${width}px`)};document.body.style.height=${jsLiteral(`${height}px`)};true`);
-        await until("popup follows preferred size", async () => {
-          const info = await popup(little.id);
-          return info.frame && Math.abs(info.frame[2] - width - 1) <= 0.5 && Math.abs(info.frame[3] - height - 1) <= 0.5;
-        });
+      const initial = await popup(little.id);
+      assert.ok(initial.window[0] >= 437 && initial.window[1] >= 247, JSON.stringify(initial));
+      const resize = async (fixture, width, height) => {
+        const extent = await page.call((w, h) => {
+          const body = document.body;
+          body.style.width = w + "px";
+          body.style.height = h + "px";
+          return [body.scrollWidth, body.scrollHeight];
+        }, [width, height]);
+        if (fixture === "empty" || width === 420) assert.deepEqual(extent, [width, height]);
+        const [expectedWidth, expectedHeight] = extent;
+        let last;
+        try {
+          await until(`${fixture} popup follows preferred size ${width}x${height}`, async () => {
+            last = await popup(little.id);
+            return last.frame && Math.abs(last.frame[2] - expectedWidth - 1) <= 0.5 && Math.abs(last.frame[3] - expectedHeight - 1) <= 0.5;
+          });
+        } finally {
+          rep.log("popup size", { fixture, width, height, extent, last });
+        }
+        assert.equal(last.browserId, initial.browserId);
+      };
+      for (const fixture of ["current", "press-only", "empty"]) {
+        if (fixture === "press-only") await page.eval("document.getElementById('ask').remove(); document.querySelector('output').remove()");
+        if (fixture === "empty") await page.eval("document.body.replaceChildren()");
+        await resize(fixture, 420, 230);
+        await resize(fixture, 60, 30);
       }
     } finally { page.close(); }
     await click(little.id, 150, 300);
     await closed(little.id);
     assert.equal((await popup(little.id)).focusedTabId, little.tabId);
     return true;
-  });
+  }, { onFail: async () => {
+    const remaining = await popup(little.id);
+    rep.log("after size failure", remaining);
+    if (remaining.frame) await ext.run("extensionClose", {}, little.id);
+  } });
   await rep.check("toggle-and-navigation", async () => {
+    await closed(little.id);
     await open(little.id, little.tabId);
     await ext.open(little.id, little.tabId, extensionId);
     await closed(little.id);

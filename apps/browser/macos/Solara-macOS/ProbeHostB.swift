@@ -1598,7 +1598,9 @@ enum ProbeHostB {
     case "extensionPopup":
       guard Set(args.keys) == keys.union(["target"]), let target = args["target"] as? String,
         (1...128).contains(target.utf8.count) else { throw ProbeFailure.invalidArgument }
-      return ExtensionActionPopupRead.snapshot(windowId: target) ?? [:]
+      guard var snapshot = ExtensionActionPopupRead.snapshot(windowId: target) else { return [:] }
+      snapshot["windowKey"] = WindowHost.window(id: target)?.isKeyWindow == true
+      return snapshot
     case "extensionOpen", "extensionPin":
       let id = try extensionId()
       var payload: JSONObject = ["id": .string(id), "windowId": .string(windowId)]

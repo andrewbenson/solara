@@ -9,6 +9,11 @@ enum NativeSheets {
   nonisolated static let kind = "extensionSheet"
   fileprivate static var hosts: [String: SheetHost] = [:]
 
+  static func contains(_ view: NSView, windowId: String) -> Bool {
+    guard let sheet = hosts[windowId]?.sheet else { return false }
+    return view === sheet || view.isDescendant(of: sheet)
+  }
+
   static func set(_ windowId: String, _ json: String?) {
     guard let json, !json.isEmpty else {
       hosts[windowId]?.end()

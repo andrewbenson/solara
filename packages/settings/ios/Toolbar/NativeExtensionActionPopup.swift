@@ -375,6 +375,7 @@ final class ExtensionActionPopupHost: NSObject, SolaraCoreWebViewDelegate {
   private weak var pressedPage: NSView?
   private var measuring = false
   private var ended = false
+  private var awaitingDialog = false
   private var mouseMonitor: Any?
   private var notifications: [NSObjectProtocol] = []
 
@@ -418,15 +419,58 @@ final class ExtensionActionPopupHost: NSObject, SolaraCoreWebViewDelegate {
       }
       return keep ? event : nil
     }
-    for name in [NSWindow.didResignKeyNotification, NSWindow.willCloseNotification] {
-      notifications.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] note in
-        let restoreFocus = note.name != NSWindow.willCloseNotification
-        MainActor.assumeIsolated {
-          guard let self, NativeExtensionActionPopup.current === self else { return }
-          NativeExtensionActionPopup.close(windowId: self.intent.windowId, restoreFocus: restoreFocus)
-        }
-      })
+    let center = NotificationCenter.default
+    notifications.append(center.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self, NativeExtensionActionPopup.current === self else { return }
+        NativeExtensionActionPopup.close(windowId: self.intent.windowId, restoreFocus: false)
+      }
+    })
+    notifications.append(center.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self, NativeExtensionActionPopup.current === self else { return }
+        guard self.popupHasFocus else { return NativeExtensionActionPopup.close(windowId: self.intent.windowId) }
+        self.awaitingDialog = true
+        self.checkDialogFocus()
+      }
+    })
+    notifications.append(center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated {
+        if self?.awaitingDialog == true { self?.checkDialogFocus() }
+      }
+    })
+  }
+
+  private var popupHasFocus: Bool {
+    guard let page, let responder = window?.firstResponder as? NSView else { return false }
+    return responder.isDescendant(of: page)
+  }
+
+  private func isDialog(_ candidate: NSWindow?) -> Bool {
+    guard let window, let candidate, candidate !== window else { return false }
+    var parent = candidate.sheetParent ?? candidate.parent
+    if parent == nil { return candidate === NSApp.modalWindow }
+    while let current = parent {
+      if current === window { return true }
+      parent = current.sheetParent ?? current.parent
     }
+    return false
+  }
+
+  private func checkDialogFocus() {
+    DispatchQueue.main.async { [weak self] in
+      guard let self, self.awaitingDialog, NativeExtensionActionPopup.current === self else { return }
+      if self.isDialog(NSApp.keyWindow) { return }
+      self.awaitingDialog = false
+      guard self.window?.isKeyWindow == true else { return NativeExtensionActionPopup.close(windowId: self.intent.windowId) }
+      self.focusAfterDialog()
+    }
+  }
+
+  func focusAfterDialog() {
+    guard NativeExtensionActionPopup.current === self, window?.isKeyWindow == true,
+      !NativeExtensionSheets.isPresenting(for: self) else { return }
+    page?.focusPage()
   }
 
   func setAnchor(_ rect: CGRect) {
@@ -452,6 +496,10 @@ final class ExtensionActionPopupHost: NSObject, SolaraCoreWebViewDelegate {
   private func mouseDown(_ event: NSEvent) -> NSEvent? {
     guard !ended else { return event }
     if contains(event) { return event }
+    if awaitingDialog, event.window === NSApp.keyWindow, isDialog(event.window) { return event }
+    if event.window === window, NativeExtensionSheets.isPresenting(for: self),
+      let hit = root?.superview?.hitTest(event.locationInWindow),
+      NativeSheets.contains(hit, windowId: intent.windowId) { return event }
     let press = outsidePress(event)
     if case .page(let pressed) = press { pressedPage = pressed }
     NativeExtensionActionPopup.dismiss(event, focusPage: pressedPage != nil)

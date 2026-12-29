@@ -153,6 +153,10 @@ enum NativeExtensionSheets {
     return true
   }
 
+  static func isPresenting(for popup: ExtensionActionPopupHost) -> Bool {
+    lifetime.pending?.requester == .popup(popup.installRequesterId)
+  }
+
   static func showPins(_ window: String) {
     pinWindow = window
     render()
@@ -200,17 +204,24 @@ enum NativeExtensionSheets {
         sheet = WindowSheetState(kind: "pins", key: "pins", title: "Pin Extensions", busy: false, style: style, install: nil, pins: body)
       }
       rendered[id] = sheet.key
-      NativeSheets.present(id, sheet) { name, key, payload in event(window: id, name: name, key: key, payload: payload) }
+      let requester = receipt?.windowId == id ? receipt?.requester : nil
+      NativeSheets.present(id, sheet) { name, key, payload in
+        event(window: id, name: name, key: key, payload: payload, requester: requester)
+      }
     }
   }
 
-  private static func event(window: String, name: String, key: String, payload: [String: Any]) {
+  private static func event(window: String, name: String, key: String, payload: [String: Any], requester: ExtensionInstallLifetime.Requester?) {
     guard rendered[window] == key else { return }
     if name == "closed" {
       let generation = NativeStoreHandle.ownershipGeneration
       DispatchQueue.main.async {
         guard rendered[window] == nil, NativeStoreHandle.ownershipGeneration == generation,
           let state = store?.state, let tab = state.peeks[window]?.tabId ?? state.activeTabId(window) else { return }
+        if let popup = NativeExtensionActionPopup.current, popup.intent.windowId == window {
+          if requester == .popup(popup.installRequesterId) { popup.focusAfterDialog() }
+          return
+        }
         _ = SidePanelFocus.focus(windowId: window, tabId: tab)
       }
     } else if key == lifetime.pending?.id {

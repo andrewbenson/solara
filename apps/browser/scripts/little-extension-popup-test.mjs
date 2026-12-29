@@ -17,10 +17,15 @@ const scratch = resolve(scratchPath);
 mkdirSync(scratch, { recursive: true });
 const fixturePath = join(scratch, "extension");
 mkdirSync(fixturePath, { recursive: true });
-writeFileSync(join(fixturePath, "manifest.json"), JSON.stringify({ manifest_version: 3, name: "Little popup fixture", version: "1.0", action: { default_popup: "popup.html" }, background: { service_worker: "worker.js" } }));
+writeFileSync(join(fixturePath, "manifest.json"), JSON.stringify({ manifest_version: 3, name: "Little popup fixture", version: "1.0", optional_permissions: ["bookmarks"], action: { default_popup: "popup.html" }, background: { service_worker: "worker.js" } }));
 writeFileSync(join(fixturePath, "worker.js"), "chrome.runtime.onInstalled.addListener(() => {});");
-writeFileSync(join(fixturePath, "popup.html"), '<!doctype html><title>Little popup fixture</title><body style="margin:0;width:200px;height:80px;background:white"><button id="press">Press</button><script src="popup.js"></script></body>');
-writeFileSync(join(fixturePath, "popup.js"), "document.getElementById('press').addEventListener('click',()=>{document.body.dataset.pressed='yes'});");
+writeFileSync(join(fixturePath, "popup.html"), '<!doctype html><title>Little popup fixture</title><body style="margin:0;width:200px;height:80px;background:white"><button id="press">Press</button><button id="ask">Ask</button><output></output><script src="popup.js"></script></body>');
+writeFileSync(join(fixturePath, "popup.js"), `
+  document.getElementById("press").onclick = () => { document.body.dataset.pressed = "yes"; };
+  document.getElementById("ask").onclick = () => {
+    document.querySelector("output").value = String(confirm("Keep this popup?"));
+  };
+`);
 const server = createServer((req, res) => {
   res.writeHead(200, { "content-type": "text/html" });
   res.end(`<title>Little popup page</title><body style="background:white">${escapeHtml(req.url)}</body>`);
@@ -197,6 +202,77 @@ try {
     assert.ok((await state()).windows[little.id]);
     return true;
   });
+  await rep.check("another-window-dismisses-popup", async () => {
+    await open("main", "main-tab");
+    await click(little.id, 150, 300);
+    await closed("main");
+    return true;
+  });
+  await rep.check("popup-permission-scrim", async () => {
+    const initial = await open(little.id, little.tabId);
+    const page = await app.page(`${extensionId}/popup.html`);
+    try {
+      await page.eval("chrome.permissions.request({permissions:['bookmarks']}).then(answer => document.querySelector('output').value = String(answer)); true", { userGesture: true });
+      const sheet = await until("popup permission sheet", async () => {
+        const snapshot = await app.snapshot({ fields: ["windows.sheet"] });
+        const value = snapshot.windows.find((w) => w.id === little.id)?.sheet;
+        return value?.kind === "install" && value.focusInSheet && value;
+      });
+      const [x, y, , height] = sheet.scrim;
+      assert.ok(x + 12 < sheet.card[0] || y + height - 12 > sheet.card[1] + sheet.card[3]);
+      await sleep(650);
+      await click(little.id, x + 12, y + height - 12);
+      await until("permission declined in focused popup", () => page.eval("document.hasFocus() && document.querySelector('output').value === 'false'"));
+      assert.equal((await popup(little.id)).browserId, initial.browserId);
+      return true;
+    } finally {
+      page.close();
+      if ((await popup(little.id)).frame) await ext.run("extensionClose", {}, little.id);
+      await closed(little.id);
+    }
+  });
+  await rep.check("popup-confirm-and-focus", async () => {
+    const initial = await open(little.id, little.tabId);
+    const page = await app.page(`${extensionId}/popup.html`);
+    const alertSheets = (mode) => ext.run("engineFixture", { method: "devWindow", arguments: [little.number, `alertSheets:${mode}`] });
+    try {
+      assert.equal((await alertSheets(1)).value, "1");
+      await page.send("Page.enable");
+      await until("popup starts focused", async () => (await popup(little.id)).windowKey && await page.eval("document.hasFocus()"));
+      for (const accept of [true, false]) {
+        let dialog;
+        const stop = page.on("Page.javascriptDialogOpening", (event) => { dialog = event; });
+        try {
+          await page.eval("setTimeout(() => document.getElementById('ask').click(), 0); true", { userGesture: true });
+          await until("popup confirm opens", () => dialog);
+          assert.equal(dialog.type, "confirm");
+          assert.equal(dialog.message, "Keep this popup?");
+          assert.equal(dialog.hasBrowserHandler, true);
+          await until("confirm takes key status", async () => {
+            const info = await popup(little.id);
+            assert.equal(info.browserId, initial.browserId, "popup closed while awaiting the answer");
+            return info.windowKey === false;
+          });
+          assert.equal((await popup(little.id)).browserId, initial.browserId);
+          await page.send("Page.handleJavaScriptDialog", { accept });
+          dialog = null;
+          await until("answer and focus in the original popup", async () =>
+            (await popup(little.id)).windowKey && await page.eval("document.hasFocus()") &&
+            await page.eval("document.querySelector('output').value") === String(accept));
+          assert.equal((await popup(little.id)).browserId, initial.browserId);
+        } finally {
+          stop();
+          if (dialog) await page.send("Page.handleJavaScriptDialog", { accept: false }).catch(() => {});
+        }
+      }
+      return true;
+    } finally {
+      page.close();
+      await alertSheets(0);
+      if ((await popup(little.id)).frame) await ext.run("extensionClose", {}, little.id);
+      await closed(little.id);
+    }
+  });
   await rep.check("inactive-api-refused", async () => {
     await app.probe("window.closeDriver", { action: "event", number: little.number, event: "fakeAppActive:0" });
     try {
@@ -219,6 +295,16 @@ try {
       const s = await state();
       return !s.windows[little.id] && s.tabs[little.tabId]?.windowId === "main";
     });
+    return true;
+  });
+  await rep.check("closing-source-tab-releases-popup", async () => {
+    const main = windowFixture(app, "main");
+    const tabId = await main.open({ url: `${url}/temporary` });
+    await main.until("source tab loaded", (s) => s.active === tabId && s.tabs[tabId]?.title === "Little popup page" && !s.live[tabId]?.isLoading);
+    await open("main", tabId);
+    await app.probe("page.driver", { action: "closeTab", windowId: "main", tabId });
+    await main.until("source tab closed", (s) => !s.tabs[tabId]);
+    await closed("main");
     return true;
   });
   await rep.check("closing-little-releases-popup", async () => {

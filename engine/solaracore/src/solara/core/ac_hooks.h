@@ -15,8 +15,13 @@
 #include "chrome/browser/file_system_access/file_system_access_permission_request_manager.h"
 #include "chrome/browser/ui/extensions/extension_popup_types.h"
 #include "components/permissions/permission_prompt.h"
+#include "content/public/browser/session_storage_namespace_handle.h"
 #include "extensions/browser/extension_install_prompt_client.h"
 #include "ui/base/resource/resource_bundle.h"
+
+struct NavigateParams;
+void SolaraNavigateWithStorage(NavigateParams* params,
+                               content::SessionStorageNamespaceHandleMap storage);
 
 class Browser;
 class BrowserUiController;

@@ -1750,6 +1750,37 @@ def edit(s):
 hook(["  params->was_initiated_by_link_click =\n"], edit)
 PYHOOK
 
+hook "$src/chrome/browser/ui/navigator/browser_navigator.cc" "pinned link storage" <<'PYHOOK'
+field = "  content::SessionStorageNamespaceHandleMap pinned_link_storage;\n"
+argument = "    const AdditionalParams& options,\n"
+call = "            CreateTargetContents(*params, additional_params, params->url),"
+create = """  if (!options.pinned_link_storage.empty() &&
+      params.browser->GetProfile() == params.initiating_profile) {
+    return WebContents::CreateWithSessionStorage(create_params,
+                                                  options.pinned_link_storage);
+  }
+"""
+entry = """
+void SolaraNavigateWithStorage(NavigateParams* params,
+                               content::SessionStorageNamespaceHandleMap storage) {
+  AdditionalParams options;
+  options.pinned_link_storage = std::move(storage);
+  internal::NavigateImpl(params, options);
+}
+"""
+def edit(s):
+    for old, new in [
+        ("struct AdditionalParams {\n", "struct AdditionalParams {\n" + field),
+        ("CreateTargetContents(\n    const NavigateParams& params,\n", "CreateTargetContents(\n    const NavigateParams& params,\n" + argument),
+        ("            CreateTargetContents(*params, params->url),", call),
+        ("  return WebContents::Create(create_params);", create + "  return WebContents::Create(create_params);"),
+    ]:
+        assert s.count(old) == 1
+        s = s.replace(old, new)
+    return s + entry
+hook([field, argument, call, create, entry], edit, HOOKS)
+PYHOOK
+
 hook "$src/content/browser/web_contents/web_contents_impl.cc" "created window link bridge" <<'PYHOOK'
 old_namespace = "\nnamespace content {\n"
 decl = """

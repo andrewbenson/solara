@@ -50,6 +50,36 @@ enum NativePageOpens {
   private static var subscription: Int?
   private static var sources: [String] = []
   private static var modifiers: [String] = []
+
+  private struct Snapshot {
+    let profile: String
+    let window: String
+    let created: Double
+    let url: String
+    let revision: Int
+    let ownership: Int
+    let storage: NSObject
+
+    @MainActor
+    func matches(_ tab: Tab?, in store: Store) -> Bool {
+      guard let tab, ownership == NativeStoreHandle.ownershipGeneration,
+        profile == tab.profileId, window == tab.windowId, created == tab.createdAt,
+        url == tab.url, url == tab.navigation?.url, tab.adoptId == nil else { return false }
+      return revision == store.pageNavigationRevision(tab.id)
+    }
+  }
+
+  private static var snapshots: [String: Snapshot] = [:]
+
+  static func storageProvider(for binding: PageHostBinding, issuer: PageIssuer) -> (() -> NSObject?)? {
+    guard store === issuer.store, let snapshot = snapshots.removeValue(forKey: binding.tabId) else { return nil }
+    return { [weak binding, weak issuer] in
+      guard let binding, let issuer, issuer === PageIssuer.shared, WorkspaceWrites.store === issuer.store,
+        issuer.isCurrent(binding), snapshot.matches(issuer.store.state.tabs[binding.tabId], in: issuer.store) else { return nil }
+      return snapshot.storage
+    }
+  }
+
   private static var pending: [String: Pending] = [:]
   private static var seen: [String: TimeInterval] = [:]
   private static let consumer = "workspace-pinned-links"
@@ -117,6 +147,7 @@ enum NativePageOpens {
       store = next
       sources = []
       modifiers = []
+      snapshots.removeAll()
       pending.removeAll()
       seen.removeAll()
       if next == nil {
@@ -136,6 +167,7 @@ enum NativePageOpens {
   private static func sync() {
     guard let store else { return }
     let state = store.state
+    snapshots = snapshots.filter { $0.value.matches(state.tabs[$0.key], in: store) }
     let nextModifiers = [state.settings.peekModifier, state.settings.splitLinkModifier]
     if modifiers != nextModifiers {
       modifiers = nextModifiers
@@ -163,7 +195,8 @@ enum NativePageOpens {
       if let point = event["point"] as? [String: NSNumber], let x = point["x"]?.doubleValue, let y = point["y"]?.doubleValue,
         x.isFinite, y.isFinite { request["point"] = ["x": .number(x), "y": .number(y)] }
       let captured = request
-      Task { @MainActor in open(decision.receipt, request: captured, issuer: issuer, pinned: true) }
+      let storage = event["sessionStorage"] as? NSObject
+      Task { @MainActor in open(decision.receipt, request: captured, issuer: issuer, pinned: true, storage: storage) }
       return
     }
     guard event["phase"] as? String == "decide" else { return }
@@ -187,13 +220,24 @@ enum NativePageOpens {
     intercept = true
   }
 
-  private static func open(_ receipt: Receipt, request: JSONObject, issuer: PageIssuer, pinned: Bool = false) {
+  private static func open(_ receipt: Receipt, request: JSONObject, issuer: PageIssuer, pinned: Bool = false, storage: NSObject? = nil) {
     let store = issuer.store
     guard receipt.isCurrent(issuer), let rawURL = request["url"]?.string else { return }
     var options = request
     options["url"] = .string(toAppUrl(rawURL))
     let before = store.state
-    guard (try? store.transact(origin: .engine, { $0.openFromPage(receipt.source, request: options, pinned: pinned) })) != nil else { return }
+    guard (try? store.transact(origin: .engine, { session in
+      session.openFromPage(receipt.source, request: options, pinned: pinned) { id, revision in
+        guard let storage, before.tabs[id] == nil, let tab = session.state.tabs[id],
+          tab.profileId == receipt.source.profileId, tab.url == options["url"]?.string,
+          !Ids.isIncognitoProfile(tab.profileId) || tab.windowId == receipt.source.windowId else { return }
+        snapshots[id] = Snapshot(profile: tab.profileId, window: tab.windowId, created: tab.createdAt,
+          url: tab.url, revision: revision, ownership: receipt.ownership, storage: storage)
+      }
+    })) != nil else {
+      if let storage { snapshots = snapshots.filter { $0.value.storage !== storage } }
+      return
+    }
     NativeWorkspaceCommands.materializeChanges(before: before, after: store.state)
   }
 }

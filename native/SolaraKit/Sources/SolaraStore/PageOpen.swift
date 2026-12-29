@@ -43,7 +43,11 @@ public enum LittleSolaraEscape: Equatable, Sendable {
 }
 
 extension Session {
-  public func openFromPage(_ receipt: PageOpenSource, request: JSONObject, pinned: Bool = false) {
+  public func openFromPage(_ receipt: PageOpenSource, request: JSONObject, pinned: Bool = false,
+    onPreview: (String, Int) -> Void = { _, _ in }) {
+    func preview(_ id: String) {
+      if let revision = memory.pageNavigationRevisions[id] { onPreview(id, revision) }
+    }
     let s = state
     guard let window = s.windows[receipt.windowId], let url = request["url"]?.string,
       receipt == PageOpenSource(state: s, memory: memory, tabId: receipt.tabId) else { return }
@@ -58,7 +62,7 @@ extension Session {
     }
     if disposition == "peek" {
       guard receipt.isVisible(in: s) else { return }
-      _ = openPeek(opener, url, from: request["point"].flatMap { try? PeekPoint(value: $0) })
+      preview(openPeek(opener, url, from: request["point"].flatMap { try? PeekPoint(value: $0) }))
       return
     }
     let opensLittle = disposition == "littleSolara" || (window.isSmall && disposition == "foreground" && adopt != nil
@@ -73,7 +77,8 @@ extension Session {
       options.profileId = receipt.profileId
       options.url = url
       options.adoptId = adopt
-      _ = createWindow(options)
+      let id = createWindow(options)
+      if let tabId = state.activeTabId(id) { preview(tabId) }
       return
     }
     if disposition == "window" || disposition == "incognito" {

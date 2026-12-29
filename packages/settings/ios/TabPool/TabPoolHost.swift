@@ -31,6 +31,8 @@ final class TabPoolHost {
   var probeWatch: String? { didSet { probeCreated = 0; probeGone = 0 } }
   var probeCreated = 0
   var probeGone = 0
+  var holdNewLittlePages = false { didSet { refresh() } }
+  var replaceNextPeekURL = false
   private var mounting: Set<String>?
   func delayNewMounts(_ ms: Int) {
     mounting = ms == 0 ? nil : activePageWindows
@@ -340,6 +342,9 @@ final class TabPoolHost {
       }
       .filter { entry in
         guard let tab = state.tabs[entry.tabId] else { return false }
+        #if DEBUG && SOLARA_PROBES
+        if holdNewLittlePages, state.windows[entry.windowId]?.isSmall == true, pages[entry.tabId] == nil { return false }
+        #endif
         if tab.newTabPlaceholder == true, pages[entry.tabId] == nil, !placeholderPagesAllowed.contains(entry.tabId),
           state.settings.string("newTabOpens") != "commandBar" {
           deferPlaceholderPage(entry.tabId)
@@ -579,6 +584,8 @@ final class TabPoolHost {
         token.page?.notePresentationEvent(name, payload: payload)
         _ = self.reportEvent(tabId, token: token, name: name, payload: payload)
       }
+      let storage = NativePageOpens.storageProvider(for: binding, issuer: issuer)
+      (page.view as? SolaraCoreWebView)?.takePinnedLinkStorage = storage
       token.page = page
       if let given = props[tabId] { page.apply(given) }
       let entry = PoolPage(page: page, token: token) { [weak self, weak token] in
@@ -601,6 +608,12 @@ final class TabPoolHost {
   #endif
       pages[tabId] = entry
       follow(entry)
+      #if DEBUG && SOLARA_PROBES
+      if replaceNextPeekURL, peek?.tabId == tabId, let url = spec.url, let web = page.view as? SolaraCoreWebView {
+        replaceNextPeekURL = false
+        web.loadURL(url + "?replacement", userInitiated: true)
+      }
+      #endif
       return entry
     }
   }

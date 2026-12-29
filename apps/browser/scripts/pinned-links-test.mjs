@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { isAlive, launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { devtools, isAlive, launch, session, sleep } from "../../../scripts/lib/instance.mjs";
 import { workspace, command } from "../../../scripts/lib/workspace-probe.mjs";
 
 const app = process.argv[2];
@@ -17,7 +17,7 @@ noopener links peek; downloads, prevented clicks and script navigations keep Chr
 the same page; closing a Peek records nothing; the New tab and Little Solara choices; closing the pinned tab or its
 window while a Peek is open or a link is parked leaves no tab behind and no crash; with SOLARA_PEEK_STRICT a click
 without a native mouse-up is not routed; a page with a beforeunload handler (observed: whether it asks before a link that
-opens in a Peek). Groups: main, lifetimes, beforeunload, split, strict, presentation. The review probes are opt-in: review, review2, reviewQuit.`);
+opens in a Peek). Groups: storage, storageReview, main, lifetimes, beforeunload, split, strict, presentation. The review probes are opt-in: review, review2, reviewQuit.`);
   process.exit(2);
 }
 const evidence = resolve(process.argv[3] ?? ".pinned-links-evidence");
@@ -52,6 +52,14 @@ const server = createServer((request, response) => {
       <button id="arm" style="display:block;height:28px" onclick="window.onbeforeunload = (e) => { e.preventDefault(); e.returnValue = ''; }">arm</button>
       <input id="field" value="">`);
   }
+  if (url.pathname === "/bounce" || (url.pathname === "/out" && url.search === "?replacement")) {
+    response.writeHead(302, { Location: new URL("/returned", source).href });
+    return response.end();
+  }
+  if (url.pathname === "/embedded") return html(`<script>
+    parent.postMessage({ marker: sessionStorage.getItem("marker") }, ${JSON.stringify(other)});
+  </script>`);
+  if (url.pathname === "/returned") return html('<script>window.initial = sessionStorage.getItem("marker")</script><title>Returned</title>');
   if (url.pathname === "/dl" || url.pathname === "/dl2") {
     response.setHeader("Content-Type", "application/octet-stream");
     response.setHeader("Content-Disposition", `attachment; filename="pinned-link-${url.pathname.slice(1)}.bin"`);
@@ -110,7 +118,7 @@ const state = async instance => {
 };
 const pagesAt = async (instance, prefix) => (await instance.targets()).filter((t) => t.type === "page" && t.url.startsWith(prefix));
 
-async function click(instance, id, { from = source } = {}) {
+async function click(instance, id, { from = source, modifiers = 0 } = {}) {
   const page = await instance.page(typeof from === "function" ? from : (t) => t.url.startsWith(from));
   try {
     const rect = await page.call((elementId) => {
@@ -118,7 +126,7 @@ async function click(instance, id, { from = source } = {}) {
       return { x: r.left + 10, y: r.top + r.height / 2 };
     }, [id]);
     for (const type of ["mousePressed", "mouseReleased"])
-      await page.send("Input.dispatchMouseEvent", { type, x: rect.x, y: rect.y, button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 });
+      await page.send("Input.dispatchMouseEvent", { type, modifiers, x: rect.x, y: rect.y, button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 });
     return page.target.id;
   } finally {
     page.close();
@@ -176,6 +184,240 @@ async function peeks(instance, id, path) {
 }
 
 const groups = {
+  async storage() {
+    const out = {};
+    for (const [name, target, rel, expected, action, modifiers = 0] of [
+      ["command", "", "", null],
+      ["blank", "_blank", "", null],
+      ["noopener", "_blank", "noopener", null],
+      ["noreferrer", "_blank", "noreferrer opener", null],
+      ["shift", "_blank", "opener", null, null, 8],
+      ["option", "", "", null, null, 1],
+      ["plain", "", "", "plain", "expand"],
+      ["opener", "_blank", "opener", "opener", "split"],
+      ["named", "newContext", "", "named"],
+      ["selfNoopener", "_self", "noopener", "selfNoopener"],
+      ["selfNoreferrer", "", "noreferrer", "selfNoreferrer"],
+      ["namedNoopener", "newContext", "noopener", null],
+      ["openerBurst", "_blank", "opener", "at-click"],
+      ["private", "", "", "private"],
+      ["work", "", "", "work"],
+      ["little", "", "", "little", "littleSolara"],
+      ["littleBlank", "_blank", "", null, "littleSolara"],
+    ]) {
+      const label = "storage-" + name;
+      out[name] = await check(async () => {
+        const little = action === "littleSolara";
+        const instance = await start(label, {}, {
+          profiles: ["Personal", "Work"],
+          activeTabIds: { default: "pin", work: "work-tab" },
+          settings: { pinnedLinkTarget: little ? action : "peek", peekModifier: modifiers === 1 ? "alt" : "shift" },
+        });
+        try {
+          let windowId = "w1", sourceId = "pin", sourceURL = source;
+          if (name === "private" || name === "work") {
+            const regular = await instance.page(t => t.url === source);
+            try {
+              await regular.eval('sessionStorage.setItem("marker", "regular"); true');
+            } finally {
+              regular.close();
+            }
+            sourceURL += "?" + name;
+            if (name === "private") {
+              windowId = await command(instance, "createWindow", { url: sourceURL, incognito: true });
+              sourceId = await until("private source", async () => (await state(instance)).windows[windowId]?.active);
+            } else {
+              await command(instance, "switchProfile", windowId, "work");
+              sourceId = "work-tab";
+            }
+            await command(instance, "pinTabs", [sourceId], true);
+          }
+          await sleep(500);
+          const parent = await instance.page(t => t.url === sourceURL);
+          try {
+            await until("source ready", () => parent.eval('document.title === "Source"'));
+            assert.equal(await parent.eval('sessionStorage.getItem("marker")'), null);
+            await parent.call((name, target, rel) => {
+              sessionStorage.setItem("marker", name);
+              const link = document.getElementById("out");
+              link.target = target;
+              link.rel = rel;
+              if (name === "openerBurst") link.onclick = () => {
+                for (let i = 0; i < 256; i++) sessionStorage.setItem("flush" + i, "x".repeat(2048));
+                sessionStorage.setItem("marker", "at-click");
+                setTimeout(() => sessionStorage.setItem("marker", "after-click"), 0);
+              };
+              return true;
+            }, [name, target, rel]);
+            if (name === "command") assert(await command(instance, "openPeek", sourceId, other + "/out"));
+            else await click(instance, "out", { from: t => t.id === parent.target.id, modifiers });
+            const id = await until("link routed to " + name, async () => {
+              const s = await state(instance);
+              return little ? Object.values(s.windows).find(w => w.kind === "small")?.active : s.peeks?.[windowId]?.tabId;
+            });
+            const snapshot = await workspace(instance);
+            assert.equal(snapshot.tabs[id].profileId, snapshot.tabs[sourceId].profileId);
+            if (!little) assert.equal(snapshot.tabs[id].windowId, windowId);
+            const child = await instance.page(t => t.url === other + "/out");
+            try {
+              await until("second site loaded", () => child.eval('document.title === "Target /out"'));
+              assert.equal(await child.eval('sessionStorage.getItem("marker")'), null);
+              assert.equal(await child.eval("history.length"), 1);
+              assert.equal(await child.eval("window.opener === null"), true);
+              if (name === "plain") {
+                const embedded = await child.call(url => new Promise(resolve => {
+                  const frame = document.createElement("iframe");
+                  window.addEventListener("message", event => {
+                    if (event.source === frame.contentWindow && event.origin === new URL(url).origin) resolve(event.data.marker);
+                  });
+                  frame.src = url;
+                  document.body.append(frame);
+                }), [new URL("/embedded", source).href]);
+                assert.equal(embedded, null);
+              }
+              if (name === "openerBurst") await until("post-click write", () => parent.eval('sessionStorage.getItem("marker") === "after-click"'));
+              await parent.eval('sessionStorage.setItem("marker", "later"); true');
+              const returned = new URL("/returned", source).href;
+              await child.send("Page.navigate", { url: returned });
+              await until("first site loaded again", async () => (await pagesAt(instance, returned)).some(t => t.id === child.target.id));
+              await until("first script ran", () => child.eval('document.title === "Returned"'));
+              assert.equal(await child.eval("window.initial"), expected);
+              await child.eval('sessionStorage.setItem("marker", "child"); true');
+              assert.equal(await parent.eval('sessionStorage.getItem("marker")'), "later");
+              if (action && !little) {
+                await until("Peek ready", async () => (await peekSlot(instance))?.tabId === id);
+                await sleep(550);
+                assert.equal(await peekAction(instance, id, action), true);
+                await until("promotion committed", async () => {
+                  const s = await workspace(instance);
+                  return !s.peeks?.w1 && s.windows.w1.tabIds.includes(id) && (action === "expand"
+                    ? s.windows.w1.activeTabIds[s.windows.w1.profileId] === id
+                    : Object.values(s.splits).some(v => v.tabIds.includes(id) && v.tabIds.includes("pin")));
+                });
+                await sleep(500);
+                assert.equal((await pagesAt(instance, returned))[0]?.id, child.target.id);
+                assert.equal(await child.eval('sessionStorage.getItem("marker")'), "child");
+              }
+              assert.equal((await state(instance)).tabs[sourceId].url, sourceURL);
+            } finally {
+              child.close();
+            }
+          } finally {
+            parent.close();
+          }
+        } finally {
+          await stop(instance, label, out);
+        }
+      });
+    }
+    return out;
+  },
+  async storageReview() {
+    const out = {};
+    const returned = new URL("/returned", source).href;
+    for (const [name, expected] of [
+      ["redirect", "redirect"], ["blankRedirect", null], ["pendingURL", null],
+      ["delayed", "delayed"], ["sourceClosed", "sourceClosed"], ["newURL", null], ["sameURL", null],
+      ["reuse", null], ["quitPending", null], ["extension", "extension"],
+    ]) {
+      const label = "storage-" + name;
+      out[name] = await check(async () => {
+        const little = ["delayed", "sourceClosed", "newURL", "sameURL", "reuse", "quitPending"].includes(name);
+        const switches = [];
+        if (name === "extension") {
+          const ext = join(evidence, label, "extension");
+          mkdirSync(ext, { recursive: true });
+          writeFileSync(join(ext, "manifest.json"), JSON.stringify({
+            manifest_version: 3, name: "Tab observer", version: "1.0", permissions: ["tabs"],
+            background: { service_worker: "observe.js" },
+          }));
+          writeFileSync(join(ext, "observe.js"), "self.created = []; chrome.tabs.onCreated.addListener(tab => created.push(tab));");
+          switches.push("--load-extension=" + ext, "--disable-features=DisableLoadExtensionCommandLineSwitch");
+        }
+        const instance = await start(label, {}, { profiles: ["Personal", "Work"], switches,
+          settings: { pinnedLinkTarget: little ? "littleSolara" : "peek" } });
+        let worker;
+        try {
+          if (name === "extension") {
+            worker = await until("extension worker", async () => {
+              const t = (await instance.targets()).find(t => t.type === "service_worker" && t.url.endsWith("/observe.js"));
+              return t && devtools(t);
+            });
+            assert.equal(await worker.eval("created.length = 0"), 0);
+          }
+          if (little) assert((await peekFixture(instance, "holdLittle")).accepted);
+          if (name === "pendingURL") assert((await peekFixture(instance, "replacePeekURL")).accepted);
+          const parent = await instance.page(t => t.url === source);
+          try {
+            await parent.call((name, url) => {
+              sessionStorage.setItem("marker", name);
+              const link = document.getElementById("out");
+              link.href = url;
+              if (name === "blankRedirect") link.target = "_blank";
+              return true;
+            }, [name, other + (name === "pendingURL" ? "/out" : "/bounce")]);
+            const count = hits("/bounce");
+            await click(instance, "out", { from: t => t.id === parent.target.id });
+            const id = await until("preview created", async () => {
+              const s = await state(instance);
+              return little ? Object.values(s.windows).find(w => w.kind === "small")?.active : s.peeks?.w1?.tabId;
+            });
+            if (little) {
+              if (name === "delayed") await sleep(10500);
+              if (name === "sourceClosed") {
+                await command(instance, "closeTab", "pin");
+                await until("source destroyed", async () => !(await instance.targets()).some(t => t.id === parent.target.id));
+              }
+              if (name === "reuse") {
+                const result = await peekFixture(instance, "reuseLittleID");
+                assert(result.accepted);
+                assert.equal(result.tab, id);
+              }
+              if (name === "newURL" || name === "sameURL") {
+                const previous = (await workspace(instance)).tabs[id];
+                const next = name === "newURL" ? returned : previous.url;
+                await command(instance, "navigate", id, next);
+                const changed = (await workspace(instance)).tabs[id];
+                assert.equal(changed.url, previous.url);
+                assert.equal(changed.navigation.url, next);
+                assert.notEqual(changed.navigation.seq, previous.navigation.seq);
+              }
+              assert.equal(hits("/bounce"), count);
+              if (name === "quitPending") return;
+              assert((await peekFixture(instance, "releaseLittle")).accepted);
+            }
+            const child = await instance.page(t => t.url === returned);
+            try {
+              await until("redirect destination ready", () => child.eval('document.title === "Returned"'));
+              assert.equal(await child.eval("window.initial"), expected);
+              assert.equal(await child.eval("history.length"), 1);
+              assert.equal(hits("/bounce") - count, ["newURL", "pendingURL"].includes(name) ? 0 : 1);
+              if (worker) {
+                const tabs = await worker.eval("chrome.tabs.query({})");
+                const target = tabs.find(t => t.url === returned);
+                assert(target);
+                const created = (await worker.eval("created")).filter(t => t.id === target.id);
+                assert.equal(created.length, 1);
+                assert.equal(created[0].pendingUrl, other + "/bounce");
+                assert.equal(created[0].active, false);
+                assert.equal(created[0].openerTabId, tabs.find(t => t.url === source).id);
+                assert.equal((await state(instance)).windows.w1.active, "pin");
+              }
+            } finally {
+              child.close();
+            }
+          } finally {
+            parent.close();
+          }
+        } finally {
+          worker?.close();
+          await stop(instance, label, out);
+          assert.equal(out[label + ": quit"].quit, "quit");
+        }
+      });
+    }
+    return out;
+  },
   async review() {
     const instance = await start("review", {}, {
       profiles: ["Personal", "Work"],
@@ -1003,7 +1245,7 @@ async function start(name, env = {}, layout = {}) {
         { id: "plain", windowId: "w1", url: layout.splits || layout.profiles ? `${source}?plain` : source, title: "Source plain" },
         ...(layout.profiles ? [{ id: "work-tab", profileId: "work", windowId: "w1", url: `${source}?work` }] : []),
       ],
-      settings: { warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false, warnBeforeQuitting: false },
+      settings: { warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false, warnBeforeQuitting: false, ...layout.settings },
       ...(layout.splits ? { splits: layout.splits } : {}),
     }),
   });
@@ -1012,7 +1254,7 @@ async function start(name, env = {}, layout = {}) {
     await until("source document ready", async () => {
       const page = await instance.page((target) => target.url === source);
       try {
-        return await page.call(() => !!document.getElementById("field"), []);
+        return await page.call(() => !!document.getElementById("field"), []).catch(() => false);
       } finally {
         page.close();
       }

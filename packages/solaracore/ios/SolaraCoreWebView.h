@@ -24,6 +24,7 @@ extern NSNotificationName const SolaraCorePictureInPictureDidChangeNotification;
 @property (nonatomic) BOOL standalone;
 @property (nonatomic) BOOL temporary;
 @property (nonatomic, copy, nullable) NSString *temporarySource;
+@property (nonatomic, copy) NSObject * _Nullable (^ _Nullable takePinnedLinkStorage)(void);
 @property (nonatomic, copy, nullable) NSString *extensionHost;
 @property (nonatomic, strong, nullable) NSColor *pageBackgroundColor;
 @property (nonatomic, strong, nullable) NSColor *contentsBackgroundColor;

@@ -248,7 +248,16 @@ class PinnedLinkThrottle : public content::NavigationThrottle {
     SolaraCoreTab* tab = TabBridge::GetOrCreate(source_.get())->tab();
     id<SolaraCoreTabDelegate> delegate = tab.delegate;
     auto alive = weak_factory_.GetWeakPtr();
-    const BOOL taken = [delegate tab:tab shouldInterceptPinnedLink:request_];
+    NSMutableDictionary* intercepted = [request_ mutableCopy];
+    intercepted[@"sessionStorage"] =
+        CapturePinnedLinkStorage(source_.get(), contents.get(), asked_url_);
+    __block dispatch_block_t afterDiscard = nil;
+    if (new_window_) {
+      intercepted[@"afterDiscard"] = ^(dispatch_block_t deliver) {
+        afterDiscard = [deliver copy];
+      };
+    }
+    const BOOL taken = [delegate tab:tab shouldInterceptPinnedLink:intercepted];
     if (!alive) {
       ReleasePendingSoon(contents, true);
       return;
@@ -271,6 +280,10 @@ class PinnedLinkThrottle : public content::NavigationThrottle {
       discarded->tab->DestroyTabFeatures();
       base::SingleThreadTaskRunner::GetCurrentDefault()->DeleteSoon(
           FROM_HERE, std::move(discarded));
+      if (afterDiscard) {
+        base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE, base::BindOnce(afterDiscard));
+      }
     }
   }
 

@@ -1313,7 +1313,15 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
                             ? RestoreSavedHistory(controller, profile, view->_transferKey, url)
                             : nil;
     controller.hostChanges++;
-    if (!tab) tab = [controller.coreWindow openTab:url.length ? url : @"" profile:profile foreground:NO];
+    auto takeStorage = view.takePinnedLinkStorage;
+    view.takePinnedLinkStorage = nil;
+    NSObject *storage = takeStorage ? takeStorage() : nil;
+    if (!tab && !standalone && url.length && storage &&
+        [controller.coreWindow respondsToSelector:@selector(openTab:profile:foreground:pinnedLinkStorage:)]) {
+      tab = [controller.coreWindow openTab:url profile:profile foreground:NO pinnedLinkStorage:storage];
+    } else if (!tab) {
+      tab = [controller.coreWindow openTab:url.length ? url : @"" profile:profile foreground:NO];
+    }
     controller.hostChanges--;
     if (url.length && tab.loading) ACFieldMarkNow(view->_transferKey, @"start");
     if (tab && url.length) [view emit:@"execution" payload:@{@"url" : url, @"constructor" : @YES, @"loadId" : ProgressLoadID(tab)}];
@@ -1532,6 +1540,7 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
 }
 
 - (void)attach:(SolaraCoreTab *)tab replayComplete:(BOOL)complete {
+  _takePinnedLinkStorage = nil;
   if (TraceVisibility()) NSLog(@"[solaracore-vis] %@ attach tab=%d visible=%d", _transferKey, (int)tab.tabId, _visible);
   const BOOL shownEarly = [SolaraCoreEarlyWindow holdsPage:tab];
   [LiveViews() addObject:self];
@@ -1666,6 +1675,7 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
 }
 
 - (void)closeBrowser {
+  _takePinnedLinkStorage = nil;
   _createGeneration++;
   _creating = NO;
   if (!_tab) return;
@@ -3138,7 +3148,16 @@ static BOOL PinnedLinkGestureBypassed() {
   event[@"phase"] = @"intercepted";
   if (gPeekUpView == self && gPeekUpAt >= 0 && CACurrentMediaTime() - gPeekUpAt <= kPinnedLinkGestureLifetime)
     event[@"point"] = @{@"x" : @(gPeekUpPoint.x), @"y" : @(gPeekUpPoint.y)};
-  gPinnedLinkHandler(event);
+  void (^afterDiscard)(dispatch_block_t) = request[@"afterDiscard"];
+  if (afterDiscard) {
+    [event removeObjectForKey:@"afterDiscard"];
+    auto handler = gPinnedLinkHandler;
+    afterDiscard(^{
+      if (handler == gPinnedLinkHandler) handler(event);
+    });
+  } else {
+    gPinnedLinkHandler(event);
+  }
   return YES;
 }
 

@@ -16,6 +16,12 @@ class WebContents;
 
 namespace solaracore {
 
+#ifdef __OBJC__
+id CapturePinnedLinkStorage(content::WebContents* source,
+                            content::WebContents* destination,
+                            const GURL& target);
+#endif
+
 void InstallPinnedLinkHooks();
 void AddPinnedLinkThrottle(content::NavigationThrottleRegistry& registry);
 bool WantsPinnedLinkPolicy(content::WebContents* contents);

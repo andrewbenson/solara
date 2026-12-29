@@ -104,6 +104,23 @@ public enum WindowFixtureProbe {
     switch action {
     case "sample": return ["slot": NativePeek.sample(id) as Any? ?? NSNull()]
     case "frames": return ["frames": ["PeekOverlayView", "InlinePeekSlotView", "SolaraCoreWebView#1"].map { DropProbe.frame(windowNumber: number, classContains: $0) }]
+    case "holdLittle", "releaseLittle":
+      TabPoolHost.shared.holdNewLittlePages = action == "holdLittle"
+      return ["accepted": true]
+    case "reuseLittleID":
+      guard TabPoolHost.shared.holdNewLittlePages, let store = WorkspaceWrites.store,
+        let little = store.state.windows.values.first(where: { $0.isSmall }),
+        let tab = store.state.activeTabId(little.id), TabPoolHost.shared.pageView(tab) == nil else { return ["accepted": false] }
+      let revision = store.pageNavigationRevision(tab)
+      let commit = try? store.transact { session in
+        let original = session.state
+        session.set(session.removeTabs(original, [tab], record: false))
+        session.set(original)
+      }
+      return ["accepted": commit != nil && store.pageNavigationRevision(tab) > revision, "tab": tab]
+    case "replacePeekURL":
+      TabPoolHost.shared.replaceNextPeekURL = true
+      return ["accepted": true]
     case "remount": return ["accepted": false]
     case "closeTab": return ["consumed": NativeWorkspaceCommands.perform("closeTab", arg: nil, windowId: id)]
     default: return ["accepted": NativePeek.action(id, tabId: tabId, action: action)]

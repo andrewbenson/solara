@@ -282,7 +282,7 @@ enum ProbeHostA {
         guard keys == ["keys"], let modifiers = args["keys"] as? String, ["", "⌘"].contains(modifiers),
           state.windows[id]?.tabIds.contains("pin") == true else { throw ProbeFailure.invalidArgument }
         reply(response(["posted": SolaraCoreWebView.devPostPeekMouseUp(modifiers, over: "pin")]))
-      case "sample", "frames", "remount", "closeTab":
+      case "sample", "frames", "remount", "closeTab", "holdLittle", "releaseLittle", "replacePeekURL", "reuseLittleID":
         guard keys.isEmpty else { throw ProbeFailure.invalidArgument }
         reply(response(WindowFixtureProbe.peek(id, action: action, tabId: "", number: window.windowNumber)))
       case "expand", "split", "dismiss", "stopLoading":

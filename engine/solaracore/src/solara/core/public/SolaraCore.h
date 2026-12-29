@@ -217,6 +217,10 @@ SOLARACORE_EXPORT
 - (SolaraCoreTab*)openTab:(NSString*)url
               profile:(SolaraCoreProfile*)profile
            foreground:(BOOL)foreground;
+- (nullable SolaraCoreTab*)openTab:(NSString*)url
+                          profile:(SolaraCoreProfile*)profile
+                       foreground:(BOOL)foreground
+                pinnedLinkStorage:(nullable NSObject*)storage;
 - (nullable SolaraCoreTab*)openExtensionView:(NSString*)url
                                  profile:(SolaraCoreProfile*)profile
                                     kind:(NSString*)kind;

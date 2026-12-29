@@ -5,6 +5,7 @@
 #include <sstream>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/files/file_path.h"
@@ -99,6 +100,8 @@
 #include "solara/core/ac_hooks.h"
 #include "solara/core/ac_autofill_prompt.h"
 #include "solara/core/ac_browser.h"
+#include "solara/core/ac_pinned_links.h"
+#include "content/browser/dom_storage/session_storage_namespace_handle_impl.h"
 #include "solara/core/ac_content_hooks.h"
 #include "solara/core/ac_contents_background.h"
 #include "solara/core/ac_browser_window.h"
@@ -190,6 +193,40 @@
 #include "ui/gfx/mac/coordinate_conversion.h"
 
 extern "C" int ChromeMain(int argc, const char** argv);
+
+@interface SolaraPinnedLinkStorage : NSObject {
+ @public
+  base::WeakPtr<Profile> profile;
+  GURL url;
+  content::SessionStorageNamespaceHandleMap namespaces;
+}
+@end
+
+@implementation SolaraPinnedLinkStorage
+@end
+
+id solaracore::CapturePinnedLinkStorage(content::WebContents* source,
+                                       content::WebContents* destination,
+                                       const GURL& target) {
+  auto* context = source->GetBrowserContext();
+  const auto& handles = destination->GetController().GetSessionStorageNamespaceMap();
+  if (context != destination->GetBrowserContext() || handles.empty()) {
+    return nil;
+  }
+  SolaraPinnedLinkStorage* storage = [[SolaraPinnedLinkStorage alloc] init];
+  storage->profile = Profile::FromBrowserContext(context)->GetWeakPtr();
+  storage->url = target;
+  if (source != destination) {
+    storage->namespaces = handles;
+  } else {
+    for (const auto& [partition, handle] : handles) {
+      auto* original =
+          static_cast<content::SessionStorageNamespaceHandleImpl*>(handle.get());
+      storage->namespaces.emplace(partition, original->Clone());
+    }
+  }
+  return storage;
+}
 
 @interface SolaraCoreProfile (Lifetime)
 - (void)profileWillBeDestroyed;
@@ -1587,6 +1624,13 @@ static SolaraVideoOverlayWindow* NativePictureInPictureOverlayForWindow(
 - (SolaraCoreTab*)openTab:(NSString*)url
               profile:(SolaraCoreProfile*)profile
            foreground:(BOOL)foreground {
+  return [self openTab:url profile:profile foreground:foreground pinnedLinkStorage:nil];
+}
+
+- (SolaraCoreTab*)openTab:(NSString*)url
+                 profile:(SolaraCoreProfile*)profile
+              foreground:(BOOL)foreground
+       pinnedLinkStorage:(NSObject*)storage {
   Browser* browser = _host->BrowserFor(profile.chromeProfile);
   if (!browser) {
     return nil;
@@ -1599,7 +1643,15 @@ static SolaraVideoOverlayWindow* NativePictureInPictureOverlayForWindow(
   params.window_action = NavigateParams::WindowAction::kNoAction;
   base::AutoReset<solaracore::WindowHost::PendingOpen> pending(
       &_host->pending_open(), solaracore::WindowHost::PendingOpen{params.disposition, nullptr});
-  Navigate(&params);
+  SolaraPinnedLinkStorage* snapshot =
+      [storage isKindOfClass:SolaraPinnedLinkStorage.class]
+          ? (SolaraPinnedLinkStorage*)storage : nil;
+  if (snapshot && snapshot->profile.get() == browser->GetProfile() &&
+      snapshot->url == params.url && !snapshot->namespaces.empty()) {
+    SolaraNavigateWithStorage(&params, std::exchange(snapshot->namespaces, {}));
+  } else {
+    Navigate(&params);
+  }
   content::WebContents* contents = params.navigated_or_inserted_contents;
   if (!contents) {
     return nil;

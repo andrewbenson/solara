@@ -125,6 +125,7 @@ source_set("core") {
     "//components/password_manager/core/browser",
     "//components/prefs",
     "//components/input",
+    "//components/javascript_dialogs",
     "//components/remote_cocoa/app_shim",
     "//components/web_modal",
     "//components/webdata/common",

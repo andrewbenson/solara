@@ -34,6 +34,7 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
 #include "components/favicon/content/content_favicon_driver.h"
+#include "components/javascript_dialogs/tab_modal_dialog_manager.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "components/find_in_page/find_notification_details.h"
 #include "components/find_in_page/find_tab_helper.h"
@@ -1712,6 +1713,14 @@ void TabBridge::WasDiscarded() {
   SetAppBadge(nil);
   if (!alive) {
     return;
+  }
+  using DialogManager = javascript_dialogs::TabModalDialogManager;
+  if (auto* dialogs = DialogManager::FromWebContents(web_contents())) {
+    dialogs->CloseDialogWithReason(
+        DialogManager::DismissalCause::kCancelDialogsCalled);
+    if (!alive) {
+      return;
+    }
   }
   discarded_ = true;
   [tab_ notify:@selector(tabDidChangeDiscarded:)];

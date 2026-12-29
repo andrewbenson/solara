@@ -1073,7 +1073,12 @@ enum ProbeHostB {
         return ["value": JSONValue.object(sleep.batterySaverStatus(simulated: ["lowPowerMode": true, "onBattery": true, "batteryLevel": 0.1])).text()]
       }
       if op == "sleep", let id = args["tabId"] as? String, store.state.tabs[id]?.windowId == windowId {
-        return ["value": await sleep.sleepOnRequest(id)]
+        TabSleepRunner.probeRefusal = nil
+        let slept = await sleep.sleepOnRequest(id)
+        if !slept, let refusal = TabSleepRunner.probeRefusal, refusal.id == id {
+          return ["value": false, "reason": refusal.reason]
+        }
+        return ["value": slept]
       }
       var value: JSONObject = ["running": .bool(sleep.isRunning), "launchGraceMs": .number(sleep.launchGraceRemaining)]
       if op == "sweep" { value["slept"] = JSONValue(await sleep.sweepNow()) }

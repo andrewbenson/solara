@@ -9,6 +9,9 @@ public final class TabSleepRunner {
   public typealias Schedule = @MainActor (Double, @escaping @MainActor () -> Void) -> (@MainActor () -> Void)
   public typealias ObservePressure = @MainActor (@escaping @MainActor (TabSleepPolicy.Pressure) -> Void) -> (@MainActor () -> Void)
 
+  #if DEBUG
+  static var probeRefusal: (id: String, reason: String)?
+  #endif
   private static weak var activeRunner: TabSleepRunner?
   public static var hasActiveRunner: Bool { activeRunner?.isRunning == true }
   public private(set) var isRunning = false
@@ -223,28 +226,47 @@ public final class TabSleepRunner {
   }
 
   private func discard(_ id: String, run: UUID, automatic: Bool, downloads: DownloadCheck, allowed: @escaping @MainActor () -> Bool = { true }) async -> Bool {
-    guard isCurrent(run), let receipt = store.sequence({ receipt(id) }) else { return false }
+    @MainActor func refused(_ reason: @autoclosure () -> String) -> Bool {
+      #if DEBUG
+      if !automatic { Self.probeRefusal = (id, reason()) }
+      #endif
+      return false
+    }
+    guard isCurrent(run) else { return refused("runner unavailable") }
+    guard let receipt = store.sequence({ receipt(id) }) else {
+      return refused(store.sequence {
+        guard let page = pages.descriptor(tabID: id) else { return "no descriptor" }
+        return keepAliveReason(page, state: store.state) ?? "no workspace receipt"
+      })
+    }
     let profile = receipt.engineProfile
     if downloads.clear[profile] == nil { downloads.clear[profile] = await downloadsClear(profile) }
-    guard downloads.clear[profile] == true else { return false }
+    guard downloads.clear[profile] == true else { return refused("downloads") }
+    var stage = "Chromium eligibility"
     do {
       let reply = try await request(receipt, .reasonsNotToSleep, run: run, automatic: automatic)
-      guard store.sequence({ current(receipt, run: run) && eligibleDescriptor(id) == receipt.page }) else { return false }
+      guard store.sequence({ current(receipt, run: run) && eligibleDescriptor(id) == receipt.page }) else { return refused("page changed after eligibility check") }
       if automatic || reply != nil { lastChromeReasons[id] = reply }
-      guard let reasons = reply else { return false }
-      guard reasons.allSatisfy({ $0 == "pinnedTab" }), receipt.page.documentRevision != nil else { return false }
+      guard let reasons = reply else { return refused("no Chromium reply") }
+      guard reasons.allSatisfy({ $0 == "pinnedTab" }) else { return refused("Chromium \(reasons)") }
+      guard receipt.page.documentRevision != nil else { return refused("no document revision") }
+      stage = "unsaved work"
       let work = try await request(receipt, .evaluate(EngineCommand.tabSleepWork), run: run, automatic: automatic, timeout: .seconds(2))
-      guard work == .bool(false), isCurrent(run), await downloadsClear(profile) else { return false }
+      guard work == .bool(false) else { return refused("unsaved work or invalid probe result") }
+      guard isCurrent(run), await downloadsClear(profile) else { return refused("runner or downloads changed") }
       let command: PageRequest<PageDiscardOutcome> = .sleepIfEligible(waivingPinned: reasons.contains("pinnedTab"))
+      stage = "discard"
       let outcome = try await request(receipt, command, run: run, automatic: automatic, allowed: allowed)
-      return outcome == .discarded && store.sequence {
+      guard outcome == .discarded else { return refused("engine \(outcome)") }
+      let confirmed = store.sequence {
         guard current(receipt, run: run), let page = pages.descriptor(receipt.page.registration) else { return false }
         if page.documentRevision == receipt.page.documentRevision { return true }
         return store.state.live[id]?.discarded == true &&
           receipt.page.documentRevision.map { $0 &+ 1 } == page.documentRevision
       }
+      return confirmed || refused("discard returned but page changed")
     } catch {
-      return false
+      return refused("\(stage) request failed (\(type(of: error)))")
     }
   }
 

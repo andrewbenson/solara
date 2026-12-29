@@ -224,11 +224,18 @@ NSDictionary *NowPlayingState(NSDictionary *d, BOOL main) {
   NSMutableArray *actions = [NSMutableArray array];
   for (id action in Field<NSArray>(d, @"actions"))
     if ([action isKindOfClass:NSString.class] && [action length] <= 64 && actions.count < 32) [actions addObject:action];
+  auto boolean = ^id(NSString *key) {
+    NSNumber *value = Field<NSNumber>(d, key);
+    return value && CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID() ? (id)value : NSNull.null;
+  };
   double position = 0, duration = 0, rate = 1, timestamp = 0;
-  Finite(d, @"position", &position);
-  const bool hasDuration = Finite(d, @"duration", &duration) && duration >= 0;
-  Finite(d, @"playbackRate", &rate);
-  Finite(d, @"timestamp", &timestamp);
+  auto number = ^bool(NSString *key, double *out) {
+    return boolean(key) == NSNull.null && Finite(d, key, out);
+  };
+  number(@"position", &position);
+  const bool hasDuration = number(@"duration", &duration) && duration >= 0;
+  number(@"playbackRate", &rate);
+  number(@"timestamp", &timestamp);
   return @{
     @"frame" : Text(d, @"frame", 64) ?: @"",
     @"title" : Text(d, @"title", 1024) ?: @"",
@@ -241,9 +248,11 @@ NSDictionary *NowPlayingState(NSDictionary *d, BOOL main) {
     @"duration" : hasDuration ? @(duration) : NSNull.null,
     @"playbackRate" : @(rate),
     @"timestamp" : @(timestamp),
-    @"hasVideo" : @(Flag(d, @"hasVideo")),
+    @"hasVideo" : @([boolean(@"hasVideo") isEqual:@YES]),
     @"actions" : actions,
-    @"controllable" : @(Flag(d, @"controllable")),
+    @"microphoneActive" : boolean(@"microphoneActive"),
+    @"cameraActive" : boolean(@"cameraActive"),
+    @"controllable" : @([boolean(@"controllable") isEqual:@YES]),
     @"main" : @(main),
   };
 }
@@ -966,6 +975,7 @@ static NSString *ProgressLoadID(SolaraCoreTab *tab, BOOL replace = NO) {
   BOOL _seenByUser;
   id _sightObserver;
   BOOL _capturing;
+  BOOL _callCapture;
   BOOL _crashed;
   BOOL _leaving;
   BOOL _held;
@@ -1643,6 +1653,7 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
   reports[@"nowPlaying"] = _nowPlaying;
   reports[@"nowPlayingFrame"] = _nowPlayingFrame;
   reports[@"pinch"] = @(_pinchScale);
+  reports[@"callCapture"] = @(_callCapture);
   reports[@"capturing"] = @(_capturing);
   reports[@"crashed"] = @(_crashed);
   reports[@"seen"] = @(_seenByUser);
@@ -1667,6 +1678,7 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
   _nowPlaying = reports[@"nowPlaying"];
   _nowPlayingFrame = reports[@"nowPlayingFrame"];
   _pinchScale = [reports[@"pinch"] doubleValue];
+  _callCapture = [reports[@"callCapture"] boolValue];
   _capturing = [reports[@"capturing"] boolValue];
   _crashed = [reports[@"crashed"] boolValue];
   if (reports[@"seen"]) _seenByUser = [reports[@"seen"] boolValue];
@@ -3404,6 +3416,10 @@ static BOOL PinnedLinkGestureBypassed() {
 - (void)tabDidCommitDocument:(SolaraCoreTab *)tab {
   if (tab == _tab) {
     _credentialURL = nil;
+    if (!_replayingLaunch) {
+      _callCapture = NO;
+      [self resetPageMedia];
+    }
     if (_inPictureInPicture) solaracore_pip::ClearCaptions(self);
   }
   AdvanceRevealDocument(tab);
@@ -3861,14 +3877,17 @@ static NSString *LinkKeyAction(NSString *key) {
   }
   if (!_nowPlaying[_nowPlayingFrame ?: @""][@"playbackState"]) _nowPlayingFrame = nil;
   NSDictionary<NSString *, NSDictionary *> *frames = _nowPlaying;
+  const BOOL capturing = _callCapture;
   NSInteger (^rank)(NSString *) = ^NSInteger(NSString *f) {
     NSDictionary *np = f ? frames[f] : nil;
-    return ([np[@"controllable"] boolValue] ? 4 : 0) + ([np[@"playbackState"] isEqual:@"playing"] ? 2 : 0) + ([np[@"main"] boolValue] ? 1 : 0);
+    NSArray *actions = np[@"actions"];
+    BOOL call = [actions containsObject:@"hangup"] || [actions containsObject:@"togglemicrophone"] || [actions containsObject:@"togglecamera"];
+    return (capturing && call && [np[@"main"] boolValue] ? 8 : 0) + ([np[@"controllable"] boolValue] ? 4 : 0) + ([np[@"playbackState"] isEqual:@"playing"] ? 2 : 0) + ([np[@"main"] boolValue] ? 1 : 0);
   };
   for (NSString *f in _nowPlaying)
     if (_nowPlaying[f][@"playbackState"] && (!_nowPlayingFrame || rank(f) > rank(_nowPlayingFrame))) _nowPlayingFrame = f;
   NSMutableDictionary *state = [_nowPlaying[_nowPlayingFrame ?: @""] mutableCopy];
-  [state removeObjectsForKeys:@[ @"frame", @"main" ]];
+  [state removeObjectForKey:@"frame"];
   BOOL anyPlaying = NO;
   for (NSDictionary *report in frames.allValues)
     if ([report[@"anyPlaying"] boolValue]) anyPlaying = YES;
@@ -3885,6 +3904,7 @@ static NSString *LinkKeyAction(NSString *key) {
 
 - (void)tab:(SolaraCoreTab *)tab rendererGone:(NSString *)status code:(int)code {
   _crashed = YES;
+  _callCapture = NO;
   [self postUnreadEvent:@"closed" payload:@{}];
   [self resetPageMedia];
   if (tab == _tab && _inPictureInPicture) solaracore_pip::ClearCaptions(self);
@@ -4143,6 +4163,8 @@ static NSString *LinkKeyAction(NSString *key) {
 }
 
 - (void)mediaCommand:(NSString *)action seconds:(double)seconds {
+  if ([@[ @"togglemicrophone", @"togglecamera", @"hangup" ] containsObject:action] &&
+      (!_callCapture || !_nowPlayingFrame.length || ![_nowPlaying[_nowPlayingFrame][@"main"] boolValue] || ![_nowPlaying[_nowPlayingFrame][@"actions"] containsObject:action])) return;
   [self thawHiddenPage];
   [self callFrame:_nowPlayingFrame ?: @"" kind:@"media" json:JSONString(@{@"action" : action ?: @"", @"seconds" : @(seconds)})];
 }
@@ -4562,7 +4584,11 @@ static NSString *LinkKeyAction(NSString *key) {
 }
 
 - (void)tabDidChangeDiscarded:(SolaraCoreTab *)tab {
-  if (tab.discarded) [self postUnreadEvent:@"closed" payload:@{}];
+  if (tab.discarded) {
+    _callCapture = NO;
+    [self resetPageMedia];
+    [self postUnreadEvent:@"closed" payload:@{}];
+  }
   else {
     [self resetUnreadSignals];
     [self tabDidChangeAppBadge:tab];
@@ -4580,8 +4606,11 @@ static NSString *LinkKeyAction(NSString *key) {
 }
 
 - (void)tab:(SolaraCoreTab *)tab didChangeMediaAccess:(NSDictionary<NSString *, NSNumber *> *)access {
-  _capturing = [access[@"camera"] boolValue] || [access[@"microphone"] boolValue] || [access[@"screen"] boolValue];
+  if (tab != _tab) return;
+  _callCapture = [access[@"camera"] boolValue] || [access[@"microphone"] boolValue];
+  _capturing = _callCapture || [access[@"screen"] boolValue];
   [self emit:@"mediaAccess" payload:access ?: @{}];
+  if (_nowPlaying.count > 1) [self publishNowPlaying];
 }
 
 - (void)tab:(SolaraCoreTab *)tab externalAppRequest:(NSDictionary<NSString *, id> *)request {

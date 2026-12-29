@@ -27,7 +27,9 @@ public enum MediaStack {
 
   public static func visible(_ entries: [MediaStackEntry], state: BrowserState, windowId: String) -> [MediaStackEntry] {
     guard hidesWatchedTab, let front = entries.first else { return entries }
-    return watched(state: state, windowId: windowId).contains(front.tabId) ? [] : entries
+    let onScreen = watched(state: state, windowId: windowId)
+    guard onScreen.contains(front.tabId) else { return entries }
+    return entries.filter { $0.report.call != nil && !onScreen.contains($0.tabId) }
   }
 
   public static func kind(of state: BrowserState, tabId: String) -> MediaStackKind? {
@@ -42,7 +44,7 @@ public enum MediaStack {
   public static func entriesWithTotal(state: BrowserState, store: [String: NowPlayingStore.Entry], kind: MediaStackKind) -> (entries: [MediaStackEntry], totalCount: Int) {
     var out: [MediaStackEntry] = []
     for (tabId, entry) in store {
-      guard !entry.removed, entry.touchedAt > 0, entry.report.controllable, entry.report.playbackState != "none",
+      guard !entry.removed, entry.touchedAt > 0, entry.report.eligible,
         let tab = state.tabs[tabId], Self.kind(of: state, tabId: tabId) == kind else { continue }
       out.append(MediaStackEntry(tabId: tabId, windowId: tab.windowId, profileId: tab.profileId, report: entry.report, touchedAt: entry.touchedAt))
     }

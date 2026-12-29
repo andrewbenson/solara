@@ -14,6 +14,28 @@ public struct NowPlayingReport: Equatable, Sendable {
   public var hasVideo: Bool
   public var controllable: Bool
   public var actions: [String]
+  private var mainFrame = true
+  private var silentPreview = false
+  public var microphoneActive: Bool?
+  public var cameraActive: Bool?
+  public fileprivate(set) var call: MediaCall?
+
+  public var eligible: Bool { call != nil || (controllable && playbackState != "none") }
+
+  fileprivate mutating func updateCall(microphone: Bool, camera: Bool) {
+    guard mainFrame else { call = nil; return }
+    let mic = actions.contains("togglemicrophone")
+    let video = actions.contains("togglecamera")
+    let leave = actions.contains("hangup")
+    let handled = (microphone || camera) && (mic || video || leave)
+    let playback = !silentPreview && controllable && playbackState != "none" && (duration == nil || (camera && hasVideo))
+    guard handled || (microphone && playback) else {
+      call = nil
+      return
+    }
+    call = MediaCall(microphone: mic ? microphoneActive ?? microphone : nil,
+      camera: video ? cameraActive ?? camera : nil, canLeave: leave)
+  }
 
   public init(title: String = "", artist: String = "", artwork: String? = nil, playbackState: String, position: Double = 0,
     duration: Double? = nil, playbackRate: Double = 1, timestamp: Double = 0, hasVideo: Bool = false,
@@ -33,14 +55,25 @@ public struct NowPlayingReport: Equatable, Sendable {
 
   public init?(payload: [String: Any]) {
     guard let state = payload["state"] as? [String: Any] else { return nil }
-    let number = { (key: String) -> Double? in (state[key] as? NSNumber)?.doubleValue }
+    func number(_ key: String) -> Double? {
+      guard let value = state[key] as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(), value.doubleValue.isFinite else { return nil }
+      return value.doubleValue
+    }
+    func flag(_ key: String) -> Bool? {
+      guard let value = state[key] as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID() else { return nil }
+      return value.boolValue
+    }
     let playback = state["playbackState"] as? String ?? "none"
     self.init(
       title: state["title"] as? String ?? "", artist: state["artist"] as? String ?? "", artwork: state["artwork"] as? String,
       playbackState: ["playing", "paused"].contains(playback) ? playback : "none", position: max(0, number("position") ?? 0),
       duration: number("duration"), playbackRate: number("playbackRate") ?? 1, timestamp: number("timestamp") ?? 0,
-      hasVideo: (state["hasVideo"] as? NSNumber)?.boolValue ?? false, controllable: (state["controllable"] as? NSNumber)?.boolValue ?? false,
+      hasVideo: flag("hasVideo") == true, controllable: flag("controllable") == true,
       actions: state["actions"] as? [String] ?? [])
+    mainFrame = state["main"] == nil || flag("main") == true
+    silentPreview = flag("silentPreview") == true
+    microphoneActive = flag("microphoneActive")
+    cameraActive = flag("cameraActive")
   }
 
   public init?(json: JSONValue) {
@@ -52,6 +85,10 @@ public struct NowPlayingReport: Equatable, Sendable {
       duration: state["duration"]?.number, playbackRate: state["playbackRate"]?.number ?? 1, timestamp: state["timestamp"]?.number ?? 0,
       hasVideo: state["hasVideo"]?.bool ?? false, controllable: state["controllable"]?.bool ?? false,
       actions: state["actions"]?.array?.compactMap(\.string) ?? [])
+    mainFrame = state["main"] == nil || state["main"]?.bool == true
+    silentPreview = state["silentPreview"]?.bool == true
+    microphoneActive = state["microphoneActive"]?.bool
+    cameraActive = state["cameraActive"]?.bool
   }
 
   public var playing: Bool { playbackState == "playing" }
@@ -84,6 +121,8 @@ public final class NowPlayingStore {
     var touchedAt: Double
     var removed: Bool
     var ended: Bool
+    var call: MediaCall?
+    var offersCallPiP: Bool
 
     init(report: NowPlayingReport, touchedAt: Double, removed: Bool) {
       title = report.title
@@ -96,6 +135,8 @@ public final class NowPlayingStore {
       self.touchedAt = touchedAt
       self.removed = removed
       ended = report.ended
+      call = report.call
+      offersCallPiP = report.call != nil && report.actions.contains("enterpictureinpicture")
     }
   }
 
@@ -118,6 +159,8 @@ public final class NowPlayingStore {
     let heldOrder: Double?
     let pictureInPicture: String?
     let capture: TabCapture?
+    let devices: Devices?
+    let hiddenCall: Bool
   }
 
   enum Field: Hashable {
@@ -126,6 +169,13 @@ public final class NowPlayingStore {
     case capture
   }
 
+  struct Devices: Equatable {
+    let microphone: Bool
+    let camera: Bool
+  }
+
+  private var hiddenCalls = Set<String>()
+  private var devices: [String: Devices] = [:]
   public private(set) var capture: [String: TabCapture] = [:]
   private var heldOrder: [String: Double] = [:]
   public static let holdOrderMs: Double = 3000
@@ -134,12 +184,14 @@ public final class NowPlayingStore {
   public nonisolated init() {}
 
   public func report(tabId: String, _ report: NowPlayingReport?) {
-    guard let report else {
+    guard var report else {
       heldOrder[tabId] = nil
       guard entries.removeValue(forKey: tabId) != nil else { return }
       updateProtection(tabId)
       return changed()
     }
+    let active = devices[tabId]
+    report.updateCall(microphone: active?.microphone == true, camera: active?.camera == true)
     let before = entries[tabId]
     var entry = before ?? Entry(report: report, touchedAt: 0, removed: false)
     entry.report = report
@@ -147,11 +199,13 @@ public final class NowPlayingStore {
     let pausedNow = before?.report.playing == true && report.playbackState == "paused"
     let held = pausedNow && heldOrder.removeValue(forKey: tabId).map { $0 > now() } == true
     if startedPlaying { heldOrder[tabId] = nil }
-    if startedPlaying || (pausedNow && !held) { entry.touchedAt = now() }
-    if startedPlaying { entry.removed = false }
+    let joined = report.call != nil && before?.report.call == nil
+    if joined || (report.call == nil && (startedPlaying || (pausedNow && !held))) { entry.touchedAt = now() }
+    if hiddenCalls.contains(tabId) { entry.removed = true }
+    else if joined || (startedPlaying && report.call == nil) { entry.removed = false }
     guard entry != before else { return }
     entries[tabId] = entry
-    if before?.report.playing != entry.report.playing { updateProtection(tabId) }
+    updateProtection(tabId)
     if entry.shown != before?.shown { changed() }
   }
 
@@ -182,6 +236,7 @@ public final class NowPlayingStore {
 
   public func remove(_ tabId: String) {
     guard var entry = entries[tabId], !entry.removed else { return }
+    if entry.report.call != nil { hiddenCalls.insert(tabId) }
     entry.removed = true
     entries[tabId] = entry
     changed()
@@ -204,9 +259,14 @@ public final class NowPlayingStore {
     changed()
   }
 
-  public func setCapture(tabId: String, _ kind: TabCapture?) {
-    guard capture[tabId] != kind else { return }
+  public func setCapture(tabId: String, microphone: Bool, camera: Bool, screen: Bool) {
+    let kind: TabCapture? = screen ? .screen : microphone || camera ? .camera : nil
+    let active = microphone || camera ? Devices(microphone: microphone, camera: camera) : nil
+    guard capture[tabId] != kind || devices[tabId] != active else { return }
     capture[tabId] = kind
+    if active == nil { hiddenCalls.remove(tabId) }
+    devices[tabId] = active
+    if let current = entries[tabId]?.report { report(tabId: tabId, current) }
     changed()
   }
 
@@ -215,7 +275,7 @@ public final class NowPlayingStore {
   func snapshot(tabId: String) -> Snapshot? {
     let entry = entries[tabId], pip = pictureInPicture[tabId], capture = capture[tabId]
     guard entry != nil || pip != nil || capture != nil else { return nil }
-    return Snapshot(entry: entry, heldOrder: heldOrder[tabId], pictureInPicture: pip, capture: capture)
+    return Snapshot(entry: entry, heldOrder: heldOrder[tabId], pictureInPicture: pip, capture: capture, devices: devices[tabId], hiddenCall: hiddenCalls.contains(tabId))
   }
 
   func restore(_ state: Snapshot, tabId: String, excluding reported: Set<Field>) {
@@ -232,9 +292,12 @@ public final class NowPlayingStore {
     }
     if let kind = state.capture, capture[tabId] == nil, !reported.contains(.capture) {
       capture[tabId] = kind
+      devices[tabId] = state.devices
       restored = true
     }
+    if state.hiddenCall, devices[tabId] != nil { hiddenCalls.insert(tabId); restored = true }
     guard restored else { return }
+    if let current = entries[tabId]?.report { report(tabId: tabId, current) }
     updateProtection(tabId)
     changed()
   }
@@ -246,6 +309,8 @@ public final class NowPlayingStore {
     pictureInPicture[tabId] = nil
     pipReceipts[tabId] = nil
     capture[tabId] = nil
+    hiddenCalls.remove(tabId)
+    devices[tabId] = nil
     guard hasState else { return }
     updateProtection(tabId)
     changed()
@@ -259,7 +324,11 @@ public final class NowPlayingStore {
   private func updateProtection(_ tabId: String) {
     let report = entries[tabId]?.report
     let pip = pictureInPicture[tabId] != nil
-    let state = report == nil && !pip ? nil : MediaProtection(playing: report?.playing == true, pip: pip, hasSession: report != nil)
+    let session = report.map { item in
+      item.playbackState != "none" || item.call != nil ||
+        !item.actions.contains { ["togglemicrophone", "togglecamera", "hangup"].contains($0) }
+    } ?? false
+    let state = !session && !pip ? nil : MediaProtection(playing: report?.playing == true, pip: pip, hasSession: session)
     protection.withLock { $0[tabId] = state }
   }
 

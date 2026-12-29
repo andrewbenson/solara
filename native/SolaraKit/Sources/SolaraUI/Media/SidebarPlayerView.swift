@@ -52,6 +52,7 @@ public final class SidebarPlayerView: NSView, PointerCoverage {
   private let play = SidebarIconButton()
   private let next = SidebarIconButton()
   private let muteButton = SidebarIconButton()
+  private let callControls = CallControls()
   private let seek = SeekBarView()
   private let pipCorner = MediaCircleButton()
   private let closeCorner = MediaCircleButton()
@@ -106,6 +107,7 @@ public final class SidebarPlayerView: NSView, PointerCoverage {
       self.onAction?(.seek(p * duration))
     }
     addSubview(seek)
+    callControls.install(in: self) { [weak self] in self?.onAction?($0) }
     pipCorner.onPress = { [weak self] in
       guard let self, let state = self.state else { return }
       self.onAction?(state.inPictureInPicture ? .minimizePictureInPicture : .enterPictureInPicture)
@@ -195,6 +197,8 @@ public final class SidebarPlayerView: NSView, PointerCoverage {
     subtitle.color = card.secondary
     mutedIcon.set("speaker.slash.fill", size: 9, color: card.secondary)
     mutedIcon.isHidden = !next.muted
+    for button in [previous, play, self.next] { button.isHidden = next.call != nil }
+    callControls.update(next.call, palette: palette, ink: card.icon, size: 13)
     let tracks = next.tracks
     let skip = MediaFormat.skipSeconds
     for b in [previous, play, self.next, muteButton] {
@@ -203,6 +207,10 @@ public final class SidebarPlayerView: NSView, PointerCoverage {
     }
     previous.set(tracks ? "backward.fill" : "gobackward.\(skip)", size: tracks ? 10 : 12, weight: .regular, color: card.icon, tooltip: tracks ? "Play Previous Track" : "Skip back \(skip) seconds")
     play.set(next.ended ? "arrow.counterclockwise" : next.playing ? "pause.fill" : "play.fill", size: next.ended ? 12 : 13, weight: .regular, color: card.icon, tooltip: next.ended ? "Replay" : next.playing ? "Pause" : "Play")
+    muteButton.setAccessibilityElement(true)
+    muteButton.setAccessibilityRole(.button)
+    muteButton.onKeyboardOrAccessibilityPress = muteButton.onPress
+    muteButton.setAccessibilityLabel(next.muted ? "Unmute Site" : "Mute Site")
     muteButton.set(next.muted ? "speaker.slash.fill" : "speaker.wave.2.fill", size: 11, weight: .regular, color: card.icon, tooltip: next.muted ? "Unmute Site" : "Mute Site")
     self.next.set(tracks ? "forward.fill" : "goforward.\(skip)", size: tracks ? 10 : 12, weight: .regular, color: card.icon, tooltip: tracks ? "Play Next Track" : "Skip ahead \(skip) seconds")
     seek.colors = (palette.tokens.track, palette.tokens.fill, palette.tokens.hoverFill)
@@ -213,7 +221,7 @@ public final class SidebarPlayerView: NSView, PointerCoverage {
     }
     paintCorners()
     applyGlass()
-    if old?.playing != next.playing || ticker == nil { retick() }
+    if old?.playing != next.playing || old?.call != next.call || ticker == nil { retick() }
     tick()
     needsLayout = true
   }
@@ -244,7 +252,7 @@ public final class SidebarPlayerView: NSView, PointerCoverage {
     func ink(_ c: MediaCircleButton) -> NSColor { c.hovered ? palette.textPrimary : palette.textSecondary }
     pipCorner.set(state.inPictureInPicture ? "pip.exit" : "arrow.up.left.and.arrow.down.right", size: 10, weight: .semibold, color: state.inPictureInPicture ? palette.accent : ink(pipCorner), box: 13,
       tooltip: state.inPictureInPicture ? Self.minimizeTooltip : Self.enterTooltip)
-    closeCorner.set("xmark", size: 9, weight: .bold, color: ink(closeCorner), box: 13, tooltip: Self.closeTooltip)
+    closeCorner.set("xmark", size: 9, weight: .bold, color: ink(closeCorner), box: 13, tooltip: state.call == nil ? Self.closeTooltip : "Hide Call Controls")
     pipCorner.isHidden = !hovered || peeking || !state.offersPictureInPicture
     closeCorner.isHidden = !hovered || peeking
   }
@@ -252,7 +260,7 @@ public final class SidebarPlayerView: NSView, PointerCoverage {
   public func setPeeking(_ next: Bool, duration: TimeInterval) {
     guard next != peeking else { return }
     peeking = next
-    let views: [NSView] = [artView, title, mutedIcon, profileDot, subtitle, textHit, previous, play, self.next, muteButton, seek]
+    let views: [NSView] = [artView, title, mutedIcon, profileDot, subtitle, textHit, previous, play, self.next, muteButton, seek] + callControls.buttons
     NSAnimationContext.runAnimationGroup { ctx in
       ctx.duration = duration
       for v in views { v.animator().alphaValue = next ? 0 : 1 }
@@ -297,7 +305,7 @@ public final class SidebarPlayerView: NSView, PointerCoverage {
   private func retick() {
     ticker?.invalidate()
     ticker = nil
-    guard state?.playing == true, let window, window.occlusionState.contains(.visible), !window.isMiniaturized else { return }
+    guard state?.call == nil, state?.playing == true, let window, window.occlusionState.contains(.visible), !window.isMiniaturized else { return }
     let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
     timer.tolerance = 0.1
     RunLoop.main.add(timer, forMode: .common)
@@ -403,7 +411,10 @@ public final class SidebarPlayerView: NSView, PointerCoverage {
   }
 
   public override func mouseDown(with event: NSEvent) {}
-  public override func mouseUp(with event: NSEvent) { if peeking { onPeekPress?() } }
+  public override func mouseUp(with event: NSEvent) {
+    if peeking { onPeekPress?() }
+    else if state?.call != nil, cardRect.contains(convert(event.locationInWindow, from: nil)) { onAction?(.backToTab) }
+  }
   public override func mouseDragged(with event: NSEvent) {}
   public override func rightMouseDown(with event: NSEvent) {}
   public override func rightMouseUp(with event: NSEvent) {}
@@ -458,6 +469,7 @@ public final class SidebarPlayerView: NSView, PointerCoverage {
     let seekX = pad - 4 + 72 + 6
     let volumeWidth = Self.volumeButtonWidth
     muteButton.frame = CGRect(x: volumeIconRightEdge(width: width) + volumeIconInset - volumeWidth, y: row, width: volumeWidth, height: volumeWidth)
+    callControls.layout(left: pad - 4, top: row, right: muteButton.frame.minX)
     seek.frame = CGRect(x: seekX, y: row + 6, width: max(0, muteButton.frame.minX - seekX - 6), height: 12)
     let size = Self.cornerSize, overhang = Self.cornerOverhang
     closeCorner.frame = CGRect(x: width + overhang - size, y: -overhang, width: size, height: size)
@@ -501,7 +513,15 @@ public final class SidebarPlayerView: NSView, PointerCoverage {
 
 #if SOLARA_PROBES
   public var controlLabels: [String: String] {
-    ["play": play.toolTip ?? "", "previous": previous.toolTip ?? "", "next": next.toolTip ?? "",
+    if state?.call != nil {
+      var labels = callControls.visible.mapValues { $0.toolTip ?? "" }
+      labels["art"] = artView.toolTip
+      labels["mute"] = muteButton.toolTip
+      labels["close"] = closeCorner.toolTip
+      if state?.offersPictureInPicture == true { labels["pip"] = pipCorner.toolTip }
+      return labels
+    }
+    return ["play": play.toolTip ?? "", "previous": previous.toolTip ?? "", "next": next.toolTip ?? "",
       "art": artView.toolTip ?? "", "close": closeCorner.toolTip ?? "", "mute": muteButton.toolTip ?? "", "pip": state?.offersPictureInPicture == true ? pipCorner.toolTip ?? "" : ""]
   }
 #endif
@@ -509,6 +529,11 @@ public final class SidebarPlayerView: NSView, PointerCoverage {
   public var controlFrames: [String: CGRect] {
     var frames = ["play": play.frame, "art": artView.frame, "seek": seek.frame, "close": closeCorner.frame, "mute": muteButton.frame, "title": textHit.frame]
     if state?.offersPictureInPicture == true { frames["pip"] = pipCorner.frame }
+    if state?.call != nil {
+      frames["play"] = nil
+      frames["seek"] = nil
+      for (name, button) in callControls.visible { frames[name] = button.frame }
+    }
     return frames
   }
   public var cornersShown: Bool { !closeCorner.isHidden }

@@ -20,6 +20,9 @@
 #include "base/strings/string_util.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
+#include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
+#include "chrome/browser/media/webrtc/media_stream_capture_indicator.h"
+#include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
@@ -68,7 +71,8 @@ const std::vector<std::string_view>* HeldFields(const std::string& kind) {
           {"nowPlaying",
            {"frame", "title", "artist", "album", "artwork", "playbackState",
             "position", "duration", "playbackRate", "hasVideo", "actions",
-            "controllable", "timestamp"}},
+            "controllable", "timestamp", "anyPlaying", "microphoneActive",
+            "cameraActive"}},
       });
   auto it = fields->find(kind);
   return it == fields->end() ? nullptr : &it->second;
@@ -463,6 +467,10 @@ void PageChannel::Hold(content::RenderFrameHost& frame,
   base::DictValue kept;
   for (std::string_view field : *fields) {
     if (const base::Value* found = value->GetDict().Find(field)) {
+      if ((field == "microphoneActive" || field == "cameraActive" ||
+           field == "anyPlaying") && !found->is_bool()) {
+        continue;
+      }
       kept.Set(field, found->Clone());
     }
   }
@@ -613,10 +621,19 @@ bool PageChannel::HasFrame(const std::string& frame_id) {
   return frame && frame->IsRenderFrameLive();
 }
 
+static bool OtherPictureInPictureCaptures(content::WebContents* contents) {
+  auto* holder = PictureInPictureWindowManager::GetInstance()->GetWebContents();
+  return holder && holder != contents &&
+         MediaCaptureDevicesDispatcher::GetInstance()
+             ->GetMediaStreamCaptureIndicator()
+             ->IsCapturingUserMedia(holder);
+}
+
 PictureInPictureRoute PageChannel::EnterPictureInPictureForClick(
     std::optional<base::TimeTicks> click,
     base::OnceCallback<void(bool)> element_opened) {
-  if (!click || !MainDocumentUnchangedSince(*click)) {
+  if (!click || !MainDocumentUnchangedSince(*click) ||
+      OtherPictureInPictureCaptures(&GetWebContents())) {
     return PictureInPictureRoute::kNone;
   }
   if (content::SolaraMainFrameHandlesEnterPictureInPicture(&GetWebContents())) {
@@ -644,7 +661,8 @@ void PageChannel::EnterPictureInPictureInDocument(
   content::RenderFrameHost* main = GetWebContents().GetPrimaryMainFrame();
   mojom::ACPage* page = nullptr;
   if (document && main->GetGlobalId() == frame &&
-      MainDocumentUnchangedSince(click)) {
+      MainDocumentUnchangedSince(click) &&
+      !OtherPictureInPictureCaptures(&GetWebContents())) {
     page = MainPage();
   }
   if (!page) {

@@ -37,6 +37,44 @@ import Testing
     view.mouseUp(with: try event(.leftMouseUp, in: view))
   }
 
+  @Test func callControlsReplacePlaybackOnBothCards() throws {
+    var current = state(playing: true, tracks: true)
+    current.call = MediaCall(microphone: true, camera: false, canLeave: true)
+    let side = sidebar(current)
+    let hover = mini(current)
+    var presses: [MediaAction] = []
+    side.onAction = { presses.append($0) }
+    hover.onAction = { presses.append($0) }
+    for view in [side, hover] as [NSView] {
+      let buttons = view.subviews.compactMap { $0 as? SidebarIconButton }.filter { !$0.isHidden && $0.toolTip != "Mute Site" }
+      #expect(buttons.map(\.toolTip) == ["Mute Microphone", "Turn Camera On", "Leave Call"])
+      #expect(buttons.allSatisfy { $0.accessibilityLabel() == $0.toolTip })
+      let camera = try #require(buttons.first { $0.toolTip == "Turn Camera On" })
+      let leave = try #require(buttons.last)
+      #expect(leave.frame.minX - camera.frame.maxX >= 12)
+      for button in buttons { try click(button) }
+      #expect(view.subviews.compactMap { $0 as? SeekBarView }.allSatisfy { $0.isHidden && !$0.seekable })
+    }
+    #expect(presses == [.toggleMicrophone, .toggleCamera, .hangup, .toggleMicrophone, .toggleCamera, .hangup])
+    current.call = MediaCall(microphone: false, camera: true, canLeave: false)
+    side.update(current)
+    hover.update(current)
+    for view in [side, hover] as [NSView] {
+      let labels = view.subviews.filter { !$0.isHidden }.compactMap(\.toolTip)
+      #expect(labels.contains("Unmute Microphone") && labels.contains("Turn Camera Off") && !labels.contains("Leave Call"))
+    }
+    current.call = MediaCall(microphone: nil, camera: nil, canLeave: false)
+    side.update(current)
+    hover.update(current)
+    for frames in [side.controlFrames, hover.controlFrames] {
+      #expect(frames["mute"] != nil && frames["art"] != nil)
+      #expect(["play", "seek", "previous", "microphone", "camera", "hangup"].allSatisfy { frames[$0] == nil })
+    }
+    side.update(state())
+    hover.update(state())
+    #expect(side.controlFrames["play"] != nil && hover.controlFrames["seek"] != nil)
+  }
+
   @Test func sidebarTransportUsesCurrentPlaybackAndTrackState() throws {
     let view = sidebar(state())
     let buttons = view.subviews.compactMap { $0 as? SidebarIconButton }.filter { !$0.isHidden }

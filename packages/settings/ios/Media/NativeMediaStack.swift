@@ -65,7 +65,7 @@ enum NativeMediaStack {
     let shared = MediaStack.entriesWithTotal(state: state, store: NowPlayingStore.shared.entries, kind: window.incognito ? .incognito : .normal)
     let theme = theme(look)
     let players = MediaStack.visible(shared.entries, state: state, windowId: windowId).compactMap { player(tabId: $0.tabId, report: $0.report, state: state, theme: theme, incognito: window.incognito) }
-    return (players, shared.totalCount)
+    return (players, players.count < shared.entries.count ? players.count : shared.totalCount)
   }
 
   static func theme(_ look: NativeLayoutAppearance) -> MediaThemeState {
@@ -87,7 +87,8 @@ enum NativeMediaStack {
       duration: report.duration, tracks: report.actions.contains("nexttrack") || report.actions.contains("previoustrack"),
       artwork: art(tabId, report.artwork), url: tab.url, favicon: tab.favicon, profileId: tab.profileId, theme: theme,
       profileName: incognito ? "Private" : state.profiles[tab.profileId]?.name, profileColor: incognito ? nil : NativeLayoutAppearance(state: state, profileId: tab.profileId, incognito: false).tokens["accent"],
-      hasVideo: report.hasVideo, holdsPictureInPicture: NowPlayingStore.shared.pictureInPicture[tabId] != nil)
+      hasVideo: report.hasVideo || (report.call != nil && report.actions.contains("enterpictureinpicture")),
+      holdsPictureInPicture: NowPlayingStore.shared.pictureInPicture[tabId] != nil, call: report.call)
   }
 
   static func host(_ url: String) -> String {
@@ -98,8 +99,8 @@ enum NativeMediaStack {
   static func hoverPlayer(tabId: String, state: BrowserState, windowId: String) -> MediaPlayerState? {
     guard let tab = state.tabs[tabId], tab.windowId == windowId, tab.pinned, let window = state.windows[windowId],
       state.settings["sidebarMediaControls"]?.bool != false,
-      let entry = NowPlayingStore.shared.entries[tabId], entry.report.controllable, entry.report.playbackState != "none",
-      !entry.report.title.isEmpty || entry.report.artwork?.isEmpty == false else { return nil }
+      let entry = NowPlayingStore.shared.entries[tabId], entry.report.eligible,
+      entry.report.call != nil || !entry.report.title.isEmpty || entry.report.artwork?.isEmpty == false else { return nil }
     let look = NativeLayoutAppearance(state: state, profileId: window.profileId, incognito: window.incognito)
     return player(tabId: tabId, report: entry.report, state: state, theme: theme(look), incognito: window.incognito)
   }
@@ -149,17 +150,22 @@ enum NativeMediaStack {
       let binding = issuer.binding(tabId: tabId), issuer.isCurrent(binding) else { return }
     let identity = binding.identity
     let command: PageCommand
+    let call = NowPlayingStore.shared.entries[tabId]?.report.call
     switch action {
+    case .toggleMicrophone, .toggleCamera, .hangup:
+      guard call?.supports(action) == true else { return }
+      command = .mediaCommand(action.name, 0)
     case .dismiss:
       return issuer.dismissMedia(tabId: tabId, identity: identity)
-    case .toggle: command = .mediaCommand("toggle", 0)
-    case .previous: command = .mediaCommand("previous", 0)
-    case .next: command = .mediaCommand("next", 0)
+    case .toggle, .previous, .next:
+      guard call == nil else { return }
+      command = .mediaCommand(action.name, 0)
     case .skip(let seconds):
+      guard call == nil else { return }
       NowPlayingStore.shared.seek(tabId: tabId, seconds: Double(seconds), relative: true)
       command = .mediaCommand("seekBy", Double(seconds))
     case .seek(let seconds):
-      guard seconds.isFinite else { return }
+      guard call == nil, seconds.isFinite else { return }
       NowPlayingStore.shared.seek(tabId: tabId, seconds: seconds, relative: false)
       command = .mediaCommand("seekTo", seconds)
     case .backToTab:

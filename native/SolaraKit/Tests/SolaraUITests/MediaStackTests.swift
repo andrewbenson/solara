@@ -38,6 +38,35 @@ import Testing
   private let playing = NowPlayingReport(title: "T", playbackState: "playing", controllable: true)
   private let paused = NowPlayingReport(title: "T", playbackState: "paused", controllable: true)
 
+  @Test func silentCallJoinsTheStackOnlyDuringCapture() throws {
+    let state = try state()
+    let store = makeStore()
+    func ids() -> [String] { MediaStack.entries(state: state, store: store.entries, kind: .normal).map(\.tabId) }
+    store.report(tabId: "a", playing)
+    store.report(tabId: "b", NowPlayingReport(playbackState: "none", controllable: false, actions: ["hangup"]))
+    #expect(ids() == ["a"])
+    store.setCapture(tabId: "b", microphone: true, camera: false, screen: false)
+    #expect(ids() == ["b", "a"])
+    store.report(tabId: "c", playing)
+    #expect(ids() == ["c", "b", "a"])
+    store.setCapture(tabId: "b", microphone: false, camera: false, screen: false)
+    #expect(ids() == ["c", "a"])
+  }
+
+  @Test func watchingAnotherPlayerKeepsBackgroundCallsInTheirOwnWindowKind() throws {
+    let state = try state()
+    let store = makeStore()
+    for id in ["b", "y"] {
+      store.setCapture(tabId: id, microphone: true, camera: false, screen: false)
+      store.report(tabId: id, NowPlayingReport(playbackState: "none", controllable: false, actions: ["hangup"]))
+    }
+    for id in ["a", "x"] { store.report(tabId: id, playing) }
+    let normal = MediaStack.entries(state: state, store: store.entries, kind: .normal)
+    let hidden = MediaStack.entries(state: state, store: store.entries, kind: .incognito)
+    #expect(MediaStack.visible(normal, state: state, windowId: "w1").map(\.tabId) == ["b"])
+    #expect(MediaStack.visible(hidden, state: state, windowId: "w3").map(\.tabId) == ["y"])
+  }
+
   @Test func theStackTakesEveryProfileMostRecentFirstAndHoldsThree() throws {
     let state = try state()
     let store = makeStore()

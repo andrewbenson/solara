@@ -277,9 +277,15 @@ final class WebKitHub: NSObject, WKScriptMessageHandler {
 
   func makeUserContentController() -> WKUserContentController {
     let controller = WKUserContentController()
-    controller.addUserScript(WKUserScript(source: Self.pageScript, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Self.world))
+    let callPress = "solara:call-" + UUID().uuidString
+    let sessionEvent = "solara:session-" + UUID().uuidString
+    func bindPress(_ script: String) -> String {
+      script.replacingOccurrences(of: "solara:call-press", with: callPress)
+        .replacingOccurrences(of: "solara:media-session", with: sessionEvent)
+    }
+    controller.addUserScript(WKUserScript(source: bindPress(Self.pageScript), injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Self.world))
     controller.add(self, contentWorld: Self.world, name: "solara")
-    controller.addUserScript(WKUserScript(source: WebKitPageScript.mediaBridge, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
+    controller.addUserScript(WKUserScript(source: bindPress(WebKitPageScript.mediaBridge), injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
     if !Self.passkeysEntitled {
       controller.addUserScript(WKUserScript(source: Self.hidePasskeys, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
     }

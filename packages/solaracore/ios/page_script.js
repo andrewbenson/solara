@@ -73,6 +73,8 @@
     listenFor(m, 0);
   };
   const isPlaying = (m) => !m.paused && !m.ended;
+  const devices = {};
+  const callActions = ["togglemicrophone", "togglecamera", "hangup"];
   const pickMedia = (all = [...document.querySelectorAll("video,audio")]) => {
     if (active && !all.includes(active) && tracked.has(active)) all.push(active);
     const current = all.includes(active) ? active : null;
@@ -119,7 +121,8 @@
     }
     const md = session && session.metadata;
     let state = null;
-    if (el || md || anyPlaying) {
+    const hasCallHandler = callActions.some((name) => actions.has(name));
+    if (el || md || anyPlaying || hasCallHandler) {
       const duration = positionState?.duration ?? el?.duration;
       const sessionState = session ? session.playbackState : "none";
       state = {
@@ -135,9 +138,10 @@
         playbackRate: positionState?.playbackRate ?? el?.playbackRate ?? 1,
         hasVideo: !!el && el.tagName === "VIDEO" && el.videoWidth > 0,
         actions: [...actions.keys()],
+        ...devices,
         controllable: !!el && heard.has(el) && (sessionState !== "none" || !oneShot(el)),
       };
-      if (!state.title && !el && !anyPlaying) state = null;
+      if (!state.title && !el && !anyPlaying && !hasCallHandler) state = null;
     }
     const json = serialize(state && { ...state, position: Math.round(state.position) });
     if (json === lastNowPlaying) return;
@@ -214,17 +218,28 @@
     wrapSetter("metadata");
     wrapSetter("playbackState");
     const setActionHandler = proto.setActionHandler;
-    proto.setActionHandler = function (action, handler) {
+    proto.setActionHandler = function (value, handler) {
+      const action = `${value}`;
       if (action === "enterpictureinpicture") {
         pipHandlerSet = !!handler;
         if (pipTrace) send("pipTrace", { event: "setActionHandler", action, set: pipHandlerSet });
       }
-      const result = setActionHandler.apply(this, arguments);
+      const result = apply(setActionHandler, this, [action, handler]);
       if (handler) actions.set(action, handler);
       else actions.delete(action);
       reportNowPlaying();
       return result;
     };
+    for (const [name, key] of [["setMicrophoneActive", "microphoneActive"], ["setCameraActive", "cameraActive"]]) {
+      const original = proto[name];
+      if (typeof original !== "function") continue;
+      proto[name] = function (active) {
+        const result = apply(original, this, arguments);
+        devices[key] = !!active;
+        reportNowPlaying();
+        return result;
+      };
+    }
     const setPositionState = proto.setPositionState;
     proto.setPositionState = function (state) {
       positionState = state || null;
@@ -241,6 +256,7 @@
       return true;
     };
     const playing = session?.playbackState === "playing" || (el && !el.paused);
+    if (callActions.includes(action)) return call(action);
     switch (action) {
       case "play":
         call("play") || el?.play();

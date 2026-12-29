@@ -812,6 +812,25 @@ hook(["bool g_solara_taking_over_picture_in_picture = false;\n",
       "  g_solara_taking_over_picture_in_picture = true;\n"], edit)
 PY
 
+hook "$src/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.cc" "keep capturing video calls in picture-in-picture" <<'PY'
+old = """  if (!PictureInPictureWindowManager::GetInstance()->GetChildWebContents()) {
+    return true;
+  }
+  MediaStreamCaptureIndicator* indicator =
+"""
+new = """  if (!PictureInPictureWindowManager::GetInstance()->GetChildWebContents()) {
+    return !MediaCaptureDevicesDispatcher::GetInstance()
+                ->GetMediaStreamCaptureIndicator()
+                ->IsCapturingUserMedia(holder);
+  }
+  MediaStreamCaptureIndicator* indicator =
+"""
+def edit(s):
+    assert s.count(old) == 1
+    return s.replace(old, new)
+hook([new], edit)
+PY
+
 hook "$src/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_strip_observer_helper.h" "auto picture-in-picture's tab strip observer (header)" <<'PY'
 old = """ private:
   void UpdateIsTabActivated(const TabStripModel* tab_strip_model);

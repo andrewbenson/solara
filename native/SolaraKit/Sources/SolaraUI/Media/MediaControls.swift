@@ -405,3 +405,52 @@ final class MediaCircleButton: NSView {
     return true
   }
 }
+
+@MainActor
+final class CallControls {
+  let microphone = SidebarIconButton()
+  let camera = SidebarIconButton()
+  let leave = SidebarIconButton()
+  var buttons: [SidebarIconButton] { [microphone, camera, leave] }
+  var visible: [String: SidebarIconButton] {
+    ["microphone": microphone, "camera": camera, "hangup": leave].filter { !$0.value.isHidden }
+  }
+
+  func install(in view: NSView, perform: @escaping (MediaAction) -> Void) {
+    for (button, action) in zip(buttons, [MediaAction.toggleMicrophone, .toggleCamera, .hangup]) {
+      button.isHidden = true
+      button.radius = 6
+      button.setAccessibilityElement(true)
+      button.setAccessibilityRole(.button)
+      button.onPress = { [weak button] in
+        guard button?.isHidden == false else { return }
+        perform(action)
+      }
+      button.onKeyboardOrAccessibilityPress = button.onPress
+      view.addSubview(button)
+    }
+  }
+
+  func update(_ call: MediaCall?, palette: MediaPalette, ink: NSColor, size: CGFloat) {
+    func set(_ button: SidebarIconButton, _ symbol: String, _ tooltip: String, shown: Bool) {
+      button.isHidden = !shown
+      guard shown else { button.clearBinding(); return }
+      button.hoverFill = palette.toolbarHover
+      button.pressedFill = palette.toolbarPressed
+      button.set(symbol, size: size, weight: .regular, color: button === leave ? .systemRed : ink, tooltip: tooltip)
+      button.setAccessibilityLabel(tooltip)
+    }
+    let mic = call?.microphone == true
+    let video = call?.camera == true
+    set(microphone, mic ? "mic.fill" : "mic.slash.fill", mic ? "Mute Microphone" : "Unmute Microphone", shown: call?.microphone != nil)
+    set(camera, video ? "video.fill" : "video.slash.fill", video ? "Turn Camera Off" : "Turn Camera On", shown: call?.camera != nil)
+    set(leave, "phone.down.fill", "Leave Call", shown: call?.canLeave == true)
+  }
+
+  func layout(left: CGFloat, top: CGFloat, right: CGFloat) {
+    let width = min(24, max(0, (right - left - 20) / 3))
+    microphone.frame = CGRect(x: left, y: top, width: width, height: 24)
+    camera.frame = CGRect(x: left + width, y: top, width: width, height: 24)
+    leave.frame = CGRect(x: left + 2 * width + 12, y: top, width: width, height: 24)
+  }
+}

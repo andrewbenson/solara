@@ -18,6 +18,8 @@ enum WebKitPageScript {
   let lastMedia = null;
   let lastHeard = null;
   let pageActions = [];
+  const callActions = ["togglemicrophone", "togglecamera", "hangup"];
+  const devices = {};
   let pagePosition = null;
   const allMedia = () => {
     const list = Array.from(document.querySelectorAll("video, audio"));
@@ -59,31 +61,35 @@ enum WebKitPageScript {
     pagePosition.at = Date.now();
   };
   let queued = false;
+  let hiddenDocument = false;
   const report = () => {
     queued = false;
+    if (hiddenDocument) return;
     const list = allMedia();
     post("media", { playing: list.some(audible), muted });
     const m = active(list);
     const session = navigator.mediaSession;
     const fromSession = sessionState();
-    if (!m || (m.paused && !m.currentTime && fromSession === "none")) return post("nowPlaying", null);
+    if ((!m || (m.paused && !m.currentTime && fromSession === "none")) && !callActions.some((a) => pageActions.includes(a))) return post("nowPlaying", null);
     const meta = session && session.metadata;
     const art = meta && meta.artwork && meta.artwork.length ? meta.artwork[meta.artwork.length - 1].src : null;
-    const state = fromSession !== "none" ? fromSession : playing(m) ? "playing" : "paused";
-    const duration = pagePosition && pagePosition.duration > 0 ? pagePosition.duration : m.duration;
+    const state = fromSession !== "none" ? fromSession : !m ? "none" : playing(m) ? "playing" : "paused";
+    const duration = pagePosition && pagePosition.duration > 0 ? pagePosition.duration : m?.duration;
     post("nowPlaying", {
       title: (meta && meta.title) || document.title || "",
       artist: (meta && meta.artist) || "",
       album: (meta && meta.album) || "",
       artwork: art,
       playbackState: state,
-      position: positionOf(m, state),
+      position: m ? positionOf(m, state) : 0,
       duration: isFinite(duration) ? duration : null,
-      playbackRate: pagePosition ? pagePosition.playbackRate : m.playbackRate || 1,
+      playbackRate: pagePosition ? pagePosition.playbackRate : m?.playbackRate || 1,
       timestamp: Date.now(),
-      hasVideo: m.tagName === "VIDEO" && m.videoWidth > 0,
+      hasVideo: m?.tagName === "VIDEO" && m.videoWidth > 0,
       actions: pageActions,
-      controllable: fromSession !== "none" || !(m.duration > 0 && m.duration <= 5),
+      ...devices,
+      silentPreview: !!m?.srcObject && !heard.has(m),
+      controllable: !!m && (fromSession !== "none" || !(m.duration > 0 && m.duration <= 5)),
     });
   };
   const schedule = () => {
@@ -132,16 +138,20 @@ enum WebKitPageScript {
     },
     true,
   );
-  const knownActions = ["play", "pause", "stop", "seekbackward", "seekforward", "seekto", "previoustrack", "nexttrack", "skipad", "enterpictureinpicture"];
+  const knownActions = ["play", "pause", "stop", "seekbackward", "seekforward", "seekto", "previoustrack", "nexttrack", "skipad", "enterpictureinpicture", ...callActions];
   document.addEventListener(
     "solara:media-session",
     (e) => {
       let data = null;
       try {
-        data = typeof e.detail === "string" ? JSON.parse(e.detail) : null;
+        data = typeof e.detail === "string" && e.detail.length <= 8192 ? JSON.parse(e.detail) : null;
       } catch (error) {}
       if (!data || typeof data !== "object") return;
       pageActions = Array.isArray(data.actions) ? knownActions.filter((a) => data.actions.includes(a)) : [];
+      for (const key of ["microphoneActive", "cameraActive"]) {
+        if (typeof data[key] === "boolean") devices[key] = data[key];
+        else delete devices[key];
+      }
       const p = data.position;
       const finite = (n) => typeof n === "number" && isFinite(n);
       if (!p || !finite(p.position) || !finite(p.duration)) pagePosition = null;
@@ -274,6 +284,17 @@ enum WebKitPageScript {
   document.addEventListener("enterpictureinpicture", pip, true);
   document.addEventListener("webkitpresentationmodechanged", pip, true);
   addEventListener("pagehide", cancelPiP);
+  addEventListener("pagehide", (event) => {
+    if (!event.isTrusted) return;
+    hiddenDocument = true;
+    post("media", { playing: false, muted });
+    post("nowPlaying", null);
+  });
+  addEventListener("pageshow", (event) => {
+    if (!event.isTrusted || !event.persisted) return;
+    hiddenDocument = false;
+    schedule();
+  });
   addEventListener("popstate", cancelPiP);
   addEventListener("hashchange", cancelPiP);
   window.navigation?.addEventListener("currententrychange", cancelPiP);
@@ -339,7 +360,12 @@ enum WebKitPageScript {
       }
       report();
     },
-    media(action, seconds) {
+    media(action, seconds, expected) {
+      if (expected && expected !== frame) return;
+      if (callActions.includes(action)) {
+        if (pageActions.includes(action)) document.dispatchEvent(new CustomEvent("solara:call-press", { detail: action }));
+        return;
+      }
       const m = active(allMedia());
       const call = (name, details) =>
         pageActions.includes(name) &&
@@ -430,23 +456,41 @@ enum WebKitPageScript {
   const proto = session && Object.getPrototypeOf(session);
   if (!proto) return;
   const handlers = new Map();
+  const getHandler = Map.prototype.get;
+  const isCall = (action) => action === "togglemicrophone" || action === "togglecamera" || action === "hangup";
+  const devices = {};
   let position = null;
   let samples = 0;
   const notify = () => {
     try {
-      apply(dispatch, doc, [new Custom("solara:media-session", { detail: stringify({ actions: Array.from(handlers.keys()), position }) })]);
+      apply(dispatch, doc, [new Custom("solara:media-session", { detail: stringify({ actions: Array.from(handlers.keys()), position, ...devices }) })]);
     } catch (e) {}
   };
   const setActionHandler = proto.setActionHandler;
   if (typeof setActionHandler === "function") {
     proto.setActionHandler = function (action, handler) {
-      const result = apply(setActionHandler, this, arguments);
-      if (typeof handler === "function") handlers.set(String(action), handler);
-      else handlers.delete(String(action));
+      const name = `${action}`;
+      const result = apply(setActionHandler, this, [name, handler]);
+      if (typeof handler === "function") handlers.set(name, handler);
+      else handlers.delete(name);
       notify();
       return result;
     };
   }
+  for (const [name, key] of [["setMicrophoneActive", "microphoneActive"], ["setCameraActive", "cameraActive"]]) {
+    const original = proto[name];
+    if (typeof original !== "function") continue;
+    proto[name] = function (active) {
+      const result = apply(original, this, arguments);
+      devices[key] = !!active;
+      notify();
+      return result;
+    };
+  }
+  apply(listen, doc, ["solara:call-press", (event) => {
+    const action = apply(detailOf, event, []);
+    if (isCall(action)) apply(getHandler, handlers, [action])?.({ action });
+  }, true]);
   const setPositionState = proto.setPositionState;
   if (typeof setPositionState === "function") {
     proto.setPositionState = function (state) {
@@ -477,10 +521,12 @@ enum WebKitPageScript {
       try {
         request = parse(apply(detailOf, e, []));
       } catch (error) {}
-      const handler = request && typeof request.action === "string" ? handlers.get(request.action) : null;
+      const action = request?.action;
+      if (typeof action !== "string" || isCall(action)) return;
+      const handler = apply(getHandler, handlers, [action]);
       if (typeof handler !== "function") return;
       apply(preventDefault, e, []);
-      const details = { action: request.action };
+      const details = { action };
       if (typeof request.seekOffset === "number") details.seekOffset = request.seekOffset;
       if (typeof request.seekTime === "number") details.seekTime = request.seekTime;
       try {

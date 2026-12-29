@@ -142,6 +142,105 @@ import Testing
     #expect(NowPlayingStore.shared.pictureInPicture[fixture.id] == nil)
   }
 
+  @Test func callRequiresCaptureAndObservesIndependentDeviceChanges() throws {
+    let store = NowPlayingStore()
+    let report = try #require(NowPlayingReport(json: ["state": [
+      "playbackState": "none", "actions": ["togglemicrophone", "togglecamera", "hangup"],
+      "microphoneActive": false, "cameraActive": "true",
+    ]]))
+    store.report(tabId: "a", report)
+    #expect(store.entries["a"]?.report.eligible == false)
+    store.setCapture(tabId: "a", microphone: true, camera: false, screen: true)
+    let entry = try #require(store.entries["a"])
+    #expect(entry.touchedAt > 0 && entry.report.eligible)
+    #expect(entry.report.call == MediaCall(microphone: false, camera: false, canLeave: true))
+    store.setCapture(tabId: "a", microphone: true, camera: true, screen: true)
+    #expect(store.entries["a"]?.report.call?.camera == true)
+    store.setCapture(tabId: "a", microphone: false, camera: false, screen: true)
+    #expect(store.entries["a"]?.report.call == nil)
+    #expect(store.entries["a"]?.report.eligible == false)
+    store.setCapture(tabId: "b", microphone: true, camera: false, screen: false)
+    #expect(store.entries["b"] == nil)
+    store.report(tabId: "b", NowPlayingReport(playbackState: "playing"))
+    #expect(store.entries["b"]?.report.call == MediaCall(microphone: nil, camera: nil, canLeave: false))
+    store.setCapture(tabId: "b", microphone: false, camera: true, screen: false)
+    #expect(store.entries["b"]?.report.call == nil)
+    #expect(store.entries["b"]?.report.eligible == true)
+    store.end(tabId: "b")
+    store.report(tabId: "b", report)
+    #expect(store.entries["b"]?.report.call == nil)
+  }
+
+  @Test(arguments: [PageEngine.chromium, .webKit])
+  func closeHidesCallAcrossPlaybackChangesWithoutDispatch(engine: PageEngine) throws {
+    let fixture = try IssuerFixture(engine: engine)
+    defer { fixture.issuer.retire(fixture.binding) }
+    let issuer = fixture.issuer
+    _ = issuer.reserveEvent(fixture.binding, name: "onMediaAccess", payload: ["microphone": true, "camera": false, "screen": false])
+    _ = issuer.reserveEvent(fixture.binding, name: "onNowPlaying", payload: playing)
+    issuer.dismissMedia(tabId: fixture.id, identity: fixture.binding.identity)
+    _ = issuer.reserveEvent(fixture.binding, name: "onNowPlaying", payload: paused)
+    _ = issuer.reserveEvent(fixture.binding, name: "onNowPlaying", payload: playing)
+    #expect(NowPlayingStore.shared.entries[fixture.id]?.removed == true)
+    #expect(fixture.producer.commands.isEmpty)
+  }
+
+  @Test func unrelatedPlaybackAndFrameReportsKeepTransport() throws {
+    let store = NowPlayingStore()
+    store.setCapture(tabId: "a", microphone: true, camera: false, screen: false)
+    for video in [true, false] {
+      store.report(tabId: "a", NowPlayingReport(playbackState: "playing", duration: 120, hasVideo: video))
+      #expect(store.entries["a"]?.report.eligible == true)
+      #expect(store.entries["a"]?.report.call == nil)
+    }
+    store.report(tabId: "a", NowPlayingReport(playbackState: "playing", hasVideo: true, controllable: false))
+    #expect(store.entries["a"]?.report.call == nil)
+    let child = try #require(NowPlayingReport(json: ["state": [
+      "main": false, "playbackState": "playing", "controllable": true, "actions": ["hangup", "togglecamera"],
+    ]]))
+    store.report(tabId: "a", child)
+    #expect(store.entries["a"]?.report.eligible == true)
+    #expect(store.entries["a"]?.report.call == nil)
+    let invalid = try #require(NowPlayingReport(payload: ["state": [
+      "main": 1, "playbackState": "none", "controllable": 1, "cameraActive": 1, "duration": true, "actions": ["hangup"],
+    ] as [String: Any]]))
+    #expect(!invalid.controllable && invalid.cameraActive == nil && invalid.duration == nil)
+    store.report(tabId: "a", invalid)
+    #expect(store.entries["a"]?.report.call == nil)
+    #expect(MediaFormat.time(Double.greatestFiniteMagnitude) == "0:00")
+  }
+
+  @Test func dismissSurvivesAnEmptyReportAndHandoffUntilCaptureStops() throws {
+    let store = NowPlayingStore()
+    let report = NowPlayingReport(playbackState: "none", controllable: false, actions: ["hangup"])
+    store.report(tabId: "a", report)
+    #expect(store.protectionReason(tabId: "a", pinned: true) == nil)
+    store.setCapture(tabId: "a", microphone: true, camera: false, screen: false)
+    store.remove("a")
+    store.report(tabId: "a", nil)
+    let snapshot = try #require(store.snapshot(tabId: "a"))
+    store.end(tabId: "a")
+    store.restore(snapshot, tabId: "a", excluding: [])
+    store.report(tabId: "a", report)
+    #expect(store.entries["a"]?.removed == true)
+    store.setCapture(tabId: "a", microphone: false, camera: false, screen: false)
+    store.setCapture(tabId: "a", microphone: false, camera: true, screen: false)
+    #expect(store.entries["a"]?.removed == false)
+  }
+
+  @Test(arguments: ["onCrashed", "onDiscarded", "onDocumentCommitted"])
+  func documentEndClearsCallAndCapture(_ event: String) throws {
+    let fixture = try IssuerFixture()
+    defer { fixture.issuer.retire(fixture.binding) }
+    let issuer = fixture.issuer
+    _ = issuer.reserveEvent(fixture.binding, name: "onMediaAccess", payload: ["microphone": true, "camera": false, "screen": false])
+    _ = issuer.reserveEvent(fixture.binding, name: "onNowPlaying", payload: playing)
+    #expect(NowPlayingStore.shared.entries[fixture.id]?.report.call != nil)
+    _ = issuer.reserveEvent(fixture.binding, name: event, payload: ["url": "https://page.example/", "replayed": false])
+    #expect(NowPlayingStore.shared.entries[fixture.id] == nil)
+    #expect(NowPlayingStore.shared.capture[fixture.id] == nil)
+  }
+
   @Test func closePausesOnceAndLeavesTheSelectedTabAlone() throws {
     let fixture = try IssuerFixture(host: .reactNative)
     defer { fixture.issuer.retire(fixture.binding) }

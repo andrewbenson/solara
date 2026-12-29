@@ -29,6 +29,7 @@ import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 //   launch(log, env, args, opts) · appUp(log)   (re)start the app on the run's data dir; `exited` is set once it's gone
 //   onScreenWindows() · firstPixel(png) · writePopupExtension(opts) · fixtureCrx()
 import { acceptanceProbe } from "../../../scripts/lib/acceptance-probe.mjs";
+import { mediaProbe } from "../../../scripts/lib/media-probe.mjs";
 import { bookmarkProbe } from "../../../scripts/lib/bookmark-probe.mjs";
 import { pageProbe } from "../../../scripts/lib/page-probe.mjs";
 import { bookmarkOwnershipAcceptance } from "./bookmark-ownership-acceptance.mjs";
@@ -344,6 +345,35 @@ const server = createServer((req, res) => {
         return window.__asks.length - 1;
       };
       window.stopAll = () => { for (const s of window.__streams) s.getTracks().forEach((t) => t.stop()); return true; };
+    </script>`));
+  if (url.pathname === "/mini-call")
+    return res.end(page("Mini Call", `<video id="remote" playsinline loop src="/clip.webm"></video><script>
+      const remoteAudio = document.getElementById("remote");
+      const session = navigator.mediaSession;
+      const actions = ["togglemicrophone", "togglecamera", "hangup"];
+      window.events = [];
+      window.join = () => {
+        navigator.mediaDevices.getUserMedia({ audio: true, video: true }).then((stream) => {
+          window.localStream = stream;
+          const mic = stream.getAudioTracks()[0], camera = stream.getVideoTracks()[0];
+          camera.enabled = false;
+          if (location.search === "?controls") {
+            session.setMicrophoneActive(mic.enabled);
+            session.setCameraActive(camera.enabled);
+            for (const name of actions) session.setActionHandler(name, ({ action }) => {
+              events.push(action);
+              if (action === "togglemicrophone") session.setMicrophoneActive(mic.enabled = !mic.enabled);
+              if (action === "togglecamera") session.setCameraActive(camera.enabled = !camera.enabled);
+              if (action === "hangup") {
+                stream.getTracks().forEach((track) => track.stop());
+                for (const key of actions) session.setActionHandler(key, null);
+              }
+            });
+          }
+          window.ready = true;
+        });
+        return remoteAudio.play().then(() => true);
+      };
     </script>`));
   if (url.pathname === "/call")
     return res.end(page("Call", `<video id="me" autoplay muted playsinline style="width: 320px; height: 180px"></video><script>
@@ -9299,7 +9329,7 @@ try {
     return { split: second.r.split.tabIds, kept: b.id, requests: [first.requests, second.requests], referer: second.referer };
   });
   // MARK: Camera and microphone (the 0.2.21 crash: Allow on a camera + microphone prompt aborted the app)
-  const mediaChecks = ["camera-mic-allow", "permission-answer-once", "permission-element-allow"];
+  const mediaChecks = ["mini-player-call", "camera-mic-allow", "permission-answer-once", "permission-element-allow"];
   if (!only.length || mediaChecks.some((c) => only.includes(c))) {
     const mediaApp = join(scratch, "media-app", basename(app));
     let media = null;
@@ -9351,6 +9381,102 @@ try {
     const mediaCheck = (name, fn) => check(name, async () => {
       if (media?.error) throw new Error(`media copy: ${media.error}`);
       return fn();
+    });
+
+    await mediaCheck("mini-player-call", async () => {
+      const ui = mediaProbe(instance, mainWindow);
+      const row = async (id) => (await ui.rows("media.sidebarPlayer")).find((r) => r.tabId === id && !r.leaving);
+      const card = (id, predicate) => until("call card " + id, async () => {
+        const r = await row(id);
+        return r && !r.peeking && predicate(r) ? r : null;
+      });
+      const click = async (id, name) => {
+        const initial = await card(id, (r) => r.frames[name]);
+        const title = initial.frames.title;
+        await ui.hover(mainWindow, [Math.round(title[0] + title[2] / 2), Math.round(title[1] + title[3] / 2)]);
+        await sleep(650);
+        const r = await card(id, (r) => r.corners && r.frames[name]);
+        const [x, y, w, h] = r.frames[name];
+        await ui.click(mainWindow, [Math.round(x + w / 2), Math.round(y + h / 2)]);
+      };
+      const rest = await media.open("/b", "Page B");
+      const video = await media.open("/video?file&ordinary", "Video");
+      try {
+        assert.equal(await media.js(video.target, "start(true)"), "ok");
+        await driver.activate(rest.id);
+        await card(video.id, (r) => r.labels.play === "Pause" && r.frames.seek && !r.frames.microphone);
+        await media.js(video.target, `navigator.mediaSession.setActionHandler("hangup", () => window.unexpected = true);
+          navigator.mediaSession.setMicrophoneActive(true);
+          navigator.mediaSession.metadata = new MediaMetadata({ title: "Video with handler" });`);
+        await until("video handler report", async () => (await ui.rows("media.nowPlaying")).some((r) => r.tabId === video.id && r.title === "Video with handler"));
+        await card(video.id, (r) => r.labels.play === "Pause" && r.frames.seek && !r.frames.hangup);
+        assert.equal(await media.js(video.target, "!!window.unexpected"), false);
+        await media.js(video.target, "navigator.mediaSession.setActionHandler('hangup', null); document.querySelector('video').pause()");
+        for (const controls of [true, false]) {
+          const tab = await media.open("/mini-call" + (controls ? "?controls" : ""), "Mini Call");
+          const js = (expression) => media.js(tab.target, expression);
+          try {
+            assert.equal(await js("join()"), true);
+            const prompt = await until("fake devices", () => media.prompt(tab.id));
+            await media.answer(tab.id, prompt.id, "accept");
+            await until("capture and playback", () => js("window.ready && !remoteAudio.paused"));
+            if (!screenLocked()) await driver.command("pinTabs", [tab.id], true);
+            await driver.activate(rest.id);
+            const r = await card(tab.id, (r) => r.frames.mute && !r.frames.play && !r.frames.seek && r.labels.close === "Hide Call Controls");
+            assert.deepEqual(await js("events"), []);
+            if (!screenLocked()) {
+              const anchor = await until("pinned call", async () => {
+                const sidebar = JSON.parse((await ui.drive("bookmarkSurfaces")).sidebar);
+                return sidebar?.items.find((item) => item.tabIds?.includes(tab.id));
+              });
+              await ui.hover(mainWindow, [Math.round(anchor.x + anchor.w / 2), Math.round(anchor.y + anchor.h / 2)]);
+              const hover = await until("hover call", async () => (await ui.rows("media.hoverPlayer"))[0]);
+              assert.equal(hover.labels.mute, r.labels.mute);
+              assert.equal(hover.labels.hangup, controls ? "Leave Call" : undefined);
+              assert.ok(!hover.frames.play && !hover.frames.seek);
+              await ui.hover(mainWindow, [600, 300]);
+              await until("hover hidden", async () => !(await ui.rows("media.hoverPlayer")).length);
+            }
+            if (controls) {
+              assert.equal(r.labels.microphone, "Mute Microphone");
+              assert.equal(r.labels.camera, "Turn Camera On");
+              await click(tab.id, "microphone");
+              await card(tab.id, (r) => r.labels.microphone === "Unmute Microphone");
+              await click(tab.id, "camera");
+              await card(tab.id, (r) => r.labels.camera === "Turn Camera Off");
+              assert.deepEqual(await js("localStream.getTracks().map(t => [t.kind, t.enabled]).sort()"), [["audio", false], ["video", true]]);
+              await click(tab.id, "hangup");
+              await until("ordinary controls after leave", async () => (await row(tab.id))?.labels.play === "Pause");
+              assert.deepEqual(await js("events"), ["togglemicrophone", "togglecamera", "hangup"]);
+            } else {
+              assert.deepEqual(Object.keys(r.frames).sort(), ["art", "close", "mute", "pip", "title"]);
+              await click(tab.id, "art");
+              await until("back to call", async () => (await state()).active === tab.id);
+              await driver.activate(rest.id);
+              await card(tab.id, (r) => r.frames.mute);
+              assert.equal(await driver.engine("devPictureInPictureEnter", tab.id), true);
+              await card(tab.id, (r) => r.labels.pip === "Minimize Picture in Picture");
+              await click(tab.id, "close");
+              await until("hidden call", async () => !(await row(tab.id)));
+              assert.equal(await media.js(video.target, "document.querySelector('video').play().then(() => true)"), true);
+              await card(video.id, (r) => r.labels.play === "Pause");
+              assert.equal(await driver.engine("devPictureInPictureEnter", video.id), false);
+              assert.equal(await driver.engine("devPictureInPictureHolder"), tab.id);
+              assert.equal(await js("!remoteAudio.paused && localStream.getTracks().every(t => t.readyState === 'live')"), true);
+              assert.equal(await row(tab.id), undefined);
+              assert.deepEqual(await js("events"), []);
+            }
+          } finally {
+            await js("window.localStream?.getTracks().forEach(t => t.stop())").catch(() => null);
+            await driver.command("pinTabs", [tab.id], false).catch(() => null);
+            await closeTab(tab.id);
+          }
+        }
+        return { controls: true, fallback: true, video: true };
+      } finally {
+        await closeTab(video.id);
+        await closeTab(rest.id);
+      }
     });
 
     await mediaCheck("camera-mic-allow", async () => {

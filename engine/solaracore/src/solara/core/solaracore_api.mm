@@ -2036,7 +2036,10 @@ void AwaitPictureInPicture(base::WeakPtr<content::WebContents> contents,
   }
   if (PictureInPictureWindowManager::GetInstance()->GetWebContents() ==
       contents.get()) {
-    if (previous && previous.get() != contents.get()) {
+    if (previous && previous.get() != contents.get() &&
+        !MediaCaptureDevicesDispatcher::GetInstance()
+             ->GetMediaStreamCaptureIndicator()
+             ->IsCapturingUserMedia(previous.get())) {
       content::MediaSession::Get(previous.get())
           ->Suspend(content::MediaSession::SuspendType::kUI);
     }
@@ -2971,6 +2974,12 @@ TabSharingInfoBarDelegate* TabSharingDelegateFor(content::WebContents* contents,
   }
   base::WeakPtr<content::WebContents> previous;
   if (content::WebContents* holder = manager->GetWebContents()) {
+    if (MediaCaptureDevicesDispatcher::GetInstance()
+            ->GetMediaStreamCaptureIndicator()
+            ->IsCapturingUserMedia(holder)) {
+      completion(NO);
+      return;
+    }
     previous = holder->GetWeakPtr();
   }
   content::MediaSession::Get(_contents)->EnterPictureInPicture();

@@ -24,6 +24,7 @@ public final class MiniPlayerView: NSView {
   private let next = TransportButton()
   private let elapsed = NSTextField(labelWithString: "")
   private let remaining = NSTextField(labelWithString: "")
+  private let callControls = CallControls()
   private let seek = SeekBarView()
   private var state: MediaPlayerState?
   private var ticker: Timer?
@@ -70,6 +71,7 @@ public final class MiniPlayerView: NSView {
       self.onAction?(.seek(p * duration))
     }
     addSubview(seek)
+    callControls.install(in: self) { [weak self] in self?.onAction?($0) }
   }
 
   required init?(coder: NSCoder) { fatalError() }
@@ -88,12 +90,15 @@ public final class MiniPlayerView: NSView {
     surface.borderTint = tokens.border
     surface.glowOpacity = palette.panelShadowOpacity * 0.8
     artView.set(next, palette: palette)
-    unmute.isHidden = !next.muted
+    unmute.isHidden = next.call == nil && !next.muted
     unmute.style(fill: tokens.background, border: nil, borderWidth: 0, shadow: 0, shadowRadius: 0, shadowOffset: 0)
-    unmute.set("speaker.slash.fill", size: 10, weight: .regular, color: tokens.label, box: 16, tooltip: "Unmute Site")
+    unmute.set(next.muted ? "speaker.slash.fill" : "speaker.wave.2.fill", size: next.call == nil ? 10 : 12, weight: .regular,
+      color: tokens.label, box: 16, tooltip: next.muted ? "Unmute Site" : "Mute Site")
     group.reset("\(next.title)|\(next.subtitle)")
     title.set(next.title, font: .systemFont(ofSize: 13, weight: .semibold), color: tokens.label, background: tokens.backgroundRGB)
     artist.set(next.subtitle, font: .systemFont(ofSize: 11), color: tokens.secondary, background: tokens.backgroundRGB)
+    for button in [previous, play, self.next] { button.isHidden = next.call != nil }
+    callControls.update(next.call, palette: palette, ink: tokens.label, size: 15)
     let tracks = next.tracks
     let skip = MediaFormat.skipSeconds
     previous.set(tracks ? "backward.end.fill" : "gobackward.\(skip)", size: tracks ? 14 : 15, color: tokens.label, tooltip: tracks ? "Play Previous Track" : "Skip back \(skip) seconds")
@@ -101,8 +106,10 @@ public final class MiniPlayerView: NSView {
     self.next.set(tracks ? "forward.end.fill" : "goforward.\(skip)", size: tracks ? 14 : 15, color: tokens.label, tooltip: tracks ? "Play Next Track" : "Skip ahead \(skip) seconds")
     for label in [elapsed, remaining] { label.textColor = tokens.secondary }
     seek.colors = (tokens.track, tokens.fill, tokens.hoverFill)
+    elapsed.isHidden = next.call != nil
+    if next.call != nil { dragProgress = nil }
     seek.seekable = next.hasDuration
-    if old?.playing != next.playing || ticker == nil { retick() }
+    if old?.playing != next.playing || old?.call != next.call || ticker == nil { retick() }
     needsLayout = true
     renderTime()
   }
@@ -110,7 +117,7 @@ public final class MiniPlayerView: NSView {
   private func retick() {
     ticker?.invalidate()
     ticker = nil
-    guard state?.playing == true, let window, window.occlusionState.contains(.visible), !window.isMiniaturized else { return }
+    guard state?.call == nil, state?.playing == true, let window, window.occlusionState.contains(.visible), !window.isMiniaturized else { return }
     let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.renderTime() } }
     timer.tolerance = 0.05
     RunLoop.main.add(timer, forMode: .common)
@@ -138,6 +145,11 @@ public final class MiniPlayerView: NSView {
 
   private func renderTime() {
     guard let state else { return }
+    if state.call != nil {
+      elapsed.stringValue = ""
+      layoutTime()
+      return
+    }
     let duration = state.duration ?? 0
     let position = dragProgress.map { duration > 0 ? $0 * duration : state.position(at: MediaClock.nowMs()) } ?? state.position(at: MediaClock.nowMs())
     elapsed.stringValue = MediaFormat.time(position)
@@ -153,6 +165,15 @@ public final class MiniPlayerView: NSView {
     let o = Self.border
     artView.frame = CGRect(x: inset + o, y: inset + o, width: Self.art, height: Self.art)
     unmute.frame = CGRect(x: inset + Self.art + 5 - 20 + o, y: inset + Self.art + 5 - 20 + o, width: 20, height: 20)
+    if state?.call != nil {
+      let textWidth = Self.width - Self.textX - inset
+      title.frame = CGRect(x: Self.textX + o, y: 5, width: textWidth, height: 18)
+      artist.frame = CGRect(x: Self.textX + o, y: 23, width: textWidth, height: 16)
+      unmute.frame = CGRect(x: Self.width - inset - 24, y: 42, width: 24, height: 24)
+      callControls.layout(left: Self.textX - 4, top: 42, right: unmute.frame.minX)
+      layoutTime()
+      return
+    }
     let textWidth = Self.width - Self.textX - Self.controlsWidth - 8 - inset
     title.frame = CGRect(x: Self.textX + o, y: 10, width: textWidth, height: 18)
     artist.frame = CGRect(x: Self.textX + o, y: 30, width: textWidth, height: 16)
@@ -190,12 +211,44 @@ public final class MiniPlayerView: NSView {
 
 #if SOLARA_PROBES
   public var controlLabels: [String: String] {
-    ["play": play.toolTip ?? "", "previous": previous.toolTip ?? "", "next": next.toolTip ?? "",
+    if state?.call != nil {
+      var labels = callControls.visible.mapValues { $0.toolTip ?? "" }
+      labels["art"] = artView.toolTip
+      labels["mute"] = unmute.toolTip
+      return labels
+    }
+    return ["play": play.toolTip ?? "", "previous": previous.toolTip ?? "", "next": next.toolTip ?? "",
       "art": artView.toolTip ?? "", "unmute": unmute.toolTip ?? ""]
   }
 #endif
 
-  public var controlFrames: [String: CGRect] { ["play": play.frame, "art": artView.frame, "seek": seek.frame, "previous": previous.frame] }
+  public override func hitTest(_ point: NSPoint) -> NSView? {
+    guard let hit = super.hitTest(point) else { return nil }
+    guard state?.call != nil else { return hit }
+    let local = convert(point, from: superview)
+    if unmute.frame.contains(local) { return unmute }
+    for button in callControls.buttons where !button.isHidden && button.frame.contains(local) { return button }
+    return artView.frame.contains(local) ? artView : self
+  }
+
+  public override func mouseDown(with event: NSEvent) {
+    if state?.call == nil { super.mouseDown(with: event) }
+  }
+
+  public override func mouseUp(with event: NSEvent) {
+    if state?.call != nil, bounds.contains(convert(event.locationInWindow, from: nil)) { onAction?(.backToTab) }
+    else { super.mouseUp(with: event) }
+  }
+
+  public var controlFrames: [String: CGRect] {
+    if state?.call != nil {
+      var frames = callControls.visible.mapValues { $0.frame }
+      frames["art"] = artView.frame
+      frames["mute"] = unmute.frame
+      return frames
+    }
+    return ["play": play.frame, "art": artView.frame, "seek": seek.frame, "previous": previous.frame]
+  }
   public var marqueeProgress: Double { group.progress() }
   public var titleShift: Double { title.presentedShift }
   public var titleOverflow: Double { title.overflow }

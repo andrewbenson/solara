@@ -30,6 +30,8 @@ final class SolaraWKWebView: WKWebView {
   var mediaFrames: [String: WKFrameInfo] = [:]
   var playingFrames = Set<String>()
   var pageMuted = false
+  var mainMedia: (id: String, state: [String: Any])?
+  var childMedia: (id: String, state: [String: Any])?
   var nowPlayingFrame: String?
   var captureOrigins: [String: Set<String>] = [:]
 
@@ -392,6 +394,7 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
     updateHidden()
     observe(view)
     WebKitHub.shared.reconcileCapture(view, profile: profile)
+    emitMediaAccess()
   }
 
   private func observe(_ view: WKWebView) {
@@ -489,11 +492,31 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
     emit("progress", ["progress": view.estimatedProgress, "loadId": view.progressLoadID.uuidString])
   }
 
+  private func publishMedia(_ view: SolaraWKWebView) {
+    let capturing = view.cameraCaptureState == .active || view.microphoneCaptureState == .active
+    func rank(_ state: [String: Any], main: Bool) -> Int {
+      let actions = state["actions"] as? [String] ?? []
+      if main && capturing && actions.contains(where: { ["togglemicrophone", "togglecamera", "hangup"].contains($0) }) { return 8 }
+      let controls = state["controllable"] as? Bool == true ? 4 : 0
+      let playing = state["playbackState"] as? String == "playing" ? 2 : 0
+      return controls + playing + (main ? 1 : 0)
+    }
+    var selected = view.mainMedia
+    if let child = view.childMedia, rank(child.state, main: false) > (selected.map { rank($0.state, main: true) } ?? -1) {
+      selected = child
+    }
+    guard selected != nil || nowPlayingFrame != nil else { return }
+    nowPlayingFrame = selected?.id
+    let state: Any = selected.map { $0.state as Any } ?? NSNull()
+    emit("nowPlaying", ["state": state, "anyPlaying": !playingFrames.isEmpty || selected?.state["playbackState"] as? String == "playing"])
+  }
+
   private func emitMediaAccess() {
     guard let view = webView else { return }
     emit("mediaAccess", [
       "camera": view.cameraCaptureState == .active, "microphone": view.microphoneCaptureState == .active, "screen": false,
     ])
+    publishMedia(view)
   }
 
   func loadURL(_ url: String, userInitiated: Bool) {
@@ -691,7 +714,13 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
 
   func mediaCommand(_ action: String, seconds: Double) {
     let frame = nowPlayingFrame.flatMap { mediaFrames[$0] }
-    runInWorld("window.__solara && window.__solara.media(\(Self.jsString(action)), \(seconds.isFinite ? seconds : 0))", frame: frame?.isMainFrame == true ? nil : frame)
+    if ["togglemicrophone", "togglecamera", "hangup"].contains(action) {
+      guard frame?.isMainFrame == true, let view = webView, view.mainMedia?.id == nowPlayingFrame,
+        (view.mainMedia?.state["actions"] as? [String])?.contains(action) == true,
+        view.microphoneCaptureState == .active || view.cameraCaptureState == .active else { return }
+    }
+    let expected = Self.jsString(nowPlayingFrame ?? "")
+    runInWorld("window.__solara && window.__solara.media(\(Self.jsString(action)), \(seconds.isFinite ? seconds : 0), \(expected))", frame: frame?.isMainFrame == true ? nil : frame)
   }
 
   func exitPictureInPicture() {
@@ -793,14 +822,18 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
       if dict["playing"] as? Bool == true { playingFrames.insert(frame) } else { playingFrames.remove(frame) }
       emit("media", ["playing": !playingFrames.isEmpty, "muted": muted])
     case "nowPlaying":
-      if let dict, !dict.isEmpty {
+      guard let view = webView else { return }
+      if var state = dict, !state.isEmpty {
+        state["main"] = main
         mediaFrames[frame] = frameInfo
-        nowPlayingFrame = frame
-        emit("nowPlaying", ["state": dict])
-      } else if nowPlayingFrame == frame || nowPlayingFrame == nil {
-        nowPlayingFrame = nil
-        emit("nowPlaying", ["state": NSNull()])
+        if main { view.mainMedia = (frame, state) }
+        else { view.childMedia = (frame, state) }
+      } else if main {
+        if view.mainMedia?.id == frame { view.mainMedia = nil }
+      } else if view.childMedia?.id == frame {
+        view.childMedia = nil
       }
+      publishMedia(view)
     #if DEBUG
     case "pipCaptionTrack":
       guard let dict, let mode = UserDefaults.standard.string(forKey: "ACWebKitPiPCaptionMode"),
@@ -901,17 +934,13 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
     dialogs.reset()
     retireExternalAppRequest()
     let committedURL = webView.backForwardList.currentItem?.url ?? webView.url
-    emit("documentCommitted", ["url": showingError ? "" : (committedURL?.absoluteString ?? "")])
+    emit("documentCommitted", ["url": showingError ? "" : (committedURL?.absoluteString ?? ""), "replayed": false])
     WebKitHub.shared.contentBlocker.sync(webView, url: webView.backForwardList.currentItem?.url ?? webView.url)
     if !showingError { errorURL = nil }
     pipRequest = UUID()
     self.webView?.pictureInPictureFrame = nil
     pictureInPictureChanged(false, frame: nil)
-    playingFrames.removeAll()
-    mediaFrames.removeAll()
-    if nowPlayingFrame != nil { emit("nowPlaying", ["state": NSNull()]) }
-    nowPlayingFrame = nil
-    self.webView?.captureOrigins.removeAll()
+    resetMedia()
     if !host.isEmpty {
       let zoom = WebKitHub.shared.zoom(profile: profile, host: host)
       if abs(webView.pageZoom - zoom) > 0.001 { webView.pageZoom = zoom }
@@ -978,6 +1007,16 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
       """
   }
 
+  private func resetMedia() {
+    playingFrames.removeAll()
+    mediaFrames.removeAll()
+    if nowPlayingFrame != nil { emit("nowPlaying", ["state": NSNull(), "anyPlaying": !playingFrames.isEmpty]) }
+    nowPlayingFrame = nil
+    self.webView?.mainMedia = nil
+    self.webView?.childMedia = nil
+    self.webView?.captureOrigins.removeAll()
+  }
+
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
     guard self.webView === webView else { return }
     dialogs.reset()
@@ -985,6 +1024,7 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
     pipRequest = UUID()
     self.webView?.pictureInPictureFrame = nil
     pictureInPictureChanged(false, frame: nil)
+    resetMedia()
     emit("crashed", ["status": 0, "reason": "crashed", "code": 0])
   }
 

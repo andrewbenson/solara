@@ -824,6 +824,12 @@ public final class PageIssuer {
         guard ensurePageEstablished(binding), currentInScope(binding, requirePage: true) else { return false }
         binding.documentRevision &+= 1
         publishDocument(binding)
+        if !mediaEnded, name != "onDocumentCommitted" || payload["replayed"]?.bool != true {
+          binding.runtimeState.anyPlaying = false
+          binding.runtimeState.capturing = false
+          binding.reportedMedia.formUnion([.session, .capture, .pictureInPicture("video"), .pictureInPicture("document")])
+          NowPlayingStore.shared.end(tabId: binding.tabId)
+        }
         if name == "onDocumentCommitted" {
           guard let commit = PageNativeReport.report(name: name, payload: payload), report(binding, report: commit) else { return false }
           binding.runtimeState.crashed = false
@@ -851,9 +857,8 @@ public final class PageIssuer {
     let sequence = reserveEventInScope(binding, name: name, payload: payload)
     if !mediaEnded, sequence != nil, name == "onMediaAccess" {
       binding.reportedMedia.insert(.capture)
-      let kind: TabCapture? = payload["screen"]?.bool == true ? .screen
-        : payload["camera"]?.bool == true || payload["microphone"]?.bool == true ? .camera : nil
-      NowPlayingStore.shared.setCapture(tabId: binding.tabId, kind)
+      NowPlayingStore.shared.setCapture(tabId: binding.tabId, microphone: payload["microphone"]?.bool == true,
+        camera: payload["camera"]?.bool == true, screen: payload["screen"]?.bool == true)
     }
     if !escape, sequence != nil, Self.consumeLifecycleEvent?(self, binding, name, payload) == true { return .consumed }
     if sequence != nil {
@@ -1255,7 +1260,7 @@ public final class PageIssuer {
     guard !mediaEnded, let binding = self.binding(identity: identity), tabId == identity.tabId, isCurrent(binding),
       let entry = NowPlayingStore.shared.entries[tabId], !entry.removed else { return }
     NowPlayingStore.shared.remove(tabId)
-    if entry.report.playing {
+    if entry.report.call == nil && entry.report.playing {
       issue(tabId: tabId, identity: identity, command: .mediaCommand("pause", 0)) { _ in }
     }
   }

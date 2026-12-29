@@ -223,6 +223,12 @@
       if (action === "enterpictureinpicture") {
         pipHandlerSet = !!handler;
         if (pipTrace) send("pipTrace", { event: "setActionHandler", action, set: pipHandlerSet });
+        if (pipTrace && typeof handler === "function") {
+          arguments[1] = function (details) {
+            send("pipTrace", { event: "handler", visibility: document.visibilityState, reason: details.enterPictureInPictureReason });
+            return apply(handler, this, arguments);
+          };
+        }
       }
       const result = apply(setActionHandler, this, [action, handler]);
       if (handler) actions.set(action, handler);
@@ -806,6 +812,19 @@
   handlers.config = (config) => {
     handlers.peekConfig({ modifier: config.peek, split: config.split, trace: config.peekTrace });
     blockAutoplay = !!config.blockAutoplay;
+    if (config.pipTrace && !pipTrace) {
+      document.addEventListener("visibilitychange", () => send("pipTrace", { event: "visibilitychange", visibility: document.visibilityState }));
+      const pip = window.documentPictureInPicture;
+      if (pip) {
+        const request = pip.requestWindow;
+        pip.requestWindow = function () {
+          send("pipTrace", { event: "requestWindow", visibility: document.visibilityState });
+          const result = apply(request, this, arguments);
+          result.then(() => send("pipTrace", { event: "opened" }), e => send("pipTrace", { event: "rejected", error: e.name }));
+          return result;
+        };
+      }
+    }
     pipTrace = !!config.pipTrace;
     if (pipTrace && pipHandlerSet !== null)
       send("pipTrace", { event: "setActionHandler", action: "enterpictureinpicture", set: pipHandlerSet });

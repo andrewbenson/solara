@@ -973,6 +973,7 @@ static NSString *ProgressLoadID(SolaraCoreTab *tab, BOOL replace = NO) {
   BOOL _autoPictureInPictureActive;
   BOOL _inPictureInPicture;
   BOOL _seenByUser;
+  BOOL _hideCallPage;
   id _sightObserver;
   BOOL _capturing;
   BOOL _callCapture;
@@ -1634,6 +1635,7 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
   [_offerCover dropFront];
   [self dropFront];
   _tab = nil;
+  _hideCallPage = NO;
   _pageFocus = ACPageFocus::Unknown;
   _focusedDevTools = nil;
   _focusedElsewhere = nil;
@@ -1950,7 +1952,7 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
   self.alphaValue = _visible || _revealed || _held || _coveringReveal || !(_warm || _leaving) ? 1 : 0;
   const BOOL shown = self.paints;
   for (NSView *sub in self.subviews) {
-    sub.hidden = !shown;
+    sub.hidden = !shown || (_hideCallPage && !_held && sub == _tab.view);
     AcceptDrops(sub, _visible && ![self coveredForReveal] && !_coveringReveal);
   }
   [CATransaction commit];
@@ -2046,11 +2048,26 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
   const NSUInteger change = [changes objectForKey:tab].unsignedIntegerValue + 1;
   [changes setObject:@(change) forKey:tab];
   SolaraCoreWebView *view = [SolaraCoreTabs viewForTab:tab];
-  if (view.seenByUser) return [tab noteShownByHost:YES];
+  if (view.seenByUser) {
+    if (view->_hideCallPage) {
+      view->_hideCallPage = NO;
+      [view flushPainting];
+      if (view->_visible) [view requestFocusRestore];
+    }
+    return [tab noteShownByHost:YES];
+  }
+  if (view && view->_capturing && tab.autoPictureInPictureIsChromes) {
+    if (view->_visible && !view->_hideCallPage) [view storePageFocus];
+    view->_hideCallPage = YES;
+    [view schedulePainting];
+  }
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
     if ([changes objectForKey:tab].unsignedIntegerValue != change) return;
     SolaraCoreWebView *now = [SolaraCoreTabs viewForTab:tab];
-    if (!now.seenByUser) [tab noteShownByHost:NO];
+    if (now.seenByUser) return;
+    if (now && now->_hideCallPage && tab.view.superview == now) tab.view.hidden = YES;
+    [tab noteShownByHost:NO];
+    if (TracingPictureInPicture()) [tab tracePictureInPicture:@"app: after host hide" withInputs:YES];
   });
 }
 

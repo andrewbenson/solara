@@ -28,6 +28,8 @@ import { jsLiteral } from "../../../scripts/lib/evalArgs.mjs";
 //   pipByHand(tabId)               Site Controls › Picture in Picture, clicked as the user does (manual PiP needs the click)
 //   launch(log, env, args, opts) · appUp(log)   (re)start the app on the run's data dir; `exited` is set once it's gone
 //   onScreenWindows() · firstPixel(png) · writePopupExtension(opts) · fixtureCrx()
+import { driverProbe } from "../../../scripts/lib/driver-b-probe.mjs";
+import { command as workspaceCommand, gesture } from "../../../scripts/lib/workspace-probe.mjs";
 import { acceptanceProbe } from "../../../scripts/lib/acceptance-probe.mjs";
 import { mediaProbe } from "../../../scripts/lib/media-probe.mjs";
 import { bookmarkProbe } from "../../../scripts/lib/bookmark-probe.mjs";
@@ -378,15 +380,24 @@ const server = createServer((req, res) => {
   if (url.pathname === "/call")
     return res.end(page("Call", `<video id="me" autoplay muted playsinline style="width: 320px; height: 180px"></video><script>
       const me = document.getElementById("me");
-      window.call = { joined: false, inPip: false, error: null };
+      window.call = { joined: false, error: null, events: [] };
+      const record = (event, detail) => call.events.push({ event, detail, visibility: document.visibilityState, ms: Math.round(performance.now()) });
+      document.addEventListener("visibilitychange", () => record("visibilitychange"));
       window.join = (c) => { navigator.mediaDevices.getUserMedia(c).then((s) => { window.stream = s; me.srcObject = s; call.joined = true; }, (e) => { call.error = e.name; }); return true; };
-      navigator.mediaSession.setActionHandler("enterpictureinpicture", async () => {
-        const w = await documentPictureInPicture.requestWindow({ width: 320, height: 180 });
-        w.document.body.append(me);
-        call.inPip = true;
-        w.addEventListener("pagehide", () => { document.body.append(me); call.inPip = false; });
+      navigator.mediaSession.setActionHandler("enterpictureinpicture", async (details) => {
+        record("handler", details.enterPictureInPictureReason);
+        if (!document.hidden) return record("refused");
+        try {
+          const w = await documentPictureInPicture.requestWindow({ width: 320, height: 180 });
+          w.addEventListener("pagehide", () => { record("closed"); document.body.append(me); }, { once: true });
+          w.document.body.append(me);
+          record("opened");
+        } catch (e) {
+          record("rejected", e.name);
+        }
       });
-      window.callState = () => JSON.stringify({ ...call, tracks: (window.stream?.getTracks() ?? []).map((t) => t.kind + ":" + t.readyState), home: me.ownerDocument === document });
+      window.callState = () => JSON.stringify({ ...call, visibility: document.visibilityState, inPip: !!documentPictureInPicture.window && !documentPictureInPicture.window.closed,
+        tracks: (window.stream?.getTracks() ?? []).map((t) => t.kind + ":" + t.readyState), home: me.ownerDocument === document });
     </script>`));
   if (url.pathname === "/element")
     return res.end(page("Element", `<usermedia id="um" style="display:block;font-size:20px;margin:40px"></usermedia>`, `<script>
@@ -6855,44 +6866,145 @@ try {
   });
 
   await check("pip-call", async () => {
-    const docPip = (id, active) => lastEvent(id, "pictureInPicture", (p) => p.kind === "document" && p.active === active);
     const holder = () => driver.engine("devPictureInPictureHolder");
     const toA = async () => {
       await driver.activate(first.id);
       await until("Page A shown", async () => (await state()).active === first.id);
     };
     const opened = [];
-    const join = async (query, constraints) => {
-      const tab = await openTab(`${secureBase}/call?${query}`, "Call");
-      opened.push(tab);
-      const t = await pageFor(tab.id, "/call");
-      const js = async (e) => (await cdp(t, "Runtime.evaluate", { expression: e, awaitPromise: true, userGesture: true, returnByValue: true })).result.value;
-      await js(`join(${JSON.stringify(constraints)})`);
+    const joinCall = async (tab, constraints) => {
+      const t = await pageFor(tab.id, tab.url);
+      const js = async (expression, userGesture = false) => (await cdp(t, "Runtime.evaluate", { expression, awaitPromise: true, userGesture, returnByValue: true })).result.value;
+      const call = async () => JSON.parse(await js("callState()"));
+      await until("call visible before join", async () => (await call()).visibility === "visible");
+      log("  call capabilities", JSON.stringify(await js(`(async () => {
+        const permission = await navigator.permissions.query({ name: "automatic-picture-in-picture" }).then(p => p.state, e => e.name);
+        return { permission, documentPip: !!window.documentPictureInPicture, brands: navigator.userAgentData?.brands };
+      })()`)));
+      await js(`join(${JSON.stringify(constraints)})`, true);
       await until("joined", async () => {
         const request = await promptState(tab.id, "permission");
         if (request) await promptAnswer(tab.id, "permission", request.id, "accept");
-        return JSON.parse(await js("callState()")).joined ? true : null;
+        const status = await call();
+        if (status.error) throw new Error(status.error);
+        return status.joined && status.visibility === "visible";
       }, 10000);
-      return { tab, t, js, call: async () => JSON.parse(await js("callState()")) };
+      await sleep(500);
+      await until("join gesture expired", () => js("!navigator.userActivation.isActive"), 8000);
+      return { tab, call };
+    };
+    const join = async (query, constraints) => {
+      const tab = await openTab(`${secureBase}/call?${query}`, "Call");
+      opened.push(tab);
+      return joinCall(tab, constraints);
     };
     const out = {};
+    const failures = [];
+    const roundTrip = async (name, { tab, call }, leave, back = () => driver.activate(tab.id)) => {
+      const before = await call();
+      assert.equal(before.visibility, "visible", name);
+      assert.ok(before.home && !before.inPip && !(await holder()), name);
+      const since = (await eventsOf(tab.id)).at(-1)?.t ?? -1;
+      const sample = async () => {
+        const current = await call();
+        const native = (await eventsOf(tab.id)).filter(x => x.t > since && x.name === "pictureInPicture" && x.payload.kind === "document");
+        return { ...current, events: current.events.slice(before.events.length), native: native.map(x => x.payload.active), holder: await holder() };
+      };
+      await leave();
+      await until(name + " open or refused", async () => (await call()).events.slice(before.events.length)
+        .some(x => ["opened", "refused", "rejected"].includes(x.event)), 8000).catch(error => failures.push(error.message));
+      await sleep(1200);
+      const away = await sample();
+      log("  " + name + " away", JSON.stringify(away));
+      await back();
+      await until(name + " returned", async () => {
+        const p = await call();
+        return p.visibility === "visible" && p.home && !p.inPip && !(await holder());
+      }, 8000);
+      await sleep(600);
+      const home = await sample();
+      out[name] = { away, home };
+      log("  " + name + " back", JSON.stringify(home));
+      try {
+        assert.deepEqual(away.events.map(x => [x.event, x.visibility]), [["visibilitychange", "hidden"], ["handler", "hidden"], ["opened", "hidden"]]);
+        assert.equal(away.events[1].detail, "contentoccluded");
+        assert.deepEqual(away.native, [true]);
+        assert.equal(away.holder, tab.id);
+        assert.ok(away.visibility === "hidden" && away.inPip && !away.home);
+        assert.ok(away.tracks.length && away.tracks.every(x => x.endsWith(":live")));
+        assert.deepEqual(home.tracks, away.tracks);
+        assert.deepEqual(home.native, [true, false]);
+        assert.deepEqual(home.events.slice(3).map(x => x.event).sort(), ["closed", "visibilitychange"]);
+        assert.ok(home.visibility === "visible" && home.home && !home.inPip && !home.holder);
+      } catch (error) {
+        failures.push(name + " " + error.message);
+      }
+    };
+    const { profileId: home, profiles } = await state();
+    const other = await driver.command("createProfile", { name: "Call elsewhere" });
+    const switchTo = async id => {
+      await driver.command("switchProfile", mainWindow, id);
+      await until("profile " + id, async () => (await state()).profileId === id);
+    };
     try {
+      await workspaceCommand(instance, "reorderProfiles", [home, other, ...profiles.filter(id => id !== home)]);
+      await switchTo(other);
+      const destination = await openTab(`${base}/b?call-destination`, "Page B");
+      opened.push(destination);
+      await switchTo(home);
       const both = await join("both", { audio: true, video: true });
-      await sleep(500);
-      await toA();
-      out.leave = await until("the call's document PiP", async () => docPip(both.tab.id, true), 8000).then(() => true, () => false);
-      out.inPip = await both.call();
-      await driver.activate(both.tab.id);
-      out.back = await until("the call's PiP closed", async () => docPip(both.tab.id, false), 8000).then(() => true, () => false);
-      await sleep(500);
-      out.home = await both.call();
+      await roundTrip("newTab", both, async () => {
+        const id = await driver.command("newTab", mainWindow);
+        opened.push({ id });
+        await until("native New Tab", async () => (await state()).active === id && !(await browserOf(id)));
+      });
+      await roundTrip("existingTab", both, toA);
+      await roundTrip("existingTabAgain", both, toA);
+
+      const ui = driverProbe(instance, mainWindow);
+      const column = async () => (await ui.call("sidebarColumn")).value;
+      const profileTrip = (name, leave) => roundTrip(name, both, async () => {
+        await leave();
+        await until(name + " destination", async () => {
+          const s = await state();
+          return s.profileId === other && s.active === destination.id;
+        });
+      }, () => switchTo(home));
+      await profileTrip("profileClick", async () => {
+        const { frame, chrome } = await column();
+        const dot = chrome.dots.find(d => d.id === other && !d.hidden);
+        assert.ok(dot, JSON.stringify(chrome.dots));
+        const [x, y, w, h] = dot.rect;
+        await ui.click(Math.round(frame[0] + x + w / 2), Math.round(frame[1] + y + h / 2));
+      });
+      await profileTrip("profileShortcut", async () => {
+        const key = await ui.call("keyPress", { press: { asKey: true, key: "2", keyCode: 19, modifiers: ["control"], focus: "page" } });
+        assert.ok(key.fired?.some(f => f.command === "switchProfile" && f.arg === other), JSON.stringify(key));
+      });
+      await profileTrip("profileSwipe", async () => {
+        const [x, y, w, h] = (await column()).frame;
+        const steps = [0, -18, -22, -22, 0].map((dx, i) => ({
+          phase: i === 0 ? "began" : i === 4 ? "ended" : "changed", dx, dy: 0, atMs: i * 16, timestampMs: i * 16,
+        }));
+        await gesture(instance, mainWindow, Math.round(x + w / 2), Math.round(y + h / 2), steps);
+      });
+      await profileTrip("profileMenu", () => ui.call("menuCommand", { command: "switchProfile", argument: other }));
+      await profileTrip("profileCommand", () => switchTo(other));
+
+      const number = await driver.engine("devWindowNumber", await browserOf(both.tab.id));
+      const occlude = value => driver.engine("devWindow", number, "fakeOcclusion:" + value);
+      try {
+        await roundTrip("covered", both, () => occlude("occluded"), () => occlude("visible"));
+      } finally {
+        await occlude("off");
+      }
 
       const video = await openTab(`${secureBase}/video?auto&file&call-video`, "Video");
       opened.push(video);
       const videoPage = await startVideo(video.id, true);
       await until("the video playing audio", async () => (await live(video.id))?.playingAudio === true, 8000);
       await driver.activate(both.tab.id);
-      await until("the call shown", async () => (await state()).active === both.tab.id);
+      await until("the call shown", async () => (await state()).active === both.tab.id && (await both.call()).visibility === "visible" && !(await holder()));
       out.videoEntered = await driver.engine("devPictureInPictureEnter", video.id);
       await sleep(500);
       await toA();
@@ -6907,73 +7019,58 @@ try {
       await sleep(2500);
       out.callKeptPip = (await holder()) === both.tab.id;
       out.callStillLive = (await both.call()).tracks;
+      assert.deepEqual(out.callStillLive, out.existingTab.home.tracks);
 
       await driver.page(both.tab.id, "exitPictureInPicture").catch(() => null);
-      await until("no PiP", async () => ((await holder()) === "" ? true : null), 5000).catch(() => null);
+      await until("no PiP", async () => (await holder()) === "", 5000);
       const mic = await join("mic", { audio: true });
-      await sleep(500);
-      await toA();
-      out.micOnly = await until("the mic-only call's PiP", async () => docPip(mic.tab.id, true), 8000).then(() => true, () => false);
-      await driver.page(mic.tab.id, "exitPictureInPicture").catch(() => null);
+      await roundTrip("micOnly", mic, toA);
+      await roundTrip("secondCall", mic, async () => {
+        await driver.activate(both.tab.id);
+        await until("second call visible and first call popped out", async () =>
+          (await both.call()).visibility === "visible" && (await holder()) === mic.tab.id, 8000);
+        await toA();
+      });
 
       await driver.engine("setAutoPictureInPicture", false);
       try {
         await driver.activate(both.tab.id);
         await until("the call shown", async () => (await state()).active === both.tab.id);
-        const before = (await eventsOf(both.tab.id)).filter((x) => x.name === "pictureInPicture" && x.payload?.active).length;
+        await until("call visible with auto PiP off", async () => (await both.call()).visibility === "visible");
+        const before = (await both.call()).events.length;
+        const since = (await eventsOf(both.tab.id)).at(-1)?.t ?? -1;
         await toA();
         await sleep(2500);
-        out.settingOffOpened = (await eventsOf(both.tab.id)).filter((x) => x.name === "pictureInPicture" && x.payload?.active).length > before;
+        out.settingOffOpened = (await both.call()).events.slice(before).some(x => x.event === "handler") ||
+          (await eventsOf(both.tab.id)).some(x => x.t > since && x.name === "pictureInPicture" && x.payload.active);
       } finally {
         await driver.engine("setAutoPictureInPicture", true);
       }
-
-      const home = (await state()).profileId;
-      const other = await driver.command("createProfile", { name: "Call elsewhere" });
-      await driver.activate(both.tab.id);
-      await until("the call shown", async () => (await state()).active === both.tab.id);
-      await sleep(500);
-      const before = (await eventsOf(both.tab.id)).filter((x) => x.name === "pictureInPicture" && x.payload?.active).length;
-      await driver.command("switchProfile", mainWindow, other);
-      await until("the other profile shown", async () => (await state()).profileId === other);
-      await sleep(3000);
-      out.profileSwitchOpened = (await eventsOf(both.tab.id)).filter((x) => x.name === "pictureInPicture" && x.payload?.active).length > before;
-      await driver.command("switchProfile", mainWindow, home);
-      await until("the first profile back", async () => (await state()).profileId === home).catch(() => null);
 
       const privateWindow = await driver.openWindow({ incognito: true, url: `${secureBase}/call?private` });
       try {
         const privateTabs = () => driver.read(workspace => { const s = workspace; const w = s.windows[privateWindow]; return (w?.tabIds ?? []).map((id) => ({ id, url: s.tabs[id]?.url, title: s.tabs[id]?.title, loading: s.live[id]?.isLoading })) });
         const callTab = await until("the private call loaded", async () => (await privateTabs()).find((x) => x.url?.includes("/call?private") && x.title === "Call" && !x.loading), 15000);
-        const page = await pageFor(callTab.id, "/call?private");
-        const js = async (e) => (await cdp(page, "Runtime.evaluate", { expression: e, awaitPromise: true, userGesture: true, returnByValue: true })).result.value;
-        await js(`join(${JSON.stringify({ audio: true, video: true })})`);
-        await until("joined in a private window", async () => {
-          const request = await promptState(callTab.id, "permission");
-          if (request) await promptAnswer(callTab.id, "permission", request.id, "accept");
-          return JSON.parse(await js("callState()")).joined ? true : null;
-        }, 10000);
         const elsewhere = await driver.command("newTab", privateWindow, { url: `${secureBase}/b?private-away` });
         await until("the private window's other tab loaded", async () => (await privateTabs()).find((x) => x.id === elsewhere && !x.loading), 15000);
         await driver.activate(callTab.id);
-        await sleep(500);
-        await driver.activate(elsewhere);
-        out.privateLeave = await until("the private call's document PiP", async () => docPip(callTab.id, true), 8000).then(() => true, () => false);
-        out.privateInPip = await js("callState()").then((x) => JSON.parse(x).inPip, () => null);
-        await driver.page(callTab.id, "exitPictureInPicture").catch(() => null);
+        const privateCall = await joinCall(callTab, { audio: true, video: true });
+        await roundTrip("privateLeave", privateCall, () => driver.activate(elsewhere));
       } finally {
         await driver.closeWindow(privateWindow).catch(() => null);
       }
 
-      const failed = !out.leave || !out.inPip.inPip || !out.inPip.tracks.every((x) => x.endsWith(":live")) || !out.back || !out.home.home ||
-        out.videoEntered !== true || !out.callTookOver || !out.videoPausedByTakeover || !out.callKeptPip || !out.micOnly || out.settingOffOpened ||
-        !out.privateLeave;
-      if (failed) throw new Error(JSON.stringify(out));
+      if (failures.length) throw new Error(failures.join("\n"));
+      if (out.videoEntered !== true || !out.callTookOver || !out.videoPausedByTakeover || !out.callKeptPip || out.settingOffOpened)
+        throw new Error(JSON.stringify(out));
       return out;
     } finally {
+      if ((await state()).profileId !== home) await switchTo(home);
       for (const tab of opened) await driver.page(tab.id, "exitPictureInPicture").catch(() => null);
       for (const tab of opened) await closeTab(tab.id).catch(() => null);
       await driver.activate(first.id).catch(() => null);
+      await workspaceCommand(instance, "reorderProfiles", profiles);
+      await driver.command("deleteProfile", other);
     }
   });
 

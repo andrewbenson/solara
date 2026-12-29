@@ -450,6 +450,61 @@ struct SidebarChromeTests {
     #expect(view.indicator.frame.midY == 27)
   }
 
+  @Test func mountedProfileFollowsShellEvenWhenTheFeedDoesNotChange() throws {
+    let shell = WindowShellView(windowId: "restore")
+    shell.frame = CGRect(x: 0, y: 0, width: 900, height: 650)
+    defer { shell.stopLayoutMotion() }
+    let chrome = SidebarChromeView(frame: .zero)
+    shell.mount(.sidebar, chrome)
+    var stale = state(downloads: false)
+    stale.windowFullscreen = true
+    stale.sidebarPosition = "right"
+    chrome.update(stale)
+    let label = try #require(chrome.indicator.subviews.compactMap { $0 as? StripLabel }.first)
+    for right in [false, true, false] {
+      shell.update { $0.sidebarSide = right ? .right : .left }
+      for full in [false, true, false] {
+        shell.applyFullScreenReveal(fullscreen: full, page: false, reveal: 0, menuBottom: 0)
+        for _ in 0..<2 {
+          chrome.update(stale)
+          shell.layoutSubtreeIfNeeded()
+          #expect(label.convert(label.bounds, to: chrome).minX == (right || full ? 15 : 86))
+          #expect(chrome.indicator.frame.minX == (right || full ? 6 : 82))
+        }
+      }
+    }
+  }
+
+  @Test func savedFullscreenDoesNotOverrideAnAttachedWindow() throws {
+    let window = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 900, height: 650),
+      styleMask: [.titled, .closable, .miniaturizable, .resizable, .nonactivatingPanel], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { window.contentView = nil; window.close() }
+    WindowCaptionLayout.configure(window)
+    let chrome = SidebarChromeView(frame: CGRect(x: 0, y: 0, width: 220, height: 650))
+    var stale = state()
+    stale.windowFullscreen = true
+    chrome.update(stale)
+    window.contentView = chrome
+    WindowCaptionLayout.position(in: window, center: ShellMetrics.lightsCenter)
+    let zoom = try #require(window.standardWindowButton(.zoomButton))
+    for _ in 0..<2 {
+      chrome.update(stale)
+      chrome.layoutSubtreeIfNeeded()
+      #expect(chrome.indicator.frame.minX > zoom.convert(zoom.bounds, to: chrome).maxX)
+    }
+    chrome.setWindowFullscreen(true, in: window)
+    #expect(chrome.indicator.frame.minX == 82)
+    let buttons = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].compactMap { window.standardWindowButton($0) }
+    #expect(buttons.count == 3)
+    for button in buttons { button.isHidden = true }
+    chrome.setWindowFullscreen(true, in: window)
+    #expect(chrome.indicator.frame.minX == 6)
+    for button in buttons { button.isHidden = false }
+    chrome.setWindowFullscreen(false, in: window)
+    #expect(chrome.indicator.frame.minX == 82)
+  }
+
   @Test func legacyFullscreenProfileFollowsItsWindowWithoutAFeedUpdate() {
     let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 220, height: 600),
       styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)

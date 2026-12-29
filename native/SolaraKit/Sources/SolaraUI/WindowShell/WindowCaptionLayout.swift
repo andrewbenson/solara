@@ -5,6 +5,15 @@ import AppKit
 public final class WindowCaptionLayout: NSObject {
   private static let centers = NSMapTable<NSWindow, NSValue>(keyOptions: .weakMemory, valueOptions: .strongMemory)
 
+  public static func fullscreen(in window: NSWindow, entered: Bool) -> Bool {
+    guard entered else { return false }
+    for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+      if let button = window.standardWindowButton(kind), button.window === window,
+        !button.isHiddenOrHasHiddenAncestor, button.alphaValue > 0 { return false }
+    }
+    return true
+  }
+
   @objc(configureWindow:)
   public static func configure(_ window: NSWindow) {
     let frame = window.frame

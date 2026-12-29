@@ -226,7 +226,8 @@ final class ShellHost {
   private var paneLayout: NativePaneLayoutHost?
   private var toolbarPresentation: ToolbarAutoHideController { AutoHideHost.controller(shell.windowId) }
   private var fullscreenObservers: [NSObjectProtocol] = []
-  private var spacesFullscreen: Bool?
+  private var spacesFullscreen = false
+  private var spacesTurn = 0
   private var spacesTransitioning = false
   private var commandHold: String?
   private var commandHoldGeneration: UInt64 = 0
@@ -355,16 +356,30 @@ final class ShellHost {
     closing = nil
     for observer in fullscreenObservers { NotificationCenter.default.removeObserver(observer) }
     fullscreenObservers = []
+    spacesTurn += 1
+    spacesTransitioning = false
+    spacesFullscreen = false
     guard let window else { return }
     spacesFullscreen = window.styleMask.contains(.fullScreen) && !rendererOwnsFullscreen(window)
     for name in [NSWindow.willEnterFullScreenNotification, NSWindow.didEnterFullScreenNotification, NSWindow.willExitFullScreenNotification, NSWindow.didExitFullScreenNotification] {
       fullscreenObservers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self, weak window] notification in
-        let entering = notification.name == NSWindow.willEnterFullScreenNotification || notification.name == NSWindow.didEnterFullScreenNotification
+        let entered = notification.name == NSWindow.didEnterFullScreenNotification
         let transitioning = notification.name == NSWindow.willEnterFullScreenNotification || notification.name == NSWindow.willExitFullScreenNotification
         MainActor.assumeIsolated {
           guard let self, let window, !self.layoutStopped else { return }
-          self.spacesFullscreen = entering && !self.rendererOwnsFullscreen(window)
+          self.spacesTurn += 1
           self.spacesTransitioning = transitioning
+          if transitioning {
+            let turn = self.spacesTurn
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self, weak window] in
+              guard let self, let window, self.spacesTurn == turn, self.shell.window === window, !self.layoutStopped else { return }
+              self.spacesTransitioning = false
+              self.spacesFullscreen = window.styleMask.contains(.fullScreen) && !self.rendererOwnsFullscreen(window)
+              self.scheduleLayoutProjection()
+            }
+          } else {
+            self.spacesFullscreen = entered && !self.rendererOwnsFullscreen(window)
+          }
           self.scheduleLayoutProjection()
         }
       })
@@ -510,7 +525,7 @@ final class ShellHost {
 
 extension ShellHost {
   var canPlaceTabSelectionEarly: Bool {
-    ownsNativeLayout && !layoutStopped && !spacesTransitioning && spacesFullscreen != true
+    ownsNativeLayout && !layoutStopped && !spacesTransitioning && !spacesFullscreen
       && lastLayoutInput != nil && lastLayoutInput?.fullscreenTabId == nil
       && NativeLaunchWork.scheduler.chromeCommittedAt != nil
   }
@@ -643,13 +658,14 @@ extension ShellHost {
 
   func makeLayoutInput() -> WindowLayoutInput? {
     guard !layoutStopped, var state = layoutState, let window = shell.window, !shell.bounds.isEmpty else { return nil }
+    let captionFullscreen = WindowCaptionLayout.fullscreen(in: window, entered: spacesFullscreen)
     if !NativeBookmarksBar.enabled { state.settings["bookmarksBar"] = "never" }
     let update = NativeSidebarShell.column(shell.windowId)?.chrome.state?.update
     let updateHeight: CGFloat = update == nil ? 0 : shell.railFraction > 0 ? SidebarUpdatePillMetrics.railBand : SidebarUpdatePillMetrics.band
     guard let base = WindowLayoutInput(state: state, windowId: shell.windowId, windowGeneration: windowGeneration,
       storeRevision: layoutRevision, bounds: shell.bounds, backingScale: window.backingScaleFactor, presentation: shell.input,
       sidebarUpdateHeight: updateHeight, sidebarPositionAllowed: ownsNativeLayout,
-      addressBarInSidebar: ownsNativeLayout || usesNativeGuests ? nil : shell.input.addressBarInSidebar) else { return nil }
+      addressBarInSidebar: ownsNativeLayout || usesNativeGuests ? nil : shell.input.addressBarInSidebar, windowFullscreen: captionFullscreen) else { return nil }
     var ids = base.split?.tabIds ?? base.selectedTabId.map { [$0] } ?? []
     if let peek = state.peeks[shell.windowId]?.tabId { ids.append(peek) }
     if let held = commandHold {
@@ -672,7 +688,7 @@ extension ShellHost {
     return WindowLayoutInput(state: state, windowId: shell.windowId, windowGeneration: windowGeneration,
       storeRevision: layoutRevision, bounds: shell.bounds, backingScale: window.backingScaleFactor, presentation: shell.input,
       sidebarUpdateHeight: updateHeight, sidebarPositionAllowed: ownsNativeLayout,
-      addressBarInSidebar: ownsNativeLayout || usesNativeGuests ? nil : shell.input.addressBarInSidebar, pageFacts: facts, windowFullscreen: spacesFullscreen, windowTransitioning: spacesTransitioning,
+      addressBarInSidebar: ownsNativeLayout || usesNativeGuests ? nil : shell.input.addressBarInSidebar, pageFacts: facts, windowFullscreen: captionFullscreen, windowTransitioning: spacesTransitioning,
       toolbarHolds: AutoHideHost.holds(windowId: shell.windowId, tabIds: ids).union(commandHold.map { [$0] } ?? []))
   }
 
@@ -967,7 +983,9 @@ public enum WindowShellRead {
   #if DEBUG
   public static func caption(windowId: String) -> [String: Any]? {
     guard let source = NativeWindowShell.describe(windowId) else { return nil }
-    return ["layout": source["layout"] ?? NSNull(), "trafficLights": source["trafficLights"] ?? []]
+    return ["layout": source["layout"] ?? NSNull(), "trafficLights": source["trafficLights"] ?? [],
+      "profileName": NativeWindowShell.host(windowId)?.shell.devProfileName as Any? ?? NSNull(),
+      "savedFullscreen": (NativeStoreHandle.store?.state.windows[windowId]?.fullScreen ?? 0) > 0]
   }
 
   public static func driverLayout(windowId: String) -> [String: Any]? {

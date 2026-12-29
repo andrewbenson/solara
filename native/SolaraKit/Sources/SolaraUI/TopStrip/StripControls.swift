@@ -120,6 +120,7 @@ public final class StripControlsView: NSView {
   public private(set) var width: CGFloat = StripControlsLayout.downloadsBox
   public private(set) var profileSlotWidth: CGFloat = 0
   public var leadingInset: CGFloat = 0 { didSet { place() } }
+  public var profileDeferred = false { didSet { if oldValue != profileDeferred { place() } } }
   public var captionAligned = false { didSet { place() } }
   private var state: StripControlsState?
   private var theme: [String: String] = [:]
@@ -183,7 +184,7 @@ public final class StripControlsView: NSView {
     let leading: CGFloat = docked ? (windowFullscreen ? 8 : ShellMetrics.topStripLeadingReservation) : leadingInset
     let room = bounds.width > 0 ? StripControlsLayout.profileRoom(width: bounds.width + (docked ? 0 : 8), leading: leading) : StripControlsLayout.profileRoom
     let layout = StripControlsLayout.indicator(textWidth: StripControlsLayout.nameWidth(state.title), room: room, incognito: state.incognito, profiles: state.profiles)
-    indicator.isHidden = !layout.shown
+    indicator.isHidden = profileDeferred || !layout.shown
     indicator.set(
       title: state.title, showName: layout.showName, color: SidebarPalette.parse(state.nameColor) ?? color("textPrimary"),
       hover: state.incognito ? .clear : color("tabHover"), pressed: state.incognito ? .clear : color("tabPressed"), enabled: !state.incognito,
@@ -364,3 +365,23 @@ public final class StripPeekRow: NSView {
     }
   }
 }
+
+#if DEBUG
+extension WindowShellView {
+  public var devProfileName: [CGFloat]? {
+    func find(_ view: NSView) -> [CGFloat]? {
+      guard !view.isHidden, view.alphaValue > 0 else { return nil }
+      if let indicator = view as? StripProfileIndicator, indicator.showName,
+        let label = indicator.subviews.compactMap({ $0 as? StripLabel }).first, !label.isHidden {
+        let frame = label.fullScreenRect(label.bounds, to: self)
+        return [frame.minX, frame.minY, frame.width, frame.height]
+      }
+      for child in view.subviews {
+        if let frame = find(child) { return frame }
+      }
+      return nil
+    }
+    return view(in: input.topTabs ? .topStrip : .sidebar).flatMap(find)
+  }
+}
+#endif

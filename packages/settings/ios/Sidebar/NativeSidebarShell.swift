@@ -738,10 +738,14 @@ final class NativeLayoutChrome {
     #if DEBUG
     refreshes += 1
     #endif
-    let nativeInput = state.flatMap(layoutInput)
-    strip.renderingEnabled = nativeInput?.layout.topTabs == true
+    guard let state, let window = state.windows[shell.windowId],
+      let host = NativeWindowShell.host(shell.windowId), host.shell === shell, let input = host.makeLayoutInput() else { return }
+    let deferred = !input.windowFullscreen && WindowHost.restoringFullScreen(shell.windowId)
+    column.chrome.profileDeferred = deferred
+    self.controls.profileDeferred = deferred
+    strip.renderingEnabled = input.layout.topTabs
     peek.strip.renderingEnabled = peek.view.live
-    let key = RefreshKey(revision: revision, feed: feedRevision, bounds: shell.bounds, input: shell.input, fullscreen: nativeInput?.layout.fullscreen ?? shell.input.fullscreen, windowFullscreen: nativeInput?.windowFullscreen ?? false)
+    let key = RefreshKey(revision: revision, feed: feedRevision, bounds: shell.bounds, input: shell.input, fullscreen: input.layout.fullscreen, windowFullscreen: input.windowFullscreen)
     guard key != lastRefresh else { return }
     if let lastRefresh, lastRefresh.revision == revision, lastRefresh.feed == feedRevision,
       lastRefresh.fullscreen == key.fullscreen, lastRefresh.windowFullscreen == key.windowFullscreen {
@@ -757,8 +761,6 @@ final class NativeLayoutChrome {
       refreshing = false
       lastRefresh = RefreshKey(revision: revision, feed: feedRevision, bounds: shell.bounds, input: shell.input, fullscreen: key.fullscreen, windowFullscreen: key.windowFullscreen)
     }
-    guard let state, let window = state.windows[shell.windowId],
-      let input = nativeInput else { return }
     let effectiveOpen = window.sidebarOpen
     let look = NativeLayoutAppearance(state: state, profileId: window.profileId, incognito: window.incognito)
     let sidebar = column.host.presentation(state: state, window: window, look: look, addressBar: input.layout.addressBarInSidebar)
@@ -793,8 +795,7 @@ final class NativeLayoutChrome {
       self.strip.apply(state: state, host: presentation)
       strip = presentation
     }
-    stripRow.leadingInset = input.windowFullscreen ? 8 : ShellMetrics.topStripLeadingReservation
-    self.controls.windowFullscreen = input.windowFullscreen
+    stripRow.setFullscreen(input.windowFullscreen)
     self.controls.update(stripControls, theme: stripLook.tokens)
     stripRow.needsLayout = true
     stripRow.layoutSubtreeIfNeeded()
@@ -896,11 +897,6 @@ final class NativeLayoutChrome {
   }
 
   private func sendFeature(_ topic: String, _ event: String, _ values: [String: Any] = [:]) {
-  }
-
-  private func layoutInput(_ state: BrowserState) -> WindowLayoutInput? {
-    if let host = NativeWindowShell.host(shell.windowId) { return host.makeLayoutInput() }
-    return WindowLayoutInput(state: state, windowId: shell.windowId, bounds: shell.bounds, presentation: shell.input)
   }
 
   static func refreshSuggestions() {
@@ -1109,9 +1105,26 @@ final class NativeLayoutStripRow: NSView {
 
   required init?(coder: NSCoder) { fatalError() }
 
+  func setFullscreen(_ fullscreen: Bool) {
+    leadingInset = fullscreen ? 8 : ShellMetrics.topStripLeadingReservation
+    controls.windowFullscreen = fullscreen
+  }
+
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
     needsLayout = true
+    guard windowShell == nil else { return }
+    let center = NotificationCenter.default
+    for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+      center.removeObserver(self, name: name, object: nil)
+      if let window { center.addObserver(self, selector: #selector(captionChanged(_:)), name: name, object: window) }
+    }
+    setFullscreen(window.map { WindowCaptionLayout.fullscreen(in: $0, entered: $0.styleMask.contains(.fullScreen)) } ?? false)
+  }
+
+  @objc private func captionChanged(_ note: Notification) {
+    guard let window, let changed = note.object as? NSWindow, changed === window else { return }
+    setFullscreen(WindowCaptionLayout.fullscreen(in: window, entered: note.name == NSWindow.didEnterFullScreenNotification))
   }
 
   override func viewDidChangeBackingProperties() {

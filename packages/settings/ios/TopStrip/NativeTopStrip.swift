@@ -40,9 +40,7 @@ enum NativeTopStrip {
       }
       host.onPresentation = { [weak row, weak host] state, window, look in
         guard let row, let host else { return }
-        let fullscreen = window.fullScreen != nil && window.fullScreen != 0
-        row.leadingInset = fullscreen ? 8 : ShellMetrics.topStripLeadingReservation
-        row.controls.windowFullscreen = fullscreen
+        if let shell = row.windowShell { row.setFullscreen(shell.input.windowFullscreen) }
         row.controls.update(look.controls(state: state, window: window), theme: look.tokens)
         row.needsLayout = true
         row.layoutSubtreeIfNeeded()

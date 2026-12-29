@@ -353,20 +353,39 @@ public final class SidebarChromeView: NSView {
   }
 
   func setWindowFullscreen(_ fullscreen: Bool, in changed: NSWindow) {
-    guard state?.windowFullscreen == nil, changed === window else { return }
+    guard changed === window else { return }
     observedWindowFullscreen = fullscreen
     needsLayout = true
     layoutSubtreeIfNeeded()
   }
 
+  private var captionFullscreen: Bool {
+    if let shell = windowShell { return shell.input.windowFullscreen }
+    if let window { return WindowCaptionLayout.fullscreen(in: window, entered: observedWindowFullscreen == true) }
+    return state?.windowFullscreen ?? false
+  }
+
+  private var profileAtEdge: Bool {
+    let right = windowShell.map { $0.input.sidebarSide == .right } ?? (state?.sidebarPosition == "right")
+    return right || captionFullscreen
+  }
+
+  private var placedAtEdge = false
+  public var profileDeferred = false {
+    didSet {
+      guard oldValue != profileDeferred else { return }
+      needsLayout = true
+      layoutSubtreeIfNeeded()
+    }
+  }
+
   public var reservesFullScreenCaption: Bool {
     guard let state, !state.addressBar, !state.controls.incognito, state.controls.profiles <= 1 else { return false }
-    return windowShell?.input.windowFullscreen ?? state.windowFullscreen ?? observedWindowFullscreen ?? false
+    return captionFullscreen
   }
 
   public var toolbarBandBottom: CGFloat {
-    let fullscreen = windowShell?.input.windowFullscreen ?? state?.windowFullscreen ?? observedWindowFullscreen ?? false
-    return fullscreen ? ShellMetrics.cardTop + ShellMetrics.toolbarHeight : ShellMetrics.railToolbarTop + ShellMetrics.railToolbarHeight
+    captionFullscreen ? ShellMetrics.cardTop + ShellMetrics.toolbarHeight : ShellMetrics.railToolbarTop + ShellMetrics.railToolbarHeight
   }
 
   public func sidebarListTopInset(_ top: CGFloat) -> CGFloat {
@@ -376,6 +395,7 @@ public final class SidebarChromeView: NSView {
   }
 
   public func setFullScreenHeaderOffset(_ offset: CGFloat) {
+    if placedAtEdge != profileAtEdge { needsLayout = true }
     let reserved = reservesFullScreenCaption
     let changed = offset != fullScreenHeaderOffset || reserved != fullScreenCaptionReserved
     fullScreenHeaderOffset = offset
@@ -456,6 +476,8 @@ public final class SidebarChromeView: NSView {
     func color(_ key: String) -> NSColor { SidebarPalette.parse(state.theme[key]) ?? .clear }
     let width = bounds.width
     let header = headerHeight
+    let leadingAtEdge = profileAtEdge
+    placedAtEdge = leadingAtEdge
     fullScreenHeader.frame = CGRect(x: 0, y: 0, width: width, height: header)
     setFullScreenHeaderOffset(fullScreenHeaderOffset)
     let footer = SidebarChromeMetrics.footerRowHeight(state)
@@ -474,8 +496,6 @@ public final class SidebarChromeView: NSView {
       x: ((width - SidebarChromeMetrics.railButton) / 2).rounded(), y: SidebarChromeMetrics.railPadding,
       width: SidebarChromeMetrics.railButton, height: SidebarChromeMetrics.railButton)
     let inHeader = !state.addressBar && !state.rail
-    let windowFullscreen = state.windowFullscreen ?? observedWindowFullscreen ?? window?.styleMask.contains(.fullScreen) ?? false
-    let leadingAtEdge = windowFullscreen || state.sidebarPosition == "right"
     let syncShown = inHeader && state.syncTooltip != nil
     let box = SidebarChromeMetrics.downloadsBox
     let trailingSlot = width - SidebarChromeMetrics.headerRight - box
@@ -485,7 +505,7 @@ public final class SidebarChromeView: NSView {
       textWidth: StripControlsLayout.nameWidth(controls.title), room: room, incognito: controls.incognito, profiles: controls.profiles)
     let leadingTrim: CGFloat = leadingAtEdge ? 0 : 5
     indicator.leadingPadding = StripControlsLayout.pad - leadingTrim
-    indicator.isHidden = !inHeader || !layout.shown
+    indicator.isHidden = profileDeferred || !inHeader || !layout.shown
     indicator.set(
       title: controls.title, showName: layout.showName, color: SidebarPalette.parse(controls.nameColor) ?? color("textPrimary"),
       hover: controls.incognito ? .clear : color("tabHover"), pressed: controls.incognito ? .clear : color("tabPressed"), enabled: !controls.incognito,

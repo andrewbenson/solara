@@ -1024,6 +1024,11 @@ final class ProbeHost {
       guard let caption = WindowShellRead.revealCaption(windowId: id, progress: progress) else { throw ProbeFailure.notReady }
       return caption
     case "window.fullscreen":
+      if keys == ["windowId", "phase"], request.args["phase"] as? String == "willEnter" {
+        try checkAction(request, window: window)
+        NotificationCenter.default.post(name: NSWindow.willEnterFullScreenNotification, object: window)
+        return ["handled": true]
+      }
       guard keys == ["windowId", "enabled"],
         let enabled = request.args["enabled"] as? NSNumber, CFGetTypeID(enabled) == CFBooleanGetTypeID()
       else { throw ProbeFailure.invalidArgument }

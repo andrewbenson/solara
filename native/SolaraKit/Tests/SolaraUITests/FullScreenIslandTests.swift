@@ -683,6 +683,7 @@ struct FullScreenIslandTests {
       controls: StripControlsState(title: "Work", incognito: false, profiles: 2, nameColor: "#336699", downloadsOpen: false, downloadsTooltip: nil),
       downloads: false, addressBar: false, dark: true, theme: ["tabHover": "#ff0000", "tabPressed": "#0000ff"], dots: [], savedWidth: 190,
       windowFullscreen: true))
+    chrome.setWindowFullscreen(true, in: window)
     chrome.layoutSubtreeIfNeeded()
     let profile = chrome.indicator
     #expect(!profile.isHiddenOrHasHiddenAncestor)

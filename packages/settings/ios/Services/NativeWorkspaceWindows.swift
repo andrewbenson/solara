@@ -103,7 +103,10 @@ enum NativeWorkspaceWindows {
     let state = next.state
     let fullscreen = state.windowOrder.filter { state.windows[$0]?.isSmall == false && (state.windows[$0]?.fullScreen ?? 0) > 0 }
       .sorted { (state.windows[$0]?.fullScreen ?? 0) < (state.windows[$1]?.fullScreen ?? 0) }
-    if !fullscreen.isEmpty { WindowHost.restoreBrowserFullScreen(fullscreen, focus: state.ui.focusedWindowId) }
+    if !fullscreen.isEmpty {
+      WindowHost.restoreBrowserFullScreen(fullscreen, focus: state.ui.focusedWindowId)
+      for id in fullscreen { NativeWindowShell.host(id)?.scheduleLayoutProjection() }
+    }
   }
 
   private static func sync(_ store: Store, launching: Bool) {

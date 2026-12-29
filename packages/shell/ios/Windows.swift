@@ -121,6 +121,9 @@ public enum WindowHost {
   @MainActor public static var workspaceActivationEpoch: Int? {
     canSyncWorkspaceWindows ? WindowManager.shared.quitAttempt : nil
   }
+  @MainActor public static func restoringFullScreen(_ id: String) -> Bool {
+    WindowManager.shared.fullScreenQueue.contains(id)
+  }
   @MainActor public static func restoreBrowserFullScreen(_ ids: [String], focus: String?) {
     WindowManager.shared.restoreFullScreen(ids: ids, focus: focus)
   }
@@ -523,7 +526,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
   private var fullScreenIds = Set<String>()
   private var fullScreenTransitions = Set<String>()
-  private var fullScreenQueue: [String] = []
+  fileprivate var fullScreenQueue: [String] = []
   private var fullScreenEntering: String?
   private var fullScreenFocus: String?
   private var fullScreenToggled = false

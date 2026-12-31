@@ -1,0 +1,143 @@
+--- a/third_party/blink/renderer/modules/document_picture_in_picture/picture_in_picture_controller_impl.h
++++ b/third_party/blink/renderer/modules/document_picture_in_picture/picture_in_picture_controller_impl.h
+@@ -7,6 +7,7 @@
+ 
+ #include "base/time/time.h"
+ #include "build/build_config.h"
++#include "mojo/public/cpp/bindings/pending_receiver.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+ #include "third_party/blink/public/common/frame/user_activation_state.h"
+ #include "third_party/blink/public/mojom/picture_in_picture/picture_in_picture.mojom-blink.h"
+@@ -15,6 +16,7 @@
+ #include "third_party/blink/renderer/core/frame/picture_in_picture_controller.h"
+ #include "third_party/blink/renderer/modules/modules_export.h"
+ #include "third_party/blink/renderer/modules/picture_in_picture/picture_in_picture_window.h"
++#include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
+ #include "third_party/blink/renderer/platform/mojo/heap_mojo_receiver.h"
+ #include "third_party/blink/renderer/platform/mojo/heap_mojo_remote.h"
+ #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
+@@ -144,6 +146,7 @@
+       HTMLVideoElement*,
+       bool is_immersive,
+       ScriptPromiseResolver<PictureInPictureWindow>*,
++      mojo::PendingReceiver<mojom::blink::PictureInPictureSessionObserver>,
+       mojo::PendingRemote<mojom::blink::PictureInPictureSession>,
+       const gfx::Size&);
+   void OnExitedPictureInPicture(ScriptPromiseResolver<IDLUndefined>*) override;
+@@ -240,6 +243,8 @@
+   HeapMojoRemote<mojom::blink::PictureInPictureSession>
+       picture_in_picture_session_;
+ 
++  HeapVector<Member<ScriptPromiseResolver<IDLUndefined>>> pending_exits_;
++
+   RequestToken picture_in_picture_request_token_;
+ };
+ 
+--- a/third_party/blink/renderer/modules/document_picture_in_picture/picture_in_picture_controller_impl.cc
++++ b/third_party/blink/renderer/modules/document_picture_in_picture/picture_in_picture_controller_impl.cc
+@@ -182,14 +182,9 @@
+   video_element->GetWebMediaPlayer()->OnRequestPictureInPicture();
+   DCHECK(video_element->GetWebMediaPlayer()->GetSurfaceId().has_value());
+ 
+-  session_observer_receiver_.reset();
+-
+   mojo::PendingRemote<mojom::blink::PictureInPictureSessionObserver>
+       session_observer;
+-  scoped_refptr<base::SingleThreadTaskRunner> task_runner =
+-      video_element->GetDocument().GetTaskRunner(TaskType::kMediaElementEvent);
+-  session_observer_receiver_.Bind(
+-      session_observer.InitWithNewPipeAndPassReceiver(), task_runner);
++  auto receiver = session_observer.InitWithNewPipeAndPassReceiver();
+ 
+   mojo::PendingAssociatedRemote<media::mojom::blink::MediaPlayer>
+       media_player_remote;
+@@ -216,13 +211,15 @@
+       video_element->GetWebMediaPlayer()->GetSpatialFormat(),
+       BindOnce(&PictureInPictureControllerImpl::OnEnteredPictureInPicture,
+                WrapPersistent(this), WrapPersistent(video_element),
+-               request_immersive, WrapPersistent(resolver)));
++               request_immersive, WrapPersistent(resolver),
++               std::move(receiver)));
+ }
+ 
+ void PictureInPictureControllerImpl::OnEnteredPictureInPicture(
+     HTMLVideoElement* element,
+     bool is_immersive,
+     ScriptPromiseResolver<PictureInPictureWindow>* resolver,
++    mojo::PendingReceiver<mojom::blink::PictureInPictureSessionObserver> receiver,
+     mojo::PendingRemote<mojom::blink::PictureInPictureSession> session_remote,
+     const gfx::Size& picture_in_picture_window_size) {
+   // If |session_ptr| is null then Picture-in-Picture is not supported by the
+@@ -240,10 +237,15 @@
+     return;
+   }
+ 
++  auto task_runner =
++      element->GetDocument().GetTaskRunner(TaskType::kMediaElementEvent);
++  session_observer_receiver_.reset();
+   picture_in_picture_session_.reset();
+-  picture_in_picture_session_.Bind(
+-      std::move(session_remote),
+-      element->GetDocument().GetTaskRunner(TaskType::kMediaElementEvent));
++  session_observer_receiver_.Bind(std::move(receiver), task_runner);
++  picture_in_picture_session_.Bind(std::move(session_remote), task_runner);
++  picture_in_picture_session_.set_disconnect_handler(
++      BindOnce(&PictureInPictureControllerImpl::OnStopped,
++               WrapWeakPersistent(this)));
+   if (IsElementAllowedInternal(*element, is_immersive,
+                                /*report_failure=*/true) != Status::kEnabled) {
+     if (resolver &&
+@@ -316,9 +318,14 @@
+   if (!picture_in_picture_session_.is_bound())
+     return;
+ 
++  if (resolver) {
++    pending_exits_.push_back(resolver);
++  }
++  if (!session_observer_receiver_.is_bound()) {
++    return;
++  }
+   picture_in_picture_session_->Stop(
+-      BindOnce(&PictureInPictureControllerImpl::OnExitedPictureInPicture,
+-               WrapPersistent(this), WrapPersistent(resolver)));
++      BindOnce(&PictureInPictureControllerImpl::OnStopped, WrapPersistent(this)));
+   session_observer_receiver_.reset();
+ }
+ 
+@@ -334,7 +341,8 @@
+   // Picture in Picture window, we should not be producing CompositorFrames
+   // while the widget is hidden.  Let viz know that throttling us is okay if we
+   // do that.
+-  SetMayThrottleIfUndrawnFrames(true);
++  SetMayThrottleIfUndrawnFrames(!document_picture_in_picture_window_);
++  auto exits = std::move(pending_exits_);
+ 
+   // The Picture-in-Picture window and the Picture-in-Picture element
+   // should be either both set or both null.
+@@ -361,6 +369,9 @@
+ 
+   if (resolver)
+     resolver->Resolve();
++  for (auto& pending : exits) {
++    pending->Resolve();
++  }
+ }
+ 
+ PictureInPictureWindow* PictureInPictureControllerImpl::pictureInPictureWindow()
+@@ -595,6 +606,8 @@
+ }
+ 
+ void PictureInPictureControllerImpl::OnStopped() {
++  session_observer_receiver_.reset();
++  picture_in_picture_session_.reset();
+   OnExitedPictureInPicture(nullptr);
+ }
+ 
+@@ -620,6 +633,7 @@
+   visitor->Trace(session_observer_receiver_);
+   visitor->Trace(picture_in_picture_service_);
+   visitor->Trace(picture_in_picture_session_);
++  visitor->Trace(pending_exits_);
+   PictureInPictureController::Trace(visitor);
+   ExecutionContextClient::Trace(visitor);
+ }

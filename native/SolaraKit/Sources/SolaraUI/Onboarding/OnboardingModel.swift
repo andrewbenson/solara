@@ -27,6 +27,7 @@ public final class OnboardingModel {
   public private(set) var extras = OnboardingExtras()
   public private(set) var baseline: JSONObject = [:]
   public private(set) var picked: [OnboardingQuestion: [String]] = [:]
+  var privacy = PrivacyDraft()
   var settingsRevision = 0
 
   public var system: OnboardingSystemState?
@@ -200,7 +201,7 @@ public final class OnboardingModel {
   }
 
   public func discoverSync() {
-    guard isActive, isFirstRunOnboarding, canLeavePairing else { return }
+    guard !privacy.saving, isActive, isFirstRunOnboarding, canLeavePairing else { return }
     guard cancelPairingWork() else { return }
     invalidateDiscovery()
     clearSetupPreviews()
@@ -643,7 +644,7 @@ public final class OnboardingModel {
   }
 
   public func go(_ step: OnboardingStep, sub: Int = 0) {
-    guard canLeavePairing else { return }
+    guard !privacy.saving, canLeavePairing else { return }
     if syncRoute != .setup { continueSetup() }
     guard syncRoute == .setup else { return }
     self.step = step
@@ -820,6 +821,7 @@ public final class OnboardingModel {
     joinedBrowserRetryable = false
     candidates = []
     selectedCID = nil
+    privacy = PrivacyDraft()
     passwordManager = nil
     keepPasswordAutofill = false
     preset = .dia

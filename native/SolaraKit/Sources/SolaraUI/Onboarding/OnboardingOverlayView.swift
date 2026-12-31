@@ -78,6 +78,7 @@ struct OnboardingOverlay: View {
 
   @Environment(\.colorScheme) private var scheme
   @Environment(\.onboardingSettled) private var settled
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   let model: OnboardingModel
   let session: Int
   @State private var presence = 0.0
@@ -107,7 +108,7 @@ struct OnboardingOverlay: View {
           .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
           .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(colors.cardBorder, lineWidth: 0.5))
           .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(colors.card).shadow(color: .black.opacity(0.28), radius: 40, x: 0, y: 18))
-          .modifier(OnboardingCardDriver(card: settled ? 1 : card))
+          .modifier(OnboardingCardDriver(card: settled || reduceMotion ? 1 : card))
         }
         if intro {
           OnboardingIntroView(model: model) {

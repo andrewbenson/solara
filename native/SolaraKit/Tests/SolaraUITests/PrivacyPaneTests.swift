@@ -50,6 +50,24 @@ final class FakePrivacyServices: PrivacyServices {
   var clearResult = ClearSiteDataResult(cookies: 3, storage: true)
   var calls: [String] = []
   var failListCalls = false
+  var batches: [[String: Bool]] = []
+  var failAfterFirst = false
+  var failFollower = false
+
+  func installStrictLists() {
+    for id in ["adguard-generic", "adguard-spyware-url", "adguard-popup-overlays", "easylist-chat", "easylist-newsletters"] {
+      blocker?.lists.append(PrivacyPaneTests.list(id, .annoyances))
+    }
+  }
+
+  func setFilterLists(_ edits: [String: Bool]) async throws {
+    batches.append(edits)
+    for (id, enabled) in edits {
+      try await setFilterListEnabled(id, enabled: enabled)
+      if failAfterFirst { throw CancellationError() }
+    }
+    if failFollower { throw CancellationError() }
+  }
   private var changeContinuations: [AsyncStream<Void>.Continuation] = []
 
   func contentBlocker() async -> ContentBlockerState? { blocker }
@@ -127,6 +145,53 @@ struct PrivacyPaneTests {
 
   static func list(_ id: String, _ category: FilterListCategory, enabled: Bool = false, defaultOn: Bool = false) -> FilterList {
     FilterList(id: id, title: id, category: category, enabled: enabled, defaultOn: defaultOn, filters: 10)
+  }
+
+  @Test func levelsPreserveIndependentSelections() async throws {
+    let (model, services, _, _) = await Self.make()
+    services.installStrictLists()
+    try await services.setFilterListEnabled("easylist-germany", enabled: true)
+    try await services.setFilterListEnabled("adguard-cookies", enabled: true)
+    await model.reloadBlocker()
+    #expect(model.blocker?.levelTitle == "Standard")
+    await model.pickLevel(.strict)
+    #expect(model.blocker?.levelTitle == "Strict")
+    #expect(services.batches == [Dictionary(uniqueKeysWithValues: BlockingLevel.additions.map { ($0, true) })])
+    try await services.setFilterListEnabled("easylist", enabled: false)
+    try await services.setFilterListEnabled("fanboy-annoyance", enabled: true)
+    await model.reloadBlocker()
+    #expect(model.blocker?.levelTitle == "Custom")
+    await model.pickLevel(.standard)
+    var changes = Dictionary(uniqueKeysWithValues: BlockingLevel.additions.map { ($0, false) })
+    changes["easylist"] = true
+    #expect(services.batches.last == changes)
+    #expect(model.blocker?.levelTitle == "Custom")
+    #expect(model.categoryOn(.regional) && model.categoryOn(.cookies) && model.categoryOn(.annoyances))
+    services.blocker?.enabled = false
+    await model.reloadBlocker()
+    #expect(model.blocker?.levelTitle == "Off")
+    await model.pickLevel(.standard)
+    #expect(model.blocker?.enabled == true)
+  }
+
+  @Test func standardCannotRemoveTheLastFilterWhenDefaultsAreMissing() {
+    let state = ContentBlockerState(enabled: true, version: "", lists: [Self.list("easylist-chat", .annoyances, enabled: true)], allowedHosts: [])
+    #expect(throws: BlockingUpdateError.self) { try state.changes(level: .standard, cookies: nil) }
+  }
+
+  @Test func failedBatchShowsActualPartialSelection() async {
+    let (model, services, _, _) = await Self.make()
+    services.installStrictLists()
+    services.failAfterFirst = true
+    await model.pickLevel(.strict)
+    #expect(model.blockingError != nil)
+    #expect(model.blocker == services.blocker)
+    #expect(model.blocker?.levelTitle == "Custom")
+    services.failAfterFirst = false
+    await model.pickLevel(.strict)
+    #expect(services.batches.last?.count == 4)
+    #expect(model.blocker?.level == .strict)
+    #expect(model.blockingError == nil)
   }
 
   @Test func loadsEverySourceForTheDefaultProfile() async {

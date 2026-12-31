@@ -63,6 +63,12 @@ struct OnboardingSnapshotTests {
         try await Self.page(model, "\(step.rawValue)-\(sub)-\(question.rawValue)")
       }
     }
+    services.filters.installStrictLists()
+    model.go(.privacy)
+    await model.enter(.privacy)
+    try await Self.page(model, "privacy")
+    model.privacy.selection = .strict
+    try await Self.page(model, "privacy-strict")
     model.go(.pins)
     try await Self.page(model, "pins")
     model.go(.home)

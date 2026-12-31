@@ -222,6 +222,7 @@ public extension OnboardingModel {
     case .lookMore: OnboardingPageText(title: "A few finishing touches", subtitle: "All of these live in Settings too.")
     case .engine: OnboardingPageText(title: "Search with what?", subtitle: "For anything that isn't a website.")
     case .typed: OnboardingPageText(title: "Type a word. What happens?", subtitle: "When what you type could be a site.")
+    case .privacy: OnboardingPageText(title: "Privacy in Solara", subtitle: "You’re in control of what Solara blocks.")
     case .pins: OnboardingPageText(title: "Keep your favorite apps handy", subtitle: copy.pinnedSubtitle)
     case .defaultBrowser: OnboardingPageText(title: copy.systemTitle, subtitle: "Links from everywhere open here.")
     case .links: OnboardingPageText(title: "Where do links from other apps open?", subtitle: "From Mail, Slack, Notes and the rest.")
@@ -249,7 +250,7 @@ public extension OnboardingModel {
       var out: JSONObject = [:]
       for key in Self.tabsMoreKeys { out[key] = value(key) }
       return out
-    case .source, .passwords, .color, .pins, .defaultBrowser, .outro:
+    case .source, .passwords, .color, .privacy, .pins, .defaultBrowser, .outro:
       return [:]
     default:
       return resolve(question.keys)
@@ -278,7 +279,7 @@ public extension OnboardingModel {
     case .source:
       if let tile = chosenTile { return ["Coming from \(tile.name)"] }
       return source == .fresh ? ["Starting fresh"] : []
-    case .passwords, .newTabPosition, .tabsMore, .siteColor, .lookMore, .typed, .defaultBrowser, .outro: return none
+    case .passwords, .newTabPosition, .tabsMore, .siteColor, .lookMore, .typed, .privacy, .defaultBrowser, .outro: return none
     }
   }
 
@@ -286,6 +287,9 @@ public extension OnboardingModel {
     guard syncRoute == .setup, isActive else { return }
     guard let question else { return }
     switch question {
+    case .privacy:
+      Task { await continuePrivacy() }
+      return
     case .lookMore:
       if let icon = extras.appIcon, icon != currentIcon { Task { if syncRoute == .setup, isActive { await services.setAppIcon(icon) } } }
     case .pins:
@@ -448,6 +452,7 @@ public extension OnboardingModel {
   func enter(_ step: OnboardingStep) async {
     guard syncRoute == .setup, isActive, !Task.isCancelled else { return }
     switch step {
+    case .privacy: await loadPrivacy()
     case .source: await loadSources()
     case .layout: previewLive(resolve(Self.layoutKeys))
     case .look:

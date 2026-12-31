@@ -20,13 +20,22 @@ reflects every choice so far and animates from one state to the next.
 | 4 | Layout | Tabs: Sidebar / Top · Address bar: Toolbar / Sidebar (hidden with top tabs) · ⌘L: Under the address / Centered. A tag shows "Arc-style", "Dia-style" or "Your mix". |
 | 5 | Tabs | ⌘T: New Tab page / Command bar · New tabs: Bottom / Top · Old tabs: Keep / Tidy after 12 h, 1 day, 1 week · On quit: Restore / Start fresh · Windows: Separate / Shared tabs. More options: Top Apps grid, peek modifier, ⌘Z reopens closed tab, ⌘-click tab groups. |
 | 6 | Look | Theme color · Auto / Light / Dark · Website color in the tab bar on / off. More options: app icon, hide toolbar while scrolling, bookmarks bar. |
-| 7 | Search & privacy | Search engine tiles · Typing a word: Website first / Search first · Block ads, trackers, cookie banners. |
-| 8 | Pin your apps | today's step, preselected from the imported history once the import has finished |
-| 9 | Make it home | Default browser (7-day trial), Dock, open at login, links from other apps in Little Solara / a tab |
-| 10 | Outro | postcard listing what you picked · Get Started / Take the Tour |
+| 7 | Search | Search engine tiles · Typing a word: Website first / Search first. |
+| 8 | Privacy in Solara | Standard or Strict ad blocking · Hide cookie banners. |
+| 9 | Pin your apps | today's step, preselected from the imported history once the import has finished |
+| 10 | Make it home | Default browser (7-day trial), Dock, open at login, links from other apps in Little Solara / a tab |
+| 11 | Outro | postcard listing what you picked · Get Started / Take the Tour |
 
 Every screen has Skip, which keeps the preset, and the progress dots. Going back keeps your choices. The `solara`
 CLI step leaves onboarding and stays in Settings › Advanced.
+
+## Privacy in Solara
+
+The search step keeps its version 1 name `searchPrivacy` and both question indices. The new `privacy` step follows it. Saved `pins` and later steps still resume by name. Back retains the draft for this session. Skip only advances the onboarding document. Continue applies just the choices that changed, together, and reads the lists back. After a failure the card rereads Default and warns that other profiles may be out of date. Continue retries propagation even when Default already matches. Restarting setup reads the blocker again.
+
+Standard uses uBlock’s default lists. Strict adds `adguard-generic` (the feed without EasyList), `adguard-spyware-url`, `adguard-popup-overlays`, `easylist-chat` and `easylist-newsletters`. Broader Widgets and Other Annoyances filters can target the same elements and hide unrelated controls. Neither level selects social, LAN or regional extras. The independent switch uses the same EasyList cookie family as Settings. Levels leave cookies, regional lists, site exceptions and unrelated manual extras alone. Extra lists can keep the label Custom even after a pick. Off and Custom start without a radio selection.
+
+WebKit uses the bundled Lite manifest to show unavailable lists, including before the first WebKit tab opens. Its chat and newsletter groups are mapped. AdGuard Ads and Popup Overlays are absent. URL Tracking has a group, but the converter skips redirect rules that remove parameters. List coverage does not imply identical rules.
 
 ## Password manager setup
 

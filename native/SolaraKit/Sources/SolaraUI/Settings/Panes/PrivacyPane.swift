@@ -34,6 +34,7 @@ public struct ContentBlockerState: Sendable, Equatable {
   public var version: String
   public var lists: [FilterList]
   public var allowedHosts: [String]
+  public var unsupportedLists: [String] = []
   public var networkFilters: Int?
   public var cosmeticFilters: Int?
 
@@ -120,6 +121,7 @@ public protocol PrivacyServices: AnyObject {
   func contentBlocker() async -> ContentBlockerState?
   func contentBlockerChanges() -> AsyncStream<Void>
   func setContentBlockerEnabled(_ on: Bool) async throws
+  func setFilterLists(_ edits: [String: Bool]) async throws
   func setFilterListEnabled(_ id: String, enabled: Bool) async throws
   func setContentBlockerAllowed(host: String, allowed: Bool) async throws
   func siteSettingsOrigins(profile: String) async -> [String]
@@ -176,6 +178,9 @@ enum PrivacySheet: Identifiable {
 public final class PrivacyPaneModel: SettingsPaneProvider {
   @ObservationIgnored let services: PrivacyServices
   @ObservationIgnored let store: SettingsStoreSource
+  var changingBlocking = false
+  var blockingError: String?
+  private var blockerRead = 0
   var blockerLoaded = false
   var blocker: ContentBlockerState?
   var origins: [String: [String]] = [:]
@@ -232,7 +237,11 @@ public final class PrivacyPaneModel: SettingsPaneProvider {
   }
 
   func reloadBlocker() async {
-    blocker = await services.contentBlocker()
+    blockerRead += 1
+    let read = blockerRead
+    let state = await services.contentBlocker()
+    guard read == blockerRead else { return }
+    blocker = state
     blockerLoaded = true
   }
 
@@ -284,6 +293,21 @@ public final class PrivacyPaneModel: SettingsPaneProvider {
     return (targets.map(\.id), anyOn == state.enabled ? nil : anyOn)
   }
 
+  func pickLevel(_ level: BlockingLevel) async {
+    guard !changingBlocking, blocker != nil else { return }
+    changingBlocking = true
+    defer { changingBlocking = false }
+    blockingError = nil
+    do {
+      let state = try await services.applyBlocking(level: level)
+      blockerRead += 1
+      blocker = state
+    } catch {
+      await reloadBlocker()
+      blockingError = "Some profiles may be out of date. Check your lists and try again."
+    }
+  }
+
   func requestCategory(_ category: FilterListCategory, on: Bool) {
     guard blocker != nil else { return }
     if !on && category == .ads {
@@ -294,12 +318,18 @@ public final class PrivacyPaneModel: SettingsPaneProvider {
   }
 
   func setCategory(_ category: FilterListCategory, on: Bool) async {
-    guard let state = blocker else { return }
+    guard let state = blocker, !changingBlocking else { return }
+    changingBlocking = true
+    defer { changingBlocking = false }
+    blockingError = nil
     let changes = Self.categoryChanges(state, category, on: on)
     do {
-      for id in changes.lists { try await services.setFilterListEnabled(id, enabled: on) }
+      let edits = Dictionary(uniqueKeysWithValues: changes.lists.map { ($0, on) })
+      if !edits.isEmpty { try await services.setFilterLists(edits) }
       if let enabled = changes.blockerEnabled { try await services.setContentBlockerEnabled(enabled) }
-    } catch {}
+    } catch {
+      blockingError = "Some profiles may be out of date. Check your lists and try again."
+    }
     await reloadBlocker()
   }
 
@@ -312,6 +342,13 @@ public final class PrivacyPaneModel: SettingsPaneProvider {
   }
 
   #if DEBUG
+  public func devSetBlockingLevel(_ name: String) async -> Bool {
+    guard let level = BlockingLevel(rawValue: name) else { return false }
+    await reloadBlocker()
+    await pickLevel(level)
+    return blockingError == nil && blocker?.level == level
+  }
+
   public func devSetFilterList(_ id: String, on: Bool) async -> Bool {
     await reloadBlocker()
     guard let list = blocker?.lists.first(where: { $0.id == id }) else { return false }
@@ -424,6 +461,16 @@ struct ContentBlockingSection: View {
 
   var body: some View {
     SettingsSection("Content blocking", description: "Built on EasyList and EasyPrivacy. Blocking happens on this Mac.") {
+      SettingRow("privacy.blockingLevel", description: .text(levelDescription)) {
+        Menu(model.blocker?.levelTitle ?? "Unavailable") {
+          ForEach(BlockingLevel.allCases, id: \.self) { level in
+            Button(level.rawValue) { Task { await model.pickLevel(level) } }
+          }
+        }
+        .fixedSize()
+        .accessibilityLabel("Ad blocking")
+        .accessibilityValue(model.blocker?.levelTitle ?? "Unavailable")
+      }
       ForEach(BlockerCategory.all.filter { $0.toggleAnchor != nil }) { category in
         SettingRow(category.toggleAnchor) {
           Toggle("", isOn: Binding(
@@ -440,6 +487,12 @@ struct ContentBlockingSection: View {
           .disabled(model.blocker == nil)
       }
     }
+    .disabled(model.changingBlocking || model.blocker == nil)
+  }
+
+  private var levelDescription: String {
+    let detail = "Standard restores default filters and removes Strict additions. Strict adds more filters and may break pages. Other extras can keep the level Custom. Cookie and regional lists don’t affect it."
+    return [model.blockingError, detail, model.blocker?.webKitNote].compactMap { $0 }.joined(separator: " ")
   }
 }
 
@@ -448,7 +501,7 @@ struct AllowedHostsSection: View {
 
   var body: some View {
     if let hosts = model.blocker?.allowedHosts, !hosts.isEmpty {
-      SettingsSection("Sites without blocking", description: "Turned off from a site's controls. Blocking applies to subdomains too.") {
+      SettingsSection("Sites without blocking", description: "Turned off from a site's controls. The exception includes subdomains.") {
         ForEach(hosts, id: \.self) { host in
           PrivacyIconRow(title: host) {
             SettingsFavicon(url: "https://\(host)", profile: model.defaultEngineProfile)

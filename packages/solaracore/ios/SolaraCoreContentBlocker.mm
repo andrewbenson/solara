@@ -820,13 +820,20 @@ void LoadContentBlocker(NSString *profile) {
 }
 
 + (void)setList:(NSString *)listId enabled:(BOOL)enabled completion:(void (^)(NSString *))completion {
+  [self setLists:@{listId : @(enabled)} completion:completion];
+}
+
++ (void)setLists:(NSDictionary<NSString *, NSNumber *> *)edits completion:(void (^)(NSString *))completion {
+  if (!edits.count) return Changed(nil, completion);
   NSString *script = @"lists().then((l) => {"
-                      "  const [id, on] = [%@, %@];"
-                      "  if (!l.available[id]) throw new Error(`no list ${id}`);"
-                      "  const keep = selected(l).filter((x) => x !== id);"
-                      "  return applyLists(on ? keep.concat([id]) : keep);"
+                      "  const pick = new Set(selected(l));"
+                      "  for (const [id, on] of Object.entries(%@)) {"
+                      "    if (!Object.hasOwn(l.available, id)) throw new Error(`no list ${id}`);"
+                      "    if (on) pick.add(id); else pick.delete(id);"
+                      "  }"
+                      "  return applyLists([...pick]);"
                       "})";
-  Call(kProfile, ScriptWith(script, @[ listId, @(enabled) ]), ^(id, NSString *error) {
+  Call(kProfile, ScriptWith(script, @[ edits ]), ^(id, NSString *error) {
     Changed(error, completion);
   });
 }

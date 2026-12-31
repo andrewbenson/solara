@@ -64,6 +64,8 @@ Every part is optional, and `{}` is a valid file. The top level can hold only th
 
 ### Settings
 
+Ad blocking levels reflect the local uBlock list selection in the Default profile. Other profiles follow it. There is no level key in config.json, the solara settings command or sync.
+
 Setting names are the names Solara's settings store uses. Each value must have the type shown below.
 
 | Key | Value |

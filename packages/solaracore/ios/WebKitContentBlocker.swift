@@ -55,7 +55,15 @@ final class WebKitContentBlocker: NSObject, WKNavigationDelegate {
 
     func selected(_ settings: Settings) -> [Group] {
       guard settings.enabled else { return [] }
-      return lists.filter { group in group.uboIds.first.map { settings.enabledLists.contains($0) } ?? false }
+      return selected(ids: settings.enabledLists)
+    }
+
+    func selected(ids: Set<String>) -> [Group] {
+      return lists.filter { group in group.uboIds.first.map { ids.contains($0) } ?? false }
+    }
+
+    func unsupportedLists(_ ids: Set<String>) -> [String] {
+      ids.subtracting(selected(ids: ids).flatMap(\.uboIds)).sorted()
     }
   }
 
@@ -407,7 +415,7 @@ final class WebKitContentBlocker: NSObject, WKNavigationDelegate {
     guard manifest.encoding == nil || manifest.encoding == "deflate" else { throw Failure("The bundled content blocker lists use an unsupported encoding.") }
     let encoding = manifest.encoding
     let selected = manifest.selected(settings)
-    let covered = Set(selected.flatMap(\.uboIds))
+
     var decisions: [Decision] = []
     for group in selected {
       let data = try contents(group.decisions, root: root, encoding: encoding)
@@ -452,7 +460,7 @@ final class WebKitContentBlocker: NSObject, WKNavigationDelegate {
         scriptSources.append(source)
       }
     }
-    return Built(inputs: inputs, sourceBytes: sourceBytes, scriptSources: scriptSources, groups: selected.map(\.id), unsupported: settings.enabledLists.subtracting(covered).sorted())
+    return Built(inputs: inputs, sourceBytes: sourceBytes, scriptSources: scriptSources, groups: selected.map(\.id), unsupported: manifest.unsupportedLists(settings.enabledLists))
   }
 
   private func compileBuilt(_ result: Result<Built, Error>, settings: Settings, generation current: Int) {

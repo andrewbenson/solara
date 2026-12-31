@@ -371,13 +371,21 @@ enum SettingsDev {
             env["SOLARA_LIVE_MOCK"]?.isEmpty == false,
             let window, let argument else { return #"{"accepted":false}"# }
       return json(["accepted": liveControl(argument, in: window)])
-    case "filterList":
+    case "blockingLevel", "filterList":
       let env = ProcessInfo.processInfo.environment
       guard env["SOLARA_BACKGROUND"] == "1", env["SOLARA_DATA_DIR"]?.isEmpty == false else { return #"{"error":"test instances only"}"# }
+      guard let model = NativeSettingsWindow.makeContext()?.panes[.privacy] as? PrivacyPaneModel else { return #"{"error":"no privacy model"}"# }
+      if action == "blockingLevel", let argument {
+        filterListChange = ["pending": true]
+        Task {
+          let applied = await model.devSetBlockingLevel(argument)
+          filterListChange = ["pending": false, "applied": applied]
+        }
+        return json(filterListChange)
+      }
       guard let data = argument?.data(using: .utf8),
         let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-        let id = body["id"] as? String, let on = body["on"] as? Bool,
-        let model = NativeSettingsWindow.makeContext()?.panes[.privacy] as? PrivacyPaneModel
+        let id = body["id"] as? String, let on = body["on"] as? Bool
       else { return #"{"error":"invalid filter list action or no privacy model"}"# }
       filterListChange = ["id": id, "on": on, "pending": true]
       Task {
@@ -667,7 +675,7 @@ public enum SyncFixtureProbe {
 
 @MainActor
 public enum SettingsDriverProbe {
-  public static let uiActions: Set<String> = ["filterList", "filterListResult", "open", "navigate", "switch", "state", "close", "type", "search",
+  public static let uiActions: Set<String> = ["blockingLevel", "filterList", "filterListResult", "open", "navigate", "switch", "state", "close", "type", "search",
     "focusSearch", "timings", "configFiles", "profileStats", "liveControl", "pairingStatus", "pairingFixture", "capture", "bundledSiteIcons", "secureFieldProbe"]
   public static let writeActions: Set<String> = ["snapshot", "state", "create", "update", "delete", "reorder", "arcThemeChoices",
     "layout", "openURLs", "openInNewTab", "openInBrowser", "openInternalPage", "openImport", "clear", "installCli", "cliStatus", "manageExtensions"]

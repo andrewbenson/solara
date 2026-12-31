@@ -6,10 +6,10 @@ import Testing
 @MainActor
 struct OnboardingModelTests {
   @Test func stepOrderAndQuestionOrder() {
-    #expect(OnboardingStep.order.map(\.rawValue) == ["intro", "source", "passwords", "layout", "tabs", "look", "searchPrivacy", "pins", "home", "outro"])
+    #expect(OnboardingStep.order.map(\.rawValue) == ["intro", "source", "passwords", "layout", "tabs", "look", "searchPrivacy", "privacy", "pins", "home", "outro"])
     #expect(OnboardingQuestion.order.map(\.rawValue) == [
       "source", "passwords", "tabs", "address", "cmdl", "newTab", "newTabPosition", "tidy", "quit", "windows", "tabsMore",
-      "color", "appearance", "siteColor", "lookMore", "engine", "typed", "pins", "default", "links", "outro",
+      "color", "appearance", "siteColor", "lookMore", "engine", "typed", "privacy", "pins", "default", "links", "outro",
     ])
   }
 
@@ -243,7 +243,119 @@ struct OnboardingModelTests {
     model.choose(.typed, "search")
     model.confirmCurrent()
     #expect(store.patches.last == ["commandBarPreference": "search"])
+    #expect(model.step == .privacy)
+    model.skip()
     #expect(model.step == .pins)
+  }
+
+  @Test func privacyBackKeepsDraftAndSkipMakesNoChanges() async {
+    let (model, services, store) = OnboardingFixture.make()
+    services.filters.installStrictLists()
+    model.start(step: .privacy)
+    await model.enter(.privacy)
+    #expect(model.privacy.selection == .standard)
+    #expect(!model.privacy.cookies)
+    model.privacy.select(.strict)
+    model.privacy.cookies = true
+    model.back()
+    #expect(model.step == .searchPrivacy && model.sub == 1)
+    model.next()
+    await model.enter(.privacy)
+    #expect(model.privacy.selection == .strict && model.privacy.cookies)
+    model.skip()
+    #expect(model.step == .pins)
+    #expect(services.filters.calls.isEmpty && store.patches.isEmpty)
+    #expect(services.filters.batches.isEmpty)
+  }
+
+  @Test func privacyCommitsBothEditsOnce() async {
+    let (model, services, _) = OnboardingFixture.make()
+    services.filters.installStrictLists()
+    model.start(step: .privacy)
+    await model.enter(.privacy)
+    model.privacy.select(.strict)
+    model.privacy.cookies = true
+    await model.continuePrivacy()
+    #expect(model.step == .pins)
+    #expect(services.filters.blocker?.level == .strict)
+    #expect(services.filters.batches.first?.count == 6)
+    #expect(services.filters.batches.first?["fanboy-cookiemonster"] == true)
+    model.back()
+    await model.enter(.privacy)
+    await model.continuePrivacy()
+    #expect(services.filters.batches.count == 1)
+    model.start(step: .privacy)
+    await model.enter(.privacy)
+    #expect(model.privacy.selection == .strict && model.privacy.cookies)
+  }
+
+  @Test func privacyRerunPreservesCustomListsAndOff() async throws {
+    let (model, services, _) = OnboardingFixture.make()
+    services.filters.installStrictLists()
+    try await services.filters.setFilterListEnabled("easylist-chat", enabled: true)
+    services.filters.calls = []
+    model.start(step: .privacy)
+    await model.enter(.privacy)
+    #expect(model.privacy.original?.levelTitle == "Custom")
+    #expect(model.privacy.selection == nil)
+    await model.continuePrivacy()
+    #expect(services.filters.calls.isEmpty && services.filters.batches.isEmpty)
+    model.back()
+    model.privacy.cookies = true
+    await model.continuePrivacy()
+    #expect(services.filters.batches == [["fanboy-cookiemonster": true]])
+    services.filters.blocker?.enabled = false
+    model.start(step: .privacy)
+    await model.enter(.privacy)
+    #expect(model.privacy.original?.levelTitle == "Off")
+    #expect(!model.privacy.cookies && model.privacy.selection == nil)
+    await model.continuePrivacy()
+    #expect(services.filters.blocker?.enabled == false)
+    #expect(services.filters.batches.count == 1)
+  }
+
+  @Test func retryAfterDefaultSucceededResendsToFollowersWithoutEditingLists() async {
+    let (model, services, _) = OnboardingFixture.make()
+    services.filters.installStrictLists()
+    services.filters.failFollower = true
+    model.start(step: .privacy)
+    await model.enter(.privacy)
+    model.privacy.select(.strict)
+    await model.continuePrivacy()
+    #expect(model.privacy.selection == .strict && model.privacy.error != nil)
+    services.filters.failFollower = false
+    await model.continuePrivacy()
+    #expect(services.filters.batches.count == 2 && services.filters.batches.last == [:])
+    #expect(model.step == .pins)
+  }
+
+  @Test func partialPrivacyFailureStaysOnCardAndReadsBack() async {
+    let (model, services, _) = OnboardingFixture.make()
+    services.filters.installStrictLists()
+    services.filters.failAfterFirst = true
+    model.start(step: .privacy)
+    await model.enter(.privacy)
+    model.privacy.select(.strict)
+    await model.continuePrivacy()
+    #expect(model.step == .privacy && model.privacy.error != nil)
+    #expect(model.privacy.original == services.filters.blocker)
+    #expect(model.privacy.selection == nil)
+    #expect(!model.privacy.saving)
+  }
+
+  @Test func oldSearchAndPinsDocumentsKeepTheirPositions() {
+    let (model, services, _) = OnboardingFixture.make()
+    services.document = #"{"version":1,"startedAt":1,"step":"searchPrivacy","sub":1}"#
+    model.maybeStart()
+    #expect(model.question == .typed)
+    model.next()
+    #expect(model.step == .privacy)
+    let (pins, previous, _) = OnboardingFixture.make()
+    previous.document = #"{"version":1,"startedAt":1,"step":"pins","sub":0}"#
+    pins.maybeStart()
+    #expect(pins.step == .pins)
+    pins.back()
+    #expect(pins.step == .privacy)
   }
 
   @Test func pinsPreselectFromHistoryAndPinOnlyNewOnes() {

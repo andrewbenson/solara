@@ -6,7 +6,18 @@ import SolaraUI
 @MainActor
 final class PrivacyAdapter: PrivacyServices {
   func contentBlocker() async -> ContentBlockerState? {
-    await EngineCalls.result({ done in SolaraCoreContentBlocker.state { done($0) } }) { EngineCalls.failed($0, "contentBlocker") ? nil : Self.blocker($0) }
+    let state: ContentBlockerState? = await EngineCalls.result({ done in SolaraCoreContentBlocker.state { done($0) } }) {
+      guard !EngineCalls.failed($0, "contentBlocker"), $0.dict("stats")?.bool("ready") == true else { return nil }
+      return Self.blocker($0)
+    }
+    guard var state else { return nil }
+    let active = Set(state.lists.filter(\.enabled).map(\.id))
+    let live = SolaraCoreSiteControlsBridge.webKitBlockerStatus(host: "")["unsupportedLists"] as? [String] ?? []
+    let projected = await Task.detached {
+      SolaraCoreSiteControlsBridge.unsupportedLists(for: active.union(ContentBlockerState.strictAdditions))
+    }.value
+    state.unsupportedLists = Set(projected).union(active.intersection(live)).sorted()
+    return state
   }
 
   func contentBlockerChanges() -> AsyncStream<Void> {
@@ -21,6 +32,11 @@ final class PrivacyAdapter: PrivacyServices {
 
   func setContentBlockerEnabled(_ on: Bool) async throws {
     try await EngineCalls.settle { done in SolaraCoreContentBlocker.setEnabled(on) { done($0) } }
+  }
+
+  func setFilterLists(_ edits: [String: Bool]) async throws {
+    let values = edits.mapValues { NSNumber(value: $0) }
+    try await EngineCalls.settle { done in SolaraCoreContentBlocker.setLists(values) { done($0) } }
   }
 
   func setFilterListEnabled(_ id: String, enabled: Bool) async throws {

@@ -11,6 +11,7 @@ struct OnboardingStepView: View {
       switch model.step {
       case .source: SourceStepView(model: model)
       case .passwords: PasswordStepView(model: model)
+      case .privacy: PrivacyStepView(model: model)
       case .pins: PinsStepView(model: model)
       case .outro: OutroStepView(model: model)
       case .home:

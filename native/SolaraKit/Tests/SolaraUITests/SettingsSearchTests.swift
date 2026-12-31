@@ -106,8 +106,9 @@ struct SettingsSearchTests {
     #expect(SettingsSearch.normalize("--") == "")
   }
 
-  @Test func theIndexHas130RowsWithUniqueIds() {
-    #expect(index.entries.count == 130)
+  @Test func theIndexHas131RowsWithUniqueIds() {
+    #expect(index.entries.count == 131)
+    #expect(first("strict") == "privacy.blockingLevel")
     #expect(index.entry("agents.exec") == nil)
     #expect(index.entry("advanced.cliControl") == nil)
     #expect(Set(index.entries.map(\.id)).count == index.entries.count)

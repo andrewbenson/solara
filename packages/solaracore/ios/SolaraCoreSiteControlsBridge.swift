@@ -6,6 +6,13 @@ public enum SolaraCoreSiteControlsBridge {
     WebKitHub.shared.contentBlocker.status(host: host)
   }
 
+  public nonisolated static func unsupportedLists(for ids: Set<String>) -> [String] {
+    guard let url = Bundle.main.resourceURL?.appendingPathComponent("WebKitBlocker/manifest.json"),
+          let manifest = try? JSONDecoder().decode(WebKitContentBlocker.Manifest.self, from: Data(contentsOf: url))
+    else { return [] }
+    return manifest.unsupportedLists(ids)
+  }
+
   public static func webKitSettings(profile: String, origin: String) -> [String: [String: Any]] {
     WebKitHub.shared.sitePermissions(profile: profile, origin: origin)
   }

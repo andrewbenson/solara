@@ -379,6 +379,7 @@ public struct SettingsIndex: Sendable {
       ],
       .privacy: [
         Section(section: "Content blocking", rows: [
+          Row(key: "blockingLevel", title: "Ad blocking", keywords: ["standard", "strict", "custom", "filter level"]),
           Row(key: "blockAds", title: "Block ads", keywords: ["ad blocker", "adblock", "ublock origin", "easylist"]),
           Row(key: "blockTrackers", title: "Block trackers", keywords: ["tracking", "easyprivacy", "fingerprinting"]),
           Row(key: "blockCookieBanners", title: "Block cookie banners", keywords: ["cookies", "consent", "gdpr", "popups"]),

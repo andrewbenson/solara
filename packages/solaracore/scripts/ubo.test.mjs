@@ -419,3 +419,18 @@ test('differential updates reject redirects at fetch time', async () => {
   assert.equal(options.signal, controller.signal);
   assert.ok(Number(patch) >= 26);
 });
+
+test('a batch validates all ids before replacing the selection and reloads once', async () => {
+  const source = await readFile(new URL('../ios/SolaraCoreContentBlocker.mm', import.meta.url), 'utf8');
+  const method = source.split('+ (void)setLists:')[1];
+  const body = method.split('NSString *script = @')[1].split('";')[0] + '"';
+  const script = body.split('\n').map(line => JSON.parse(line.trim())).join('').replace('%@', 'edits');
+  const selected = JSON.parse(source.split('\n').find(line => line.includes('const selected = (l)')).trim());
+  const run = new Function('lists', 'applyLists', 'edits', selected + 'return ' + script);
+  const lists = async () => ({ available: { manual: {}, regional: {}, a: {}, b: { off: true } } });
+  const writes = [];
+  await assert.rejects(run(lists, ids => writes.push(ids), { a: false, missing: true }), /no list missing/);
+  assert.deepEqual(writes, []);
+  await run(lists, ids => writes.push(ids), { a: false, b: true });
+  assert.deepEqual(writes, [['manual', 'regional', 'b']]);
+});

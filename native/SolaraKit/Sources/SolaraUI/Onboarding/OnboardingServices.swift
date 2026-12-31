@@ -4,6 +4,7 @@ import SolaraModel
 
 @MainActor
 public protocol OnboardingServices: AnyObject {
+  var privacyServices: PrivacyServices? { get }
   var passwordProfile: String? { get }
   var passwordServices: PasswordsServices? { get }
   var onboardingDiscovery: OnboardingDiscovering? { get }
@@ -65,6 +66,7 @@ public protocol OnboardingServices: AnyObject {
 }
 
 public extension OnboardingServices {
+  var privacyServices: PrivacyServices? { nil }
   var onboardingDiscovery: OnboardingDiscovering? { nil }
   var pairingJoining: PairingJoining? { nil }
   var onboardingSyncFolder: String? { nil }

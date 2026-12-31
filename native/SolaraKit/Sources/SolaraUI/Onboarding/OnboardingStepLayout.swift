@@ -174,7 +174,7 @@ struct OnboardingStepLayout<Content: View, Actions: View, Preview: View>: View {
         preview().reveal(120)
       }
       .clipShape(RoundedRectangle(cornerRadius: 14))
-      .accessibilityHidden(model.step != .passwords)
+      .accessibilityHidden(model.step != .passwords && model.step != .privacy)
       .padding(.vertical, 12)
       .padding(.trailing, 12)
     }

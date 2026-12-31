@@ -9,6 +9,7 @@ import SwiftUI
 
 @MainActor
 final class OnboardingAdapter: OnboardingServices {
+  let privacyServices: PrivacyServices? = PrivacyAdapter()
   static let document = "onboarding.json"
   private static let joinedWriter = OnboardingJoinedWriter()
   var onboardingJoinedWriter: OnboardingJoinedWriter? { Self.joinedWriter }

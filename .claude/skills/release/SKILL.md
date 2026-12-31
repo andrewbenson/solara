@@ -5,6 +5,13 @@ description: Cut and ship a Solara release end to end, stable or nightly — wri
 
 # Releasing Solara
 
+Before a stable or nightly build, run `python3 -I .github/scripts/chromium-updates.py --release`.
+Each signed invocation of `scripts/release.sh` repeats this check before setup. A missing High or Critical fix or
+“could not tell” blocks the release. Review the Mac rollouts, Chrome desktop announcements and patch headers.
+Only for a deliberate exception, pass `--chromium-override "written reason"` to the release script
+(`--override "written reason"` to the Python check). The reason appears in the log.
+The signed export must also pass `python3 -I scripts/lib/verify-release-protections.py dist/<version>/export/Solara.app`.
+
 A release is: notes → version bump → `scripts/release.sh` → smoke test → GitHub release.
 Users get it through Sparkle (Solara › Check for Updates…), and the first launch of the new version
 opens the identity's `AC_NOTES_URL`: for Solara that's the GitHub releases page of `andrewbenson/solara`, so the

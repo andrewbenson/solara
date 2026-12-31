@@ -64,7 +64,11 @@ cp "$profile" "$app/Contents/embedded.provisionprofile"
 while IFS= read -r -d '' code; do
   id="$(identifier "$code")"
   [ -n "$id" ] || die "$code isn't signed"
-  sign --preserve-metadata=identifier,entitlements,flags,runtime -r="$(requirement "$id")" "$code"
+  if [ "$code" = "$app/Contents/PlugIns/DockTile.plugin" ]; then
+    sign --options runtime --preserve-metadata=identifier,entitlements -r="$(requirement "$id")" "$code"
+  else
+    sign --preserve-metadata=identifier,entitlements,flags,runtime -r="$(requirement "$id")" "$code"
+  fi
 done < <(find "$app/Contents" -depth -not -path "*/Chromium Framework.framework/*" -not -name "Chromium Framework.framework" \
   \( -type d \( -name "*.xpc" -o -name "*.app" -o -name "*.appex" -o -name "*.framework" -o -name "*.plugin" \) \
   -o -type f \( -name "*.dylib" -o -path "*.framework/Versions/*/Autoupdate" \) \) -print0)

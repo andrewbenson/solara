@@ -1,5 +1,26 @@
 # Releasing
 
+Before a stable or nightly build, run `python3 -I .github/scripts/chromium-updates.py --release`.
+Each signed invocation of `scripts/release.sh` repeats this check before setup. A missing High or Critical fix or
+“could not tell” blocks the release. Review the Mac rollouts, Chrome desktop announcements and patch headers.
+Only for a deliberate exception, pass `--chromium-override "written reason"` to the release script
+(`--override "written reason"` to the Python check). The reason appears in the log.
+The signed export must also pass `python3 -I scripts/lib/verify-release-protections.py dist/<version>/export/Solara.app`.
+
+The scheduled check updates one issue every four hours. On each Mac architecture, sum ordinary stable rollout
+fractions by milestone, excluding the separate pinnable group. A newer milestone without a post is advisory only
+while ours exceeds 50% on both and passes the fix check. A lost majority or dropped milestone blocks. Desktop
+posts list fixes, but cannot prove which branches are affected. Treat a named High or Critical as missing unless
+our release also lists it, a verified version-only change covers it, or a patch header names it. Source failures block.
+
+Only headers of Chromium patches in `engine/patches/series` count as backports. Name the CVE or Chromium bug there.
+Helium and the last stable tag are advisory. The signed bundle check covers every architecture, including nested code.
+Review new executables and entitlements before updating its explicit lists. Hardened runtime enables library validation
+by default and the checker rejects the entitlement that disables it. Unsigned 0.0.x tests skip both gates.
+Dock loads DockTile into its own process. The plug-in’s runtime flag cannot harden Dock. A framework or dylib’s
+own flag adds little protection for the same reason. The host executable determines the process protections.
+Run `python3 -I scripts/lib/release-security.test.py` for offline fixtures.
+
 Releases are GitHub releases of `andrewbenson/solara` (the identity's `AC_RELEASE_REPO`), tagged `v<version>`, on two
 channels: **stable** (`0.1.2`, a full release) and **nightly** (`0.1.3-nightly.1`, a GitHub prerelease: one fix,
 shipped the day it's made; "Channels" below). Solara builds and publishes from this Mac with `scripts/release.sh` and
@@ -262,8 +283,8 @@ the matching development `Sparkle.framework` with headers and modules.
      restart. The prebuilt engine archive is packed from a copy taken before pruning, so a checkout that fetches it
      gets every locale, SwiftShader and the first-run resources, and the kill switches work there too,
    - signs Chrome's framework inside out as Chrome signs its own (`chrome/installer/mac/signing/parts.py`): the
-     helpers under the hardened runtime with library validation, except the renderer and GPU ones (Aperitif's too),
-     which get `allow-jit` (`packages/solaracore/scripts/signing`) instead; then the framework, then the app again with
+     helpers under the hardened runtime with library validation. Only the renderer and GPU helpers (including Aperitif)
+     also get `allow-jit` (`packages/solaracore/scripts/signing`). It then signs the framework and the app again with
      the entitlements the export gave it,
    - checks what an in-place update depends on: the identity's bundle id (`network.benson.solara`), executable `Solara`, the
      designated requirement (the identity's team), the keychain groups, Sparkle's feed and key and the usage strings in

@@ -21,7 +21,7 @@ one now.
 ## Problems in Chromium
 
 If Chrome has the same problem, report it to [Chromium](https://www.chromium.org/Home/chromium-security/reporting-security-bugs/).
-Solara takes Chromium's security fixes with each engine update, and a daily check tells us when new ones are out.
+Solara takes Chromium's security fixes with each engine update, and a check every four hours tells us when new ones are out.
 
 ## By design
 

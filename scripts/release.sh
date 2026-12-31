@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage="usage: scripts/release.sh <version> [--channel stable|nightly] [--unsigned] [--rc] [--phased <seconds>] [--phase build|sign|check]"
+usage="usage: scripts/release.sh <version> [--channel stable|nightly] [--unsigned] [--chromium-override <reason>] [--rc] [--phased <seconds>] [--phase build|sign|check]"
+case "${1:-}" in -h | --help) echo "$usage"; exit 0 ;; esac
+chromium_args=(--release)
 version="${1:?$usage}"
 shift
 rc=0
@@ -11,6 +13,11 @@ phase=all
 unsigned="${SOLARA_RELEASE_UNSIGNED:-0}"
 while [ $# -gt 0 ]; do
   case "$1" in
+    --chromium-override)
+      [[ "${2:-}" != -* && "${2:-}" =~ [^[:space:]] ]] || { echo "error: --chromium-override needs a written reason" >&2; exit 1; }
+      chromium_args+=("--override=$2")
+      shift
+      ;;
     --unsigned) unsigned=1 ;;
     --rc) rc=1 ;;
     --channel)
@@ -50,6 +57,9 @@ else
     || { echo "error: 0.0.x must use SOLARA_RELEASE_UNSIGNED=1" >&2; exit 1; }
 fi
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
+if [ "$unsigned" = 0 ]; then
+  python3 -I "$root/.github/scripts/chromium-updates.py" "${chromium_args[@]}"
+fi
 app_dir="$root/apps/browser"
 macos="$app_dir/macos"
 solaracore="$root/packages/solaracore"
@@ -229,15 +239,21 @@ launch_check() {
   [ "$ubo_ok" = 1 ] || die "uBlock Origin wasn't ready and blocking in the exported app (90 s)"
   rm -rf "$check_root"
 }
-verify_icloud_documents() {
-  [ "$unsigned" != 1 ] || return 0
-  codesign -d --entitlements - --xml "$app" 2>/dev/null | python3 -I "$root/scripts/lib/verify-icloud-documents.py" "$app/Contents/Info.plist" "$bundle_id"
+verify_export() {
+  local failed=0
+  codesign --verify --deep --strict "$app" || failed=1
+  if [ "$unsigned" != 1 ]; then
+    python3 -I "$root/scripts/lib/verify-release-protections.py" "$app" || failed=1
+    codesign -d --entitlements - --xml "$app" 2>/dev/null \
+      | python3 -I "$root/scripts/lib/verify-icloud-documents.py" "$app/Contents/Info.plist" "$bundle_id" || failed=1
+  fi
+  [ "$failed" = 0 ] || die "export verification failed"
 }
 if [ "$phase" = check ]; then
   [ -d "$app" ] || die "no $app: run --phase sign first"
   "$root/scripts/agent/probe-scan" "$app"
+  verify_export
   verify_mode
-  verify_icloud_documents
   launch_check
   verify_mode
   echo "Launch check passed: $app"
@@ -445,7 +461,16 @@ fwv="$(cd "$fw/Versions/Current" && pwd -P)" || die "no Chromium Framework.frame
 unpruned_engine="$dist/engine-unpruned"
 rm -rf "$unpruned_engine" && mkdir -p "$unpruned_engine" && cp -cR "$fw" "$unpruned_engine/"
 "$solaracore/scripts/prune-bundle.sh" "$app"
-for lib in "$fwv"/Libraries/*.dylib; do sign "$lib"; done
+if [ "$unsigned" != 1 ]; then
+  rm -f "$fwv/Resources/install.sh"
+  scriptlets="$app/Contents/Resources/Extensions/ublock/js/resources/scriptlets.js"
+  [ ! -L "$scriptlets" ] || die "unexpected symlink at $scriptlets"
+  if [ -f "$scriptlets" ]; then chmod a-x "$scriptlets"; fi
+fi
+sign_library() {
+  if [ "$unsigned" = 1 ]; then sign "$1"; else sign --options runtime "$1"; fi
+}
+for lib in "$fwv"/Libraries/*.dylib; do sign_library "$lib"; done
 for helper in "$fwv"/Helpers/*.app; do
   case "$(basename "$helper")" in
     *"Renderer).app") sign --options restrict,kill,runtime --entitlements "$entitlements_dir/renderer.entitlements" "$helper" ;;
@@ -457,7 +482,7 @@ sign --options restrict,library,kill,runtime "$fwv/Helpers/chrome_crashpad_handl
 sign --options restrict,library,kill,runtime "$fwv/Helpers/app_mode_loader"
 [ -e "$fwv/Helpers/web_app_shortcut_copier" ] && sign --options restrict,library,kill,runtime \
   --identifier "$bundle_id.web_app_shortcut_copier" "$fwv/Helpers/web_app_shortcut_copier"
-sign "$fw"
+sign_library "$fw"
 sign --options restrict,library,kill,runtime "$app/Contents/Helpers/solara-mcp"
 "$solaracore/scripts/write-engine-pair.sh" "$app" "" "" "" finalize
 cp "$app/Contents/Resources/solara-engine-pair.plist" "$dist/solara-engine-pair.plist"
@@ -468,8 +493,7 @@ else
 fi
 
 echo "==> Verify"
-codesign --verify --deep --strict "$app"
-verify_icloud_documents
+verify_export
 [ -d "$archive/dSYMs/$app_name.dSYM" ] || die "the archive has no $app_name.dSYM"
 entitlements() { codesign -d --entitlements - --xml "$1" 2>/dev/null; }
 info() { plutil -extract "$1" raw "$app/Contents/Info.plist" 2>/dev/null; }

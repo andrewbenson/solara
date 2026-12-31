@@ -55,7 +55,10 @@ struct WebKitPiPChoiceTests {
     try #require(context.exception == nil)
     #expect(context.evaluateScript("choice.area")?.toInt32() == 10000)
     #expect(context.evaluateScript("window.__solara.pipChoice().area")?.toInt32() == 90000)
-    for change in ["muted: true", "volume: 0", "paused: true", "ended: true", "size: 99", "disablePictureInPicture: true",
+    context.evaluateScript("last.disablePictureInPicture = true; last.hasAttribute = name => name === 'disablepictureinpicture'; first.disablePictureInPicture = true")
+    #expect(context.evaluateScript("pick().area")?.toInt32() == 10000)
+    #expect(context.evaluateScript("window.__solara.pipChoice().area")?.toInt32() == 90000)
+    for change in ["muted: true", "volume: 0", "paused: true", "ended: true", "size: 99",
                    "audioTracks: []", "audioTracks: [{ enabled: false }]", "readyState: 1"] {
       let result = context.evaluateScript("""
         (() => {

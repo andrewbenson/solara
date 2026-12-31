@@ -970,7 +970,6 @@ static NSString *ProgressLoadID(SolaraCoreTab *tab, BOOL replace = NO) {
   NSMutableDictionary<NSString *, NSDictionary *> *_nowPlaying;
   NSString *_nowPlayingFrame;
   double _pinchScale;
-  BOOL _autoPictureInPictureActive;
   BOOL _inPictureInPicture;
   BOOL _documentPictureInPicture;
   BOOL _seenByUser;
@@ -1662,7 +1661,6 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
   reports[@"seen"] = @(_seenByUser);
   reports[@"documentPip"] = @(_documentPictureInPicture);
   reports[@"pip"] = @(_inPictureInPicture);
-  reports[@"autoPip"] = @(_autoPictureInPictureActive);
   if (!_tab.closed) objc_setAssociatedObject(_tab, &kPageReportsKey, reports, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
   [self takeReports:nil];
 }
@@ -1688,7 +1686,6 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
   if (reports[@"seen"]) _seenByUser = [reports[@"seen"] boolValue];
   _documentPictureInPicture = [reports[@"documentPip"] boolValue];
   _inPictureInPicture = [reports[@"pip"] boolValue];
-  _autoPictureInPictureActive = [reports[@"autoPip"] boolValue];
 }
 
 - (void)closeBrowser {
@@ -1715,6 +1712,7 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
               completion:^(NSDictionary *) {}];
   [[SolaraCoreWindowController holding:tab] noteClosing:tab];
   ForgetEvents(tab);
+  if (_inPictureInPicture) [self postPictureInPictureChange:NO];
   [self detach];
   [tab closeNow];
 }
@@ -4261,9 +4259,6 @@ static NSString *LinkKeyAction(NSString *key) {
   const BOOL playing = [np[@"playbackState"] isEqual:@"playing"] || _capturing;
   if (!_seenByUser && _autoPictureInPicture && playing) {
     [self traceAutoPictureInPicture:@"app: auto PiP left to Chrome"];
-  } else if (_seenByUser && (_autoPictureInPictureActive || _inPictureInPicture)) {
-    _autoPictureInPictureActive = NO;
-    [self exitPictureInPicture];
   }
 }
 

@@ -481,6 +481,31 @@ async function checkStack() {
     assert.ok(out.heldSubtitles.every((text) => !text.includes("In PiP")), `the subtitle shows only the profile in PiP: ${JSON.stringify(out.heldSubtitles)}`);
     assert.deepEqual(out.shownAfter, shownBefore, "entering PiP from the card switched tabs");
     assert.equal(out.flipsBack, "Open in Picture in Picture");
+    await inPage("video-v", "(document.getElementById('v').disablePictureInPicture = true)");
+    try {
+      const opted = await front("w1");
+      await run(async () => click("w1", centre(opted.frames.pip)).then(() => true));
+      await until("opted-out paused video from the card", async () => (await holderId()) === "v", 6000);
+      assert.equal(await inPage("video-v", "document.pictureInPictureElement?.disablePictureInPicture"), true);
+      assert.equal((await state())?.playbackState, "paused");
+      await media.switchTab("v");
+      await sleep(900);
+      assert.equal(await holderId(), "v");
+      await media.switchTab("d2");
+      await sleep(900);
+      const card = await until("Minimize after showing the source", async () => {
+        const row = await front("w1");
+        return row?.labels?.pip === "Minimize Picture in Picture" && row;
+      }, 4000);
+      await click("w1", centre(card.frames.art));
+      await until("Back to Tab from the sidebar", async state =>
+        state.windows.w2.activeTabIds.work === "v" && (await holderId()) === "", 6000);
+      assert.equal((await state())?.playbackState, "paused");
+    } finally {
+      await run(async () => drive("mediaPiP", { minimize: true }));
+      await inPage("video-v", "(document.getElementById('v').disablePictureInPicture = false, true)");
+    }
+    await until("opted-out window closed", async () => (await holderId()) === "", 6000);
     return out;
   });
   await rep.check("picture-in-picture-takeover-pauses-the-old-card", async () => {

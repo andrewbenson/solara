@@ -293,9 +293,10 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
     guard seen != seenByUser else { return }
     seenByUser = seen
     if seen {
-      pipRequest = UUID()
-      if webView?.hasPictureInPicture == true || webView?.pictureInPictureFrame != nil { exitPictureInPicture() }
-      else { cancelAutomaticPiP() }
+      cancelAutomaticPiP()
+      if let view = webView, !view.hasPictureInPicture, let frame = view.pictureInPictureFrame {
+        runInWorld("window.__solara?.cancelDrainedPiP()", frame: frame.isMainFrame ? nil : frame)
+      }
     } else if canStartAutomaticPiP, let view = webView, let source = window {
       let request = UUID()
       pipRequest = request
@@ -340,6 +341,7 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
   @objc(_webViewFullscreenMayReturnToInline:)
   func webViewFullscreenMayReturnToInline(_ webView: WKWebView) {
     guard webView === self.webView, !closed else { return }
+    exitPictureInPicture()
     SolaraCoreHost.activateForPictureInPicture("Back to Tab (WebKit Picture in Picture)")
     emit("activateRequest", ["reason": "pictureInPicture"])
   }

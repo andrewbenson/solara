@@ -252,6 +252,22 @@ hand URLs to an instance whose env turns it off; any other way of handing an ins
 | Native launch | `node apps/browser/scripts/rn-off-test.mjs <Debug app> [control\|defaults\|off\|unavailable\|safe\|layout\|newtab\|audit\|onboarding\|little-solara\|settings\|sync\|calibrate] [--json <file>]`, with `SOLARA_NATIVE_WINDOW_LAYOUT=0` and `=1` | Checks that native launch makes no bundle request. The control sends a synthetic request. Use `--list` for launch, recovery, layout, Settings and sync checks. |
 | Store unavailable | `node apps/browser/scripts/store-unavailable-test.mjs <Debug app> [leg…]` (`--list`) | Checks the recovery window and safe engine startup when the store fails to open. |
 
+## Picture in Picture on an unlocked Mac
+
+With ffmpeg installed and the matching engine built, run from the repository root.
+
+```sh
+scripts/agent/swift-test-bounded --timeout 480 --package native/SolaraKit -- --filter WebKitPiPChoiceTests
+app="$PWD/apps/browser/build-pip/Build/Products/Debug/Solara.app"
+node packages/solaracore/scripts/acceptance.mjs "$app" "$(mktemp -d)" pip-opted-out auto-picture-in-picture webkit-auto-picture-in-picture webkit-picture-in-picture
+node packages/solaracore/scripts/acceptance.mjs "$app" "$(mktemp -d)" pip-user-return fullscreen-pip fullscreen-split-sibling pip-api pip-window pip-takeover-profiles pip-document-back-to-tab native-tab-sleep
+node apps/browser/scripts/media-stack-test.mjs "$app" --pool
+```
+
+`pip-user-return` checks a gesture-backed page request in normal and private windows, two trips away and back, sleep eligibility, synthetic endings and Chromium replay, and source closure. WebKit uses page-world evaluation and Chromium uses CDP user activation. The WebKit manual check covers handover, explicit toggle, Back to Tab and a replacement video. Check real system buttons and Spaces on screen. Repeat with the menu, command bar, Site Controls and sidebar. Look for the usual in-page PiP placeholder, one floating window, and Minimize on the card after leaving again. Try a second video, the end of a clip and the automatic window’s toggle while away.
+
+The break fixture checks manual entry, replacement and return with an unchanged opt-out attribute in both engines. Chromium must refuse the page’s own request. WebKit keeps its native page behavior. The automatic checks use audible local files, a muted preview and a tiny player. Check real Netflix playback separately.
+
 ## Driving the app
 
 Use `scripts/agent/ac launch <app> --data <dir>` with a fresh scratch directory.

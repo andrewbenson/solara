@@ -2928,6 +2928,11 @@ TabSharingInfoBarDelegate* TabSharingDelegateFor(content::WebContents* contents,
     completion(@"none", NO);
     return;
   }
+  if (clickTime > 0) {
+    if (auto* helper = AutoPictureInPictureTabHelper::FromWebContents(_contents)) {
+      helper->SolaraManualPictureInPictureRequested();
+    }
+  }
   const solaracore::PictureInPictureRoute route =
       solaracore::PageChannel::GetOrCreate(_contents)->EnterPictureInPictureForClick(
           clickTime > 0 ? std::optional<base::TimeTicks>(base::TimeTicks() +
@@ -2981,6 +2986,9 @@ TabSharingInfoBarDelegate* TabSharingDelegateFor(content::WebContents* contents,
       return;
     }
     previous = holder->GetWeakPtr();
+  }
+  if (auto* helper = AutoPictureInPictureTabHelper::FromWebContents(_contents)) {
+    helper->SolaraManualPictureInPictureRequested();
   }
   content::MediaSession::Get(_contents)->EnterPictureInPicture();
   AwaitPictureInPicture(_contents->GetWeakPtr(), previous,

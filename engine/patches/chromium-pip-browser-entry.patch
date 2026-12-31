@@ -1,0 +1,111 @@
+--- a/third_party/blink/renderer/modules/document_picture_in_picture/picture_in_picture_controller_impl.cc
++++ b/third_party/blink/renderer/modules/document_picture_in_picture/picture_in_picture_controller_impl.cc
+@@ -31,6 +31,7 @@
+ #include "third_party/blink/renderer/core/layout/layout_video.h"
+ #include "third_party/blink/renderer/modules/document_picture_in_picture/document_picture_in_picture.h"
+ #include "third_party/blink/renderer/modules/document_picture_in_picture/document_picture_in_picture_event.h"
++#include "third_party/blink/renderer/modules/picture_in_picture/html_video_element_picture_in_picture.h"
+ #include "third_party/blink/renderer/modules/picture_in_picture/picture_in_picture_event.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+@@ -246,8 +247,11 @@
+   picture_in_picture_session_.set_disconnect_handler(
+       BindOnce(&PictureInPictureControllerImpl::OnStopped,
+                WrapWeakPersistent(this)));
+-  if (IsElementAllowedInternal(*element, is_immersive,
+-                               /*report_failure=*/true) != Status::kEnabled) {
++  const auto status = IsElementAllowedInternal(*element, is_immersive, true);
++  if (status != Status::kEnabled &&
++      !(status == Status::kDisabledByAttribute && !is_immersive &&
++        (!resolver || HTMLVideoElementPictureInPicture::IsBrowserRequest(
++                          resolver->GetScriptState())))) {
+     if (resolver &&
+         IsInParallelAlgorithmRunnable(resolver->GetExecutionContext(),
+                                       resolver->GetScriptState())) {
+--- a/third_party/blink/renderer/modules/picture_in_picture/html_video_element_picture_in_picture.cc
++++ b/third_party/blink/renderer/modules/picture_in_picture/html_video_element_picture_in_picture.cc
+@@ -12,6 +12,7 @@
+ #include "third_party/blink/renderer/core/frame/picture_in_picture_controller.h"
+ #include "third_party/blink/renderer/core/html/media/html_video_element.h"
+ #include "third_party/blink/renderer/modules/picture_in_picture/picture_in_picture_window.h"
++#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
+ #include "third_party/blink/renderer/platform/wtf/functional.h"
+
+ namespace blink {
+@@ -46,7 +47,7 @@
+     ScriptState* script_state,
+     HTMLVideoElement& element,
+     ExceptionState& exception_state) {
+-  CheckIfPictureInPictureIsAllowed(element, exception_state);
++  CheckIfPictureInPictureIsAllowed(element, exception_state, script_state);
+   if (exception_state.HadException())
+     return EmptyPromise();
+
+@@ -70,9 +71,15 @@
+ }
+
+ // static
++bool HTMLVideoElementPictureInPicture::IsBrowserRequest(ScriptState* state) {
++  constexpr int kChromeInternalWorld = 4;
++  return state && state->World().GetWorldId() == kChromeInternalWorld;
++}
++
+ void HTMLVideoElementPictureInPicture::CheckIfPictureInPictureIsAllowed(
+     HTMLVideoElement& element,
+-    ExceptionState& exception_state) {
++    ExceptionState& exception_state,
++    ScriptState* script_state) {
+   Document& document = element.GetDocument();
+   PictureInPictureController& controller =
+       PictureInPictureController::From(document);
+@@ -94,6 +101,8 @@
+       exception_state.ThrowSecurityError(kFeaturePolicyBlocked);
+       return;
+     case Status::kDisabledByAttribute:
++      if (IsBrowserRequest(script_state))
++        break;
+       exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
+                                         kDisablePictureInPicturePresent);
+       return;
+--- a/third_party/blink/renderer/modules/picture_in_picture/html_video_element_picture_in_picture.h
++++ b/third_party/blink/renderer/modules/picture_in_picture/html_video_element_picture_in_picture.h
+@@ -25,8 +25,10 @@
+
+   static bool FastHasAttribute(const HTMLVideoElement&, const QualifiedName&);
+
++  static bool IsBrowserRequest(ScriptState*);
+   static void CheckIfPictureInPictureIsAllowed(HTMLVideoElement&,
+-                                               ExceptionState&);
++                                               ExceptionState&,
++                                               ScriptState* = nullptr);
+
+   DEFINE_STATIC_ATTRIBUTE_EVENT_LISTENER(enterpictureinpicture,
+                                          kEnterpictureinpicture)
+--- a/third_party/blink/renderer/core/html/media/html_video_element.cc
++++ b/third_party/blink/renderer/core/html/media/html_video_element.cc
+@@ -425,8 +425,12 @@
+     return;
+   }
+
++  using Status = PictureInPictureController::Status;
++  const auto status =
++      PictureInPictureController::From(GetDocument()).IsElementAllowed(*this);
+   for (auto& observer : GetMediaPlayerObserverRemoteSet()) {
+-    observer->OnPictureInPictureAvailabilityChanged(SupportsPictureInPicture());
++    observer->OnPictureInPictureAvailabilityChanged(
++        status == Status::kEnabled || status == Status::kDisabledByAttribute);
+   }
+ }
+
+@@ -743,6 +747,11 @@
+
+   if (min_size.has_value()) {
+     LogPictureInPictureSizeMetrics(meets_constraint);
++  }
++
++  if (min_size && FastHasAttribute(html_names::kDisablepictureinpictureAttr) &&
++      (paused() || muted() || volume() == 0 || !HasAudio())) {
++    return;
+   }
+
+   if (!meets_constraint) {

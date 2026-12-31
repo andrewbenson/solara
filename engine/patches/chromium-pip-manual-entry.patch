@@ -1,0 +1,13 @@
+--- a/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h
++++ b/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h
+@@ -130,6 +130,10 @@
+   // Returns true if the tab is in PiP mode, and PiP was started by auto-pip.
+   bool IsInAutoPictureInPicture() const;
+
++  void SolaraManualPictureInPictureRequested() {
++    auto_picture_in_picture_activation_time_ = base::TimeTicks();
++  }
++
+   void set_is_in_auto_picture_in_picture_for_testing(bool auto_pip) {
+     is_in_auto_picture_in_picture_ = auto_pip;
+   }

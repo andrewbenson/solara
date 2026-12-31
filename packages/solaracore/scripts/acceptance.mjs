@@ -62,7 +62,7 @@ const usesPageA = [
   "extension-prompts", "extension-prompt-closed", "extension-sheet-native", "traffic-lights-after-profile-switch", "extension-configure",
   "private-windows-create", "extension-installed-bubble", "popup-window", "popup-window-permission", "popup-origin-strip", "autofill-save-prompts",
   "settings-services", "download-navigation", "page-events", "page-background", "appearance-reaches-pages", "external-app-answer",
-  "notifications", "now-playing", "media-state", "auto-picture-in-picture", "pip-takeover-profiles", "pip-api", "pip-call", "pip-window", "pip-click-skip", "page-focus", "page-press-split",
+  "notifications", "now-playing", "media-state", "auto-picture-in-picture", "pip-opted-out", "pip-user-return", "pip-takeover-profiles", "pip-api", "pip-call", "pip-window", "pip-click-skip", "page-focus", "page-press-split",
   "fullscreen-tab-switch", "fullscreen-native", "escape-in-window-fullscreen", "fullscreen-transition-picture", "fullscreen-hidden-page", "fullscreen-split-sibling",
   "fullscreen-pip", "pip-fullscreen-space", "webkit-picture-in-picture", "webkit-auto-picture-in-picture", "pip-document-back-to-tab", "autofill-suggestions", "images", "extension-surfaces", "frozen", "discard",
   "permission-prompt", "popup-blocked", "move-tab-slow-mount", "move-last-tab-slow-mount",
@@ -493,6 +493,18 @@ const server = createServer((req, res) => {
   }
   if (url.pathname === "/video")
     return res.end(page("Video", `<video id="v" playsinline style="width: 320px; height: 180px"></video><script>
+      if (location.search.includes("opted")) {
+        const video = document.getElementById("v");
+        video.disablePictureInPicture = true;
+        video.setAttribute("disablepictureinpicture", "fixture");
+        window.pipMutations = 0;
+        window.pipEntries = 0;
+        new MutationObserver(records => window.pipMutations += records.length)
+          .observe(video, { attributeFilter: ["disablepictureinpicture"] });
+        video.addEventListener("enterpictureinpicture", () => ++window.pipEntries);
+        if (location.search.includes("tiny")) video.style.width = "64px";
+        if (location.search.includes("preview")) video.muted = true;
+      }
       const c = document.createElement("canvas"); c.width = 320; c.height = 180;
       const g = c.getContext("2d"); let n = 0;
       setInterval(() => { g.fillStyle = "hsl(" + ((n++ * 7) % 360) + ", 70%, 50%)"; g.fillRect(0, 0, 320, 180); }, 33);
@@ -1113,10 +1125,10 @@ const startVideo = async (tabId, audio) => {
   await until("the video's first frames", async () => (await cdp(t, "Runtime.evaluate", { expression: "document.getElementById('v').videoWidth", returnByValue: true })).result?.value > 0, 8000);
   return t;
 };
-const pipByHand = async (tabId) => {
+const pipByHand = async (tabId, label = "Picture in Picture") => {
   await drive("showSiteControls", { tabId });
   return until("a click on Site Controls › Picture in Picture", async () => {
-    const click = await drive("fixtureClick", { windowId: mainWindow, click: { label: "Picture in Picture", queued: true, wait: 300 } });
+    const click = await drive("fixtureClick", { windowId: mainWindow, click: { label, queued: true, wait: 300 } });
     return click?.error ? null : click;
   }, 5000);
 };
@@ -6555,6 +6567,12 @@ try {
       await sleep(500);
       const snapshot = await driver.engine("devPictureInPictureAction", "documentSnapshot:document-bar");
       other = await openTab(`${base}/a?document-back-to-tab`, "Page A");
+      await sleep(800);
+      await shownAndMounted(tab.id);
+      await sleep(800);
+      assert.equal((await nativeMedia("media.pictureInPicture"))[tab.id], "document");
+      assert.ok((await pipWindows()).some(w => w.document && w.visible && w.window === docWindow.window));
+      await shownAndMounted(other.id);
       const quiet = logLines().length - 1;
       await cdp(t, "Runtime.evaluate", { expression: "window.focus(); true", userGesture: true });
       await sleep(1000);
@@ -6692,7 +6710,19 @@ try {
       await sleep(800);
       out.whileAway = (await video())?.mode ?? null;
       await show(tab.id);
-      out.closedOnReturn = await exited("PiP closed on return");
+      const stillOut = async () => {
+        await sleep(1000);
+        assert.equal((await video())?.mode, "picture-in-picture");
+        assert.equal((await nativeMedia("media.pictureInPicture"))[id], "video");
+      };
+      await until("manual source shown", async () => (await state()).active === id, 5000);
+      await stillOut();
+      await show(first.id);
+      await stillOut();
+      await show(id);
+      await stillOut();
+      await driver.page(id, "requestPictureInPicture", 0, 0);
+      out.toggled = await exited("manual toggle after return");
 
       await fresh();
       out.thirdEntry = (await enter())?.mode ?? null;
@@ -6736,14 +6766,16 @@ try {
           const s = await driver.read(workspace => { const s = workspace; return { windowId: s.tabs[id]?.windowId, active: Object.values(s.windows[mainWindow]?.activeTabIds ?? {}).includes(id) } });
           return s.windowId === mainWindow && s.active ? true : null;
         }, 5000).catch(() => false)) === true;
-        out.movedClosed = await exited("PiP closed once the tab is moved into a seen window");
+        await stillOut();
+        await driver.page(id, "exitPictureInPicture");
+        out.movedClosed = await exited("explicit exit after handover");
       } finally {
         await driver.closeWindow(other).catch(() => null);
       }
       if (locked) report.say("webkit-picture-in-picture: the screen is locked, so WebKit never finishes a PiP exit (PIP.framework restores, WebKit's did-exit never comes); each exit is checked as begun and the page is reloaded before the next entry");
 
       if (!before.supports || out.entered !== "picture-in-picture" || out.left !== "inline" || out.exitActivated ||
-          out.reentered !== "picture-in-picture" || out.whileAway !== "picture-in-picture" || out.closedOnReturn !== "inline" ||
+          out.reentered !== "picture-in-picture" || out.whileAway !== "picture-in-picture" || out.toggled !== "inline" ||
           out.thirdEntry !== "picture-in-picture" || out.pageExitMode !== "inline" || out.pageExitActivated || !out.pageExitStayedAway || out.fakeEventsActivated ||
           out.fourthEntry !== "picture-in-picture" || out.returnSeam !== true || !out.returnActivated || !out.returnShown || out.returnClosed !== "inline" ||
           out.movedEntry !== "picture-in-picture" || out.movedAway !== "picture-in-picture" || !out.movedBack || out.movedClosed !== "inline" ||
@@ -6879,9 +6911,20 @@ try {
       assert.ok(Date.now() - start < 300, "quick pass exceeded the settle time");
       assert.equal((await state()).active, id);
       await stayedInline(3);
+      await page('v.setAttribute("disablepictureinpicture", "fixture"); v.style.width = "64px"; post("result", "true")');
+      await show(first.id);
+      await stayedInline(3);
+      await show(id);
+      await page('v.style.width = "320px"; v.muted = true; post("result", "true")');
+      await show(first.id);
+      await stayedInline(3);
+      await show(id);
+      await page('v.muted = false; v.play().then(() => post("result", "true"))');
+      await until("opted-out video audible", async () => (await live(id))?.playingAudio, 5000);
       await space("away");
       try {
         await entered(4);
+        assert.equal(await page('post("result", JSON.stringify(v.getAttribute("disablepictureinpicture")))'), "fixture");
         await space("here");
         await expectMode("inline", 4);
       } finally {
@@ -6894,6 +6937,42 @@ try {
       await setting(false);
       await stayedInline(6);
       assert.ok((await read()).playing);
+      await show(id);
+      await setting(true);
+      await show(first.id);
+      await entered(7);
+      await driver.page(id, "requestPictureInPicture", 0, 0);
+      await expectMode("inline", 7);
+      await stayedInline(7);
+      assert.equal((await state()).active, first.id);
+      await show(id);
+      await driver.page(id, "requestPictureInPicture", 0, 0);
+      await entered(8);
+      await show(first.id);
+      await entered(8);
+      await show(id);
+      await entered(8);
+      const chrome = await openTab(secureBase + "/video?file&opted&mixed", "Video");
+      try {
+        const target = await startVideo(chrome.id, true);
+        await until("Chromium audible", async () => (await live(chrome.id))?.playingAudio, 8000);
+        await sleep(500);
+        await show(first.id);
+        await until("automatic Chromium window", async () =>
+          (await driver.engine("devPictureInPictureHolder")) === chrome.id, 8000);
+        await entered(8);
+        await show(chrome.id);
+        await until("Chromium inline again", async () =>
+          !(await driver.engine("devPictureInPictureHolder")) &&
+          (await cdp(target, "Runtime.evaluate", { expression: "!v.paused && !document.pictureInPictureElement" })).result.value, 8000);
+        await entered(8);
+      } finally {
+        await closeTab(chrome.id);
+      }
+      await show(id);
+      await entered(8);
+      await driver.page(id, "exitPictureInPicture");
+      await expectMode("inline", 8);
       return await read();
     } finally {
       await profile(home).catch(() => null);
@@ -6919,6 +6998,12 @@ try {
           const e = await lastEvent(tab.id, "pictureInPicture");
           return e && e.payload.kind === kind && !e.payload.active ? e : null;
         }, 8000);
+        if (kind === "video") {
+          const target = await pageFor(tab.id, path);
+          assert.equal((await cdp(target, "Runtime.evaluate", { expression: "!v.paused" })).result.value, true);
+          await until("automatic return without pausing", async () =>
+            (await cdp(target, "Runtime.evaluate", { expression: "!v.paused && !document.pictureInPictureElement" })).result.value, 5000);
+        }
         results[kind] = { out: out.payload, back: back.payload };
       } finally {
         await closeTab(tab.id);
@@ -6926,6 +7011,153 @@ try {
     }
     await driver.activate(first.id);
     return results;
+  });
+
+  await check("pip-user-return", async () => {
+    for (const webkit of [false, true]) {
+      for (const incognito of [false, true]) {
+        const url = `${webkit ? base : secureBase}/video?file&user-return&${webkit}&${incognito}`;
+        const windowId = await driver.openWindow({ incognito, url });
+        try {
+          const id = await until("source tab", () => driver.read(s => s.windows[windowId]?.tabIds.find(key =>
+            s.tabs[key]?.url === url && s.tabs[key].title === "Video" && !s.live[key]?.isLoading)), 15000);
+          const show = async key => {
+            await driver.activate(key);
+            await until("selected " + key, () => driver.read(s => Object.values(s.windows[windowId].activeTabIds).includes(key)), 5000);
+          };
+          await show(id);
+          if (webkit) {
+            await commandMenu({ command: "togglePageEngine", windowId });
+            await until("WebKit ready", () => driver.read(s => s.tabs[id]?.engine === "webkit" && !s.live[id]?.isLoading), 15000);
+          }
+          const target = webkit ? null : await startVideo(id, true);
+          const read = async expression => webkit
+            ? driver.page(id, "evaluate", `const v = document.getElementById("v"); post("result", JSON.stringify(${expression}))`)
+            : (await cdp(target, "Runtime.evaluate", { expression, returnByValue: true })).result?.value;
+          if (webkit) {
+            await until("WebKit fixture ready", () => read("!!v?.webkitSetPresentationMode").catch(() => false), 10000);
+            await driver.page(id, "executeJavaScript", 'v.loop = true; v.src = "/audible.mp4"; void v.play()');
+          }
+          await until("source playing", () => read("!v.paused && v.currentTime > 0.3"), 10000);
+          const request = `(() => {
+            const v = document.getElementById("v");
+            v.dataset.entries = "0";
+            v.addEventListener("enterpictureinpicture", () => ++v.dataset.entries);
+            v.requestPictureInPicture().then(() => v.dataset.reply = "open", e => v.dataset.reply = e.name);
+          })()`;
+          if (webkit) await driver.page(id, "executeJavaScript", request);
+          else await cdp(target, "Runtime.evaluate", { expression: request, userGesture: true });
+          assert.equal(await until("page request", () => read("v.dataset.reply || null"), 8000), "open");
+          const stillOut = async () => {
+            await sleep(1000);
+            assert.deepEqual(await read("[document.pictureInPictureElement === v, v.paused, v.dataset.entries]"), [true, false, "1"]);
+            assert.equal((await nativeMedia("media.pictureInPicture"))[id], "video");
+            if (!webkit) assert.equal(await driver.engine("devPictureInPictureHolder"), id);
+          };
+          await stillOut();
+          const other = await driver.command("newTab", windowId, { url: base + "/a?away" });
+          for (let i = 0; i < 2; ++i) {
+            await show(other);
+            await stillOut();
+            assert.equal(await driver.page(id, "sleepIfEligible", false), webkit ? "unsupported" : "refused");
+            await show(id);
+            await stillOut();
+          }
+          if (!incognito && !webkit) {
+            await show(other);
+            await driver.command("moveTabsToWindow", [id], mainWindow);
+            await until("Chromium source moved and visible", async () => (await state()).active === id, 8000);
+            await stillOut();
+          }
+          if (!incognito) {
+            await read("(v.dispatchEvent(new Event('ended')), true)");
+            await stillOut();
+            if (!webkit) {
+              await read("(v.loop = false, v.currentTime = v.duration - 0.5, true)");
+              await until("end of clip", () => read("v.ended"), 8000);
+              await sleep(800);
+              assert.equal(await read("document.pictureInPictureElement === v"), true);
+              await cdp(target, "Runtime.evaluate", { expression: "v.play()", userGesture: true, awaitPromise: true });
+              await until("replay", () => read("!v.ended && !v.paused && v.currentTime > 0.3"), 5000);
+              await stillOut();
+            }
+          }
+          await closeTab(id);
+          await until("no video PiP after closing the source", async () =>
+            !(await nativeMedia("media.pictureInPicture"))[id] &&
+            (webkit || (!(await driver.engine("devPictureInPictureHolder")) && !(await pipWindows()).some(w => w.video && w.visible))), 8000);
+        } finally {
+          await driver.closeWindow(windowId);
+        }
+      }
+    }
+    return true;
+  });
+
+  await check("pip-opted-out", async () => {
+    for (const kind of ["preview", "tiny", "off", "auto"]) {
+      const { id } = await openTab(`${secureBase}/video?file&opted&${kind}`, "Video");
+      try {
+        if (kind === "off") await driver.command("updateSettings", { autoPictureInPicture: false });
+        const target = await startVideo(id, true);
+        const read = async (expression, userGesture = false) => (await cdp(target, "Runtime.evaluate", {
+          expression, returnByValue: true, awaitPromise: true, userGesture,
+        })).result?.value;
+        const request = "v.requestPictureInPicture().then(() => 'opened', e => e.name)";
+        assert.equal(await read("document.pictureInPictureEnabled"), true);
+        assert.equal(await read(request, true), "InvalidStateError");
+        await until("activation expired", () => read("!navigator.userActivation.isActive"), 8000);
+        assert.equal(await read(request), "InvalidStateError");
+        assert.equal(await read("pipEntries"), 0);
+        if (kind !== "preview") await until("audible " + kind, async () => (await live(id))?.playingAudio, 8000);
+        await sleep(500);
+        await driver.activate(first.id);
+        await until("fixture hidden", async () => (await state()).active === first.id, 5000);
+        if (kind === "auto") {
+          await until("automatic opted-out video", () => read("document.pictureInPictureElement === v"), 8000);
+        } else {
+          await sleep(1800);
+          assert.equal(await read("pipEntries"), 0, kind);
+          assert.ok(!(await nativeMedia("media.pictureInPicture"))[id]);
+        }
+        await driver.activate(id);
+        await until("inline and playing", () => read("!document.pictureInPictureElement && !v.paused"), 8000);
+        assert.deepEqual(await read("[pipEntries, pipMutations, v.getAttribute('disablepictureinpicture')]"),
+          [kind === "auto" ? 1 : 0, 0, "fixture"]);
+        if (kind === "tiny") {
+          await pipByHand(id);
+          await until("manual entry after the size refusal", () => read("document.pictureInPictureElement === v"), 5000);
+          await sleep(900);
+          assert.deepEqual(await read("[document.pictureInPictureElement === v, pipEntries, pipMutations]"), [true, 1, 0]);
+          await pipByHand(id, "Exit Picture in Picture");
+          await until("tiny player inline", () => read("!document.pictureInPictureElement && !v.paused"), 5000);
+        }
+        if (kind === "auto") {
+          await driver.activate(first.id);
+          await until("automatic window again", async () => (await driver.engine("devPictureInPictureHolder")) === id &&
+            await read("document.pictureInPictureElement === v && pipEntries === 2"), 8000);
+          await driver.engine("devPictureInPictureMinimize");
+          await until("automatic window minimized", () => read("!document.pictureInPictureElement && !v.paused"), 5000);
+          await sleep(1000);
+          assert.equal((await state()).active, first.id);
+          assert.equal(await driver.engine("devPictureInPictureHolder"), "");
+          await driver.activate(id);
+          await pipByHand(id);
+          await until("manual opted-out entry", () => read("document.pictureInPictureElement === v"), 5000);
+          await driver.activate(first.id);
+          await sleep(1000);
+          await driver.activate(id);
+          await sleep(1000);
+          assert.deepEqual(await read("[document.pictureInPictureElement === v, pipEntries, pipMutations]"), [true, 3, 0]);
+          await pipByHand(id, "Exit Picture in Picture");
+          await until("explicitly minimized", () => read("!document.pictureInPictureElement && !v.paused"), 5000);
+        }
+      } finally {
+        if (kind === "off") await driver.command("updateSettings", { autoPictureInPicture: true });
+        await closeTab(id);
+      }
+    }
+    return true;
   });
 
   await check("pip-takeover-profiles", async () => {
@@ -8028,7 +8260,12 @@ try {
               await leave();
               await sleep(800);
               await back();
-              out.manual[what] = (await until(`the hand-opened PiP closed coming back (${what})`, async () => {
+              await sleep(1000);
+              assert.equal((await lastEvent(tab.id, "pictureInPicture")).t, opened.t);
+              assert.equal((await nativeMedia("media.pictureInPicture"))[tab.id], "video");
+              assert.equal((await cdp(t, "Runtime.evaluate", { expression: "document.pictureInPictureElement === v && !v.paused" })).result.value, true);
+              await pipByHand(tab.id, "Exit Picture in Picture");
+              out.manual[what] = (await until(`explicit toggle after return (${what})`, async () => {
                 const e = await lastEvent(tab.id, "pictureInPicture");
                 return e && e.t > opened.t && !e.payload.active ? e : null;
               }, 5000)).payload;

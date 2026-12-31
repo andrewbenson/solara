@@ -56,9 +56,11 @@ std::string& PageScript() {
   return *script;
 }
 
+static_assert(ISOLATED_WORLD_ID_CHROME_INTERNAL == 4);
+
 constexpr char kPictureInPictureCandidates[] =
     "const videos = [...document.querySelectorAll('video')].filter((v) => "
-    "v.readyState > 0 && !v.disablePictureInPicture && v.clientWidth * "
+    "v.readyState > 0 && v.clientWidth * "
     "v.clientHeight > 0);";
 
 constexpr char kHasPictureInPictureCandidateScript[] =

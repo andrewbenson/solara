@@ -171,6 +171,9 @@ enum NativeMediaStack {
     case .backToTab:
       let command = fromHover ? Command("clickTab", [.string(windowId), .string(tabId), [:]]) : Command("activate", [.string(tabId)])
       guard (try? store.dispatch(command, origin: .native)) != nil else { return }
+      if NowPlayingStore.shared.pictureInPicture[tabId] != nil {
+        issuer.issue(tabId: tabId, identity: identity, command: .exitPictureInPicture) { _ in }
+      }
       if !fromHover, store.state.ui.focusedWindowId != tab.windowId {
         _ = try? store.dispatch(Command("setFocusedWindow", [.string(tab.windowId)]), origin: .native)
         ShellDrag.focus(tab.windowId)

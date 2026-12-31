@@ -16,19 +16,35 @@ function fixture(engine) {
     setCameraActive() {}
   }
   class Node extends EventTarget { get isConnected() { return true; } }
-  class HTMLMediaElement extends Node { play() {} }
+  class Element extends Node {
+    hasAttribute(name) { return name === "disablepictureinpicture" && this.opted === true; }
+  }
+  class HTMLMediaElement extends Element { play() {} }
+  class HTMLVideoElement extends HTMLMediaElement {
+    async requestPictureInPicture() { return this; }
+  }
+  const request = HTMLVideoElement.prototype.requestPictureInPicture;
   const session = new Session();
-  const document = Object.assign(new Node(), { title: "", readyState: "loading", querySelectorAll: () => [] });
+  class Document extends Node {
+    ended = [];
+    get pictureInPictureElement() { return this.owner ?? null; }
+    async exitPictureInPicture() { this.owner = null; }
+    addEventListener(type, handler, options) {
+      if (type === "ended") this.ended.push(handler);
+      super.addEventListener(type, handler, options);
+    }
+  }
+  const document = Object.assign(new Document(), { title: "", readyState: "loading", querySelectorAll: () => [] });
   const window = { webkit: { messageHandlers: { solara: { postMessage: (message) => reports.push(message) } } } };
   const context = {
     window, document, navigator: { mediaSession: session }, location: { protocol: "https:" },
     setTimeout: (fn) => pending.push(fn), addEventListener() {}, TextEncoder, HTMLMediaElement,
-    Node, EventTarget, Event, MouseEvent: Event, CustomEvent,
+    Node, Document, Element, HTMLVideoElement, DOMException, EventTarget, Event, MouseEvent: Event, CustomEvent,
     post: (kind, json) => reports.push({ kind, data: JSON.parse(json) }),
   };
   let press;
   if (engine === "Chromium") {
-    const end = chromium.indexOf("  const pictureInPictureElement =");
+    const end = chromium.indexOf("  const seekablePiPDuration =");
     assert.ok(end > 0);
     press = runInNewContext(chromium.slice(0, end) + "return handlers.media; })(post)", context);
   } else {
@@ -37,7 +53,10 @@ function fixture(engine) {
     press = ({ action }) => window.__solara.media(action);
   }
   return {
-    session, document, press,
+    session, document, press, HTMLVideoElement, request,
+    end(target, isTrusted = true) {
+      for (const handler of document.ended) handler({ type: "ended", target, isTrusted });
+    },
     report() {
       while (pending.length) pending.shift()();
       return reports.findLast((r) => r.kind === "nowPlaying")?.data;
@@ -46,6 +65,29 @@ function fixture(engine) {
 }
 
 for (const engine of ["Chromium", "WebKit"]) {
+  test(engine + " leaves end-of-video behavior to the engine", () => {
+    const { document, HTMLVideoElement, report, end } = fixture(engine);
+    const video = new HTMLVideoElement(), next = new HTMLVideoElement();
+    video.ended = next.ended = true;
+    document.owner = video;
+    end(next);
+    end(video, false);
+    report();
+    assert.equal(document.owner, video);
+    end(video);
+    document.owner = next;
+    report();
+    assert.equal(document.owner, next);
+    end(next);
+    next.ended = false;
+    report();
+    assert.equal(document.owner, next);
+    next.ended = true;
+    end(next);
+    report();
+    assert.equal(document.owner, next);
+  });
+
   test(engine + " records the same action name the platform accepted", () => {
     const { session, report, press } = fixture(engine);
     let conversions = 0;
@@ -87,3 +129,15 @@ for (const engine of ["Chromium", "WebKit"]) {
     assert.deepEqual(log, actions);
   });
 }
+
+test("WebKit leaves the native page PiP method and its promise alone", async () => {
+  const { HTMLVideoElement, request } = fixture("WebKit");
+  assert.equal(HTMLVideoElement.prototype.requestPictureInPicture, request);
+  class Player extends HTMLVideoElement {}
+  const video = new Player();
+  video.opted = true;
+  video.disablePictureInPicture = true;
+  assert.equal(await video.requestPictureInPicture(), video);
+  assert.equal(video.opted, true);
+  assert.equal(video.disablePictureInPicture, true);
+});

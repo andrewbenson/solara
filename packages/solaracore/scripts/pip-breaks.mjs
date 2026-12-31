@@ -1,12 +1,18 @@
 function player() {
   const events = [];
   const videos = [];
+  let mutations = 0;
+  const observer = new MutationObserver(records => mutations += records.length);
   const types = ["enterpictureinpicture", "leavepictureinpicture", "webkitpresentationmodechanged", "emptied", "playing", "pause"];
   const record = (e) => events.push([e.target.id, e.type, e.currentTarget === document ? "document" : "element", e.target.isConnected, e.target.webkitPresentationMode]);
   for (const type of types) document.addEventListener(type, record, true);
   const add = (id, width = 320) => {
     const v = document.createElement("video");
     v.id = id;
+    if (params.has("opted")) {
+      v.setAttribute("disablepictureinpicture", "fixture");
+      observer.observe(v, { attributeFilter: ["disablepictureinpicture"] });
+    }
     v.playsInline = v.muted = v.loop = true;
     v.width = width;
     v.src = "/clip.mp4?" + id;
@@ -56,9 +62,13 @@ function player() {
       show.play().catch(e => events.push(["source", e.name]));
     }
     if (action === "move") document.body.appendChild(document.createElement("section")).append(show);
+    if (action === "request") show.requestPictureInPicture().then(
+      () => document.body.dataset.request = "opened",
+      error => document.body.dataset.request = error.name);
     if (action === "fake") show.dispatchEvent(new Event("enterpictureinpicture"));
 
     return {
+      mutations, opted: videos.every(v => v.getAttribute("disablepictureinpicture") === "fixture"),
       events, owner: document.pictureInPictureElement?.id ?? null,
       mode: videos.find(v => v.webkitPresentationMode === "picture-in-picture")?.id ?? null,
       playing: videos.filter(v => v.isConnected && !v.paused && v.videoWidth).map(v => v.id),
@@ -108,7 +118,7 @@ export async function exerciseBreaks({ navigate, reload, clickChild, clickContro
     }, 5000).finally(() => log(step, latest));
     return latest;
   };
-  const cases = ["remove", "detach", "empty", "replace", "hide", "source", "move", "same", "cross", "multi"];
+  const cases = ["remove", "detach", "empty", "replace", "hide", "source", "move", "same", "cross", "multi", "opted"];
   if (webkit) cases.push("close", "timeout", "cancel", "back", "navigate");
   for (const kind of cases) {
     await navigate(kind);
@@ -116,16 +126,25 @@ export async function exerciseBreaks({ navigate, reload, clickChild, clickContro
     await sleep(350);
     if (webkit) await read("fake");
     await expect(kind + " before", null);
+    if (!webkit && kind === "opted") {
+      await read("request");
+      const result = await until("page request settled", () => evaluate('post("result", JSON.stringify(document.body.dataset.request || null))'), 5000);
+      if (result !== "InvalidStateError") throw new Error("page request: " + result);
+      await expect("page denied", null);
+    }
     if (!webkit && ["same", "cross"].includes(kind)) await clickChild();
     else await enter();
-    await expect(kind + " entered", "show");
+    const unchanged = snapshot => {
+      if (kind === "opted" && (!snapshot.opted || snapshot.mutations)) throw new Error(JSON.stringify(snapshot));
+    };
+    unchanged(await expect(kind + " entered", "show"));
     await sleep(900);
     if (webkit && locked) {
       await leave();
       await expect(kind + " exit started", null);
       continue;
     }
-    const swap = ["replace", "same", "cross", "multi"].includes(kind);
+    const swap = ["replace", "same", "cross", "multi", "opted"].includes(kind);
     if (["timeout", "cancel", "back", "navigate"].includes(kind)) {
       if (kind === "back") await away();
       await read("drain");
@@ -145,6 +164,7 @@ export async function exerciseBreaks({ navigate, reload, clickChild, clickContro
     const ad = swap || ["detach", "empty"].includes(kind);
     const expected = kind === "close" ? null : webkit && ad ? "ad" : "show";
     const after = await expect(kind + " break", expected);
+    unchanged(after);
     if (kind === "remove") {
       await reload();
       await until("reloaded show", async () => (await read())?.playing.includes("show"), 10000);
@@ -162,10 +182,15 @@ export async function exerciseBreaks({ navigate, reload, clickChild, clickContro
       await read("return");
       await sleep(1400);
       const returned = await expect(kind + " return", "show");
+      unchanged(returned);
       if (!returned.playing.includes("show")) throw new Error(kind + " show did not resume");
     }
-    if (webkit && kind === "detach") await back();
-    else await leave();
+    if (webkit && kind === "detach") {
+      await back();
+      await sleep(1000);
+      await expect("manual handoff survived return", "show");
+    }
+    await leave();
     await sleep(800);
     await expect(kind + " exit", null);
   }

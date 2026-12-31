@@ -69,6 +69,8 @@ chromium chromium-storage-pressure-host.patch
 chromium chromium-extension-installed-bubble.patch
 chromium chromium-pip-overlay-window.patch
 chromium chromium-pip-session-gone.patch
+chromium chromium-pip-browser-entry.patch
+chromium chromium-pip-manual-entry.patch
 chromium chromium-tab-sharing-capturer.patch
 chromium chromium-desktop-capture-window-audio.patch
 chromium chromium-desktop-capture-receipt.patch

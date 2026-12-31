@@ -195,14 +195,14 @@ enum WebKitPageScript {
     let best = null;
     for (const v of document.querySelectorAll("video")) {
       if (replacement && handoff.preexisting.has(v)) continue;
-      if (v.disablePictureInPicture || !v.videoWidth || v.readyState < 2 || (replacement && !playing(v))) continue;
+      if (!v.videoWidth || v.readyState < 2 || (replacement && !playing(v))) continue;
       if (v.checkVisibility && !v.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
       const rect = v.getBoundingClientRect();
       const width = Math.min(innerWidth, rect.right) - Math.max(0, rect.left);
       const height = Math.min(innerHeight, rect.bottom) - Math.max(0, rect.top);
       if (width <= 0 || height <= 0 || getComputedStyle(v).visibility !== "visible") continue;
       const since = automatic ? audibleSince.get(v) : 0;
-      if (automatic && (!since || muted || !audible(v) || !v.playbackRate || v.hasAttribute?.("disablepictureinpicture") || width < 100 || height < 100 ||
+      if (automatic && (!since || muted || !audible(v) || !v.playbackRate || width < 100 || height < 100 ||
           !hasAudio(v))) continue;
       const area = width * height;
       const rank = playing(v) ? (audible(v) || mutedByUs.has(v) ? 2 : 1) : 0;
@@ -418,6 +418,9 @@ enum WebKitPageScript {
       }
       schedule();
       return !!m || pageActions.length > 0;
+    },
+    cancelDrainedPiP() {
+      if (handoff?.confirmed && !currentPiP()) cancelPiP();
     },
     pipActive(expected, request) {
       return (!expected || expected === frame) && (!request || ownerRequest === request) && !!currentPiP();

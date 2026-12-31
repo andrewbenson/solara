@@ -29,6 +29,8 @@ private let omega = 2 * Double.pi / 0.25
 private let restDisplacement = 0.003
 private let restSpeed = 0.1
 private let historyWindow = 0.1
+private let tickDistance = 0.25
+private let tickRearmDistance = 0.1
 private func rubberBand(_ value: Double, _ dimension: Double) -> Double {
   (1 - 1 / (value * rubberCoefficient / dimension + 1)) * dimension
 }
@@ -39,6 +41,16 @@ public final class ACPager {
   private struct Drag {
     var start = 0.0, lo = 0, hi = 0, home = 0, detent = 0
     weak var area: AnyObject?
+
+    mutating func entersNeighbor(at position: Double) -> Bool {
+      let offset = position - Double(home)
+      if abs(offset) <= tickRearmDistance { detent = home }
+      guard abs(offset) >= tickDistance else { return false }
+      let neighbor = min(max(home + (offset > 0 ? 1 : -1), lo), hi)
+      guard neighbor != detent else { return false }
+      detent = neighbor
+      return neighbor != home
+    }
   }
 
   private struct Spring {
@@ -238,7 +250,8 @@ public final class ACPager {
     let x = position
     let lo = max(0, min(home - 1, Int(x.rounded(.down))))
     let hi = min(count - 1, max(home + 1, Int(x.rounded(.up))))
-    drag = Drag(start: x, lo: lo, hi: hi, home: home, detent: min(max(Int(x.rounded()), lo), hi), area: area)
+    drag = Drag(start: x, lo: lo, hi: hi, home: home, detent: home, area: area)
+    _ = drag.entersNeighbor(at: x)
     history = []
     velocity = 0
     phase = .tracking
@@ -262,11 +275,7 @@ public final class ACPager {
       history.append((time, x))
       history.removeAll { time - $0.time > historyWindow }
     }
-    let nearest = min(max(Int(x.rounded()), drag.lo), drag.hi)
-    if nearest != drag.detent {
-      drag.detent = nearest
-      ACSwipe.performHaptic("levelChange")
-    }
+    if drag.entersNeighbor(at: x) { ACSwipe.performHaptic("levelChange") }
     publish()
     emitPosition()
   }

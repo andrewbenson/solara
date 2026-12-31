@@ -292,6 +292,40 @@ try {
     }),
 
   });
+  await rep.check("native-input-pager-ticks-a-quarter-of-the-way", async () => {
+    const sidebar = await until("native sidebar pager", async () => {
+      const { sidebar, snapshot } = (await pager(app, "w1")).description;
+      return sidebar.native && !sidebar.hidden && sidebar.pageWidth > 0 && snapshot?.phase === "idle" && snapshot.position === 0 ? sidebar : null;
+    }, 15000);
+    const [x, y, width, height] = sidebar.frame;
+    const ticksFor = async (positions) => {
+      const before = await readHaptics();
+      let at = 0;
+      const moves = positions.map((position, index) => {
+        const dx = -(position - at) * sidebar.pageWidth * 2;
+        at = position;
+        return { phase: "changed", dx, atMs: 16 * (index + 1) };
+      });
+      const steps = timed([{ phase: "began", dx: 0, atMs: 0 }, ...moves, { phase: "ended", dx: 0, atMs: 16 * positions.length + 250 }]);
+      const result = await app.probe("input.swipe", { windowId: "w1", x: x + width / 2, y: y + height / 2, steps, ignorePreference: true });
+      assert.equal(result.eventCount, steps.length);
+      const { state } = await until("native pager settles at home", async () => {
+        const now = await pager(app, "w1");
+        return now.state?.phase === "idle" && now.state.position === 0 ? now : null;
+      });
+      const after = await readHaptics();
+      return { ticks: after.suppressed - before.suppressed, selected: state.selected };
+    };
+    const got = {
+      short: await ticksFor([0.08, 0.15]),
+      quarter: await ticksFor([0.1, 0.35]),
+      wandering: await ticksFor([0.35, 0.2, 0.35, 0.45]),
+      twice: await ticksFor([0.35, 0.02, 0.35, 0.02]),
+    };
+    assert.deepEqual(got, { short: { ticks: 0, selected: 0 }, quarter: { ticks: 1, selected: 0 },
+      wandering: { ticks: 1, selected: 0 }, twice: { ticks: 2, selected: 0 } });
+    return got;
+  });
   await rep.check("native-input-pager-detent-suppresses-haptic", async () => {
     const sidebar = await until("native sidebar pager", async () => {
       const { sidebar, snapshot } = (await pager(app, "w1")).description;

@@ -1565,7 +1565,7 @@ void WatchFullScreenLights(NSWindow *window) {
 
 static BOOL displaysAsleep;
 static BOOL systemAsleep;
-static NSMapTable<SolaraCoreTab *, dispatch_block_t> *pausedDepartures;
+static NSMapTable<NSObject *, dispatch_block_t> *pausedDepartures;
 static bool ScreenLocked();
 static NSString *const SightResumed = @"SolaraCoreSightResumed";
 
@@ -1657,7 +1657,7 @@ static solaracore_host::WindowSight WindowSightFor(NSWindow *window, BOOL visibl
   BOOL _settling;
   NSUInteger _sightTurn;
   NSUInteger _sampleTurn;
-  NSMapTable<SolaraCoreTab *, dispatch_block_t> *_departures;
+  NSMapTable<NSObject *, dispatch_block_t> *_departures;
   id _spaceObserver;
   BOOL _seen;
   BOOL _closed;
@@ -1821,7 +1821,7 @@ static solaracore_host::WindowSight WindowSightFor(NSWindow *window, BOOL visibl
     for (dispatch_block_t depart in departures.objectEnumerator) depart();
 }
 
-- (void)confirmDeparture:(SolaraCoreTab *)tab then:(dispatch_block_t)depart {
+- (void)confirmDeparture:(NSObject *)tab then:(dispatch_block_t)depart {
   if (_closed || _seen || !_coreWindow.window) return;
   if (!_departures) _departures = [NSMapTable weakToStrongObjectsMapTable];
   [_departures setObject:depart forKey:tab];
@@ -2093,7 +2093,7 @@ void HandOffTab(SolaraCoreTab *tab) {
 
 }
 
-void solaracore_host::ConfirmDeparture(NSWindow *window, SolaraCoreTab *tab, dispatch_block_t depart) {
+void solaracore_host::ConfirmDeparture(NSWindow *window, NSObject *tab, dispatch_block_t depart) {
   if (window) {
     ACWindowFullScreen *state = objc_getAssociatedObject(window, kWindowFullScreenKey);
     [state confirmDeparture:tab then:depart];

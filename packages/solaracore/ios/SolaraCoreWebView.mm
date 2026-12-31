@@ -972,6 +972,7 @@ static NSString *ProgressLoadID(SolaraCoreTab *tab, BOOL replace = NO) {
   double _pinchScale;
   BOOL _autoPictureInPictureActive;
   BOOL _inPictureInPicture;
+  BOOL _documentPictureInPicture;
   BOOL _seenByUser;
   BOOL _hideCallPage;
   id _sightObserver;
@@ -1659,6 +1660,7 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
   reports[@"capturing"] = @(_capturing);
   reports[@"crashed"] = @(_crashed);
   reports[@"seen"] = @(_seenByUser);
+  reports[@"documentPip"] = @(_documentPictureInPicture);
   reports[@"pip"] = @(_inPictureInPicture);
   reports[@"autoPip"] = @(_autoPictureInPictureActive);
   if (!_tab.closed) objc_setAssociatedObject(_tab, &kPageReportsKey, reports, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1684,6 +1686,7 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
   _capturing = [reports[@"capturing"] boolValue];
   _crashed = [reports[@"crashed"] boolValue];
   if (reports[@"seen"]) _seenByUser = [reports[@"seen"] boolValue];
+  _documentPictureInPicture = [reports[@"documentPip"] boolValue];
   _inPictureInPicture = [reports[@"pip"] boolValue];
   _autoPictureInPictureActive = [reports[@"autoPip"] boolValue];
 }
@@ -3713,6 +3716,23 @@ static NSMutableOrderedSet<NSString *> *ScriptFramesOf(SolaraCoreTab *tab) {
   if (frameId.length) [ScriptFramesOf(_tab) removeObject:frameId];
 }
 
++ (BOOL)yieldPictureInPicture:(BOOL)commit {
+  SolaraCoreWebView *holder = nil;
+  for (SolaraCoreWebView *view in LiveViews().allObjects) {
+    if (!view->_inPictureInPicture || !view->_tab || view->_tab.closed) continue;
+    NSDictionary *capture = [SolaraCoreEngineBridge displayCaptureStateForTab:view->_tab];
+    if (holder || !capture || [capture[@"camera"] boolValue] || [capture[@"microphone"] boolValue] ||
+        (view->_documentPictureInPicture && ([capture[@"screen"] boolValue] || [capture[@"state"] isEqual:@"starting"]))) return NO;
+    holder = view;
+  }
+  if (commit && holder) {
+    [holder callFrame:@"" kind:@"pipPause" json:@"{}"];
+    for (NSString *frame in [ScriptFramesOf(holder->_tab) copy]) [holder callFrame:frame kind:@"pipPause" json:@"{}"];
+    [holder exitPictureInPicture];
+  }
+  return YES;
+}
+
 - (BOOL)requestPictureInPictureCaptions:(NSString *)request frame:(NSString *)frame {
   if (!_tab || !_inPictureInPicture) return NO;
   NSString *json = JSONString(@{@"request" : request});
@@ -4554,7 +4574,9 @@ static NSString *LinkKeyAction(NSString *key) {
 
 - (void)tab:(SolaraCoreTab *)tab didChangePictureInPicture:(NSDictionary<NSString *, id> *)state {
   if (tab == _tab) solaracore_pip::ClearCaptions(self);
-  if (![state[@"kind"] isEqual:@"document"]) {
+  if (tab != _tab) return;
+  _documentPictureInPicture = [state[@"kind"] isEqual:@"document"];
+  if (!_documentPictureInPicture) {
     const BOOL active = [state[@"active"] boolValue];
     if (!active && !_inPictureInPicture) return;
     _inPictureInPicture = active;

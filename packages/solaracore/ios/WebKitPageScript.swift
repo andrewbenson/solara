@@ -15,6 +15,13 @@ enum WebKitPageScript {
   const detached = new Set();
   const listened = new WeakSet();
   const heard = new WeakSet();
+  let candidate = null;
+  const audibleSince = new WeakMap();
+  const hadAudio = new WeakSet();
+  const hasAudio = (m) => {
+    if (!m.audioTracks?.length) return hadAudio.has(m) || m.webkitAudioDecodedByteCount > 0;
+    return Array.from(m.audioTracks).some(track => track.enabled);
+  };
   let lastMedia = null;
   let lastHeard = null;
   let pageActions = [];
@@ -121,10 +128,14 @@ enum WebKitPageScript {
       listen(m);
     }
     if (e.type === "volumechange") applyMute(m);
+    if (candidate?.deref() === m && ["play", "pause", "emptied"].includes(e.type)) candidate = null;
+    if (e.type === "emptied" || e.type === "loadedmetadata") hadAudio.delete(m);
+    if (e.type === "playing" && hasAudio(m)) hadAudio.add(m);
     if (audible(m)) {
+      if (!audibleSince.has(m) || e.type === "play") audibleSince.set(m, performance.timeOrigin + performance.now());
       heard.add(m);
       lastHeard = m;
-    }
+    } else audibleSince.delete(m);
     schedule();
   };
   for (const type of mediaEvents) document.addEventListener(type, onMedia, true);
@@ -177,35 +188,43 @@ enum WebKitPageScript {
   const inPiP = (v) => v?.webkitPresentationMode === "picture-in-picture" ||
     (v && !v.webkitPresentationMode && document.pictureInPictureElement === v);
   let owner = null;
+  let ownerRequest = "";
   let handoff = null;
   const currentPiP = () => [owner, document.pictureInPictureElement].find(inPiP);
-  const bestVideo = (automatic = false) => {
+  const bestVideo = (replacement = false, automatic = false) => {
     let best = null;
     for (const v of document.querySelectorAll("video")) {
-      if (automatic && handoff.preexisting.has(v)) continue;
-      if (v.disablePictureInPicture || !v.videoWidth || v.readyState < 2 || (automatic && !playing(v))) continue;
+      if (replacement && handoff.preexisting.has(v)) continue;
+      if (v.disablePictureInPicture || !v.videoWidth || v.readyState < 2 || (replacement && !playing(v))) continue;
       if (v.checkVisibility && !v.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
       const rect = v.getBoundingClientRect();
       const width = Math.min(innerWidth, rect.right) - Math.max(0, rect.left);
       const height = Math.min(innerHeight, rect.bottom) - Math.max(0, rect.top);
       if (width <= 0 || height <= 0 || getComputedStyle(v).visibility !== "visible") continue;
+      const since = automatic ? audibleSince.get(v) : 0;
+      if (automatic && (!since || muted || !audible(v) || !v.playbackRate || v.hasAttribute?.("disablepictureinpicture") || width < 100 || height < 100 ||
+          !hasAudio(v))) continue;
       const area = width * height;
       const rank = playing(v) ? (audible(v) || mutedByUs.has(v) ? 2 : 1) : 0;
-      if (!best || rank > best.rank || (rank === best.rank && area > best.area)) best = { v, rank, area };
+      if (!best || since > best.since || (since === best.since && (rank > best.rank || (rank === best.rank && area > best.area))))
+        best = { v, rank, area, since };
     }
     return best;
   };
   const cancelPiP = () => {
+    candidate = null;
     if (!handoff) return;
     handoff.observer.disconnect();
     handoff.listeners.abort();
     clearTimeout(handoff.timer);
     handoff = null;
   };
-  const openPiP = (v) => {
+  const cancelled = new WeakMap();
+  const openPiP = (v, request = "") => {
+    cancelled.delete(v);
     cancelPiP();
     const state = {
-      v, url: location.href, confirmed: false, emptied: false, switching: false,
+      v, request, url: location.href, confirmed: false, emptied: false, switching: false,
       lostAt: 0, listeners: new AbortController(),
       preexisting: new WeakSet(Array.from(document.querySelectorAll("video")).filter(other => other !== v && playing(other))),
     };
@@ -232,7 +251,7 @@ enum WebKitPageScript {
         v.webkitSetPresentationMode("inline");
       }
       if (next && !inPiP(v) && elapsed >= 700 && (state.emptied || document.pictureInPictureElement !== v)) {
-        openPiP(next);
+        openPiP(next, state.request);
         return;
       }
       state.timer = setTimeout(check, 150);
@@ -262,10 +281,17 @@ enum WebKitPageScript {
     const v = e.target;
     if (!e.isTrusted || !(v instanceof HTMLVideoElement)) return;
     const on = inPiP(v);
+    const request = handoff?.v === v ? handoff.request : "";
+    if (!on) cancelled.delete(v);
     if (on) {
+      if (performance.now() < cancelled.get(v)) {
+        v.webkitSetPresentationMode("inline");
+        return;
+      }
       if (owner === v) return;
       if (owner) captions?.leave(owner);
       owner = v;
+      ownerRequest = request;
       if (handoff?.v === v) handoff.confirmed = true;
       else cancelPiP();
       v.addEventListener("leavepictureinpicture", pip);
@@ -274,12 +300,13 @@ enum WebKitPageScript {
     } else {
       if (owner !== v) return;
       owner = null;
+      ownerRequest = "";
       if (handoff?.v === v && !handoff.emptied && !handoff.switching) cancelPiP();
       captions?.leave(v);
       v.removeEventListener("leavepictureinpicture", pip);
       v.removeEventListener("webkitpresentationmodechanged", pip);
     }
-    post("pip", { active: !!on });
+    post("pip", { active: !!on, request });
   };
   document.addEventListener("enterpictureinpicture", pip, true);
   document.addEventListener("webkitpresentationmodechanged", pip, true);
@@ -392,21 +419,30 @@ enum WebKitPageScript {
       schedule();
       return !!m || pageActions.length > 0;
     },
-    pipActive() {
-      return !!currentPiP();
+    pipActive(expected, request) {
+      return (!expected || expected === frame) && (!request || ownerRequest === request) && !!currentPiP();
     },
-    pipChoice() {
-      cancelPiP();
+    pipChoice(automatic = false) {
+      if (!automatic) cancelPiP();
       if (currentPiP()) return { frame, active: true };
-      const best = bestVideo();
-      return best && { frame, rank: best.rank, area: best.area };
+      const best = bestVideo(false, automatic);
+      if (automatic) candidate = best && new WeakRef(best.v);
+      return best && { frame, rank: best.rank, area: best.area, since: best.since };
     },
-    pictureInPicture(on, expected) {
+    pictureInPicture(on, expected, request = "", since = 0, pause = false) {
       if (expected && expected !== frame) return false;
-      cancelPiP();
       const current = currentPiP();
+      if (request && on) {
+        if (current || handoff || hiddenDocument || document.fullscreenElement) return false;
+        const best = bestVideo(false, true);
+        return !!best && best.v === candidate?.deref() && best.since === since && openPiP(best.v, request);
+      }
+      if (request && handoff?.request !== request && ownerRequest !== request) return false;
+      if (!on && handoff?.request && !handoff.confirmed) cancelled.set(handoff.v, performance.now() + 3000);
+      cancelPiP();
       if (!on) {
         if (!current) return false;
+        if (pause) current.pause();
         if (document.pictureInPictureElement === current) document.exitPictureInPicture().catch(() => {});
         if (inPiP(current)) current.webkitSetPresentationMode("inline");
         return true;

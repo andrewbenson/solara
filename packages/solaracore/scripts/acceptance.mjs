@@ -64,7 +64,7 @@ const usesPageA = [
   "settings-services", "download-navigation", "page-events", "page-background", "appearance-reaches-pages", "external-app-answer",
   "notifications", "now-playing", "media-state", "auto-picture-in-picture", "pip-takeover-profiles", "pip-api", "pip-call", "pip-window", "pip-click-skip", "page-focus", "page-press-split",
   "fullscreen-tab-switch", "fullscreen-native", "escape-in-window-fullscreen", "fullscreen-transition-picture", "fullscreen-hidden-page", "fullscreen-split-sibling",
-  "fullscreen-pip", "pip-fullscreen-space", "webkit-picture-in-picture", "pip-document-back-to-tab", "autofill-suggestions", "images", "extension-surfaces", "frozen", "discard",
+  "fullscreen-pip", "pip-fullscreen-space", "webkit-picture-in-picture", "webkit-auto-picture-in-picture", "pip-document-back-to-tab", "autofill-suggestions", "images", "extension-surfaces", "frozen", "discard",
   "permission-prompt", "popup-blocked", "move-tab-slow-mount", "move-last-tab-slow-mount",
   "move-tab-closed-while-parked", "move-tab-to-window", "title-bar-close", "last-used-profile",
   "fingerprint-stable", "fingerprint-site-exception",
@@ -304,12 +304,13 @@ const server = createServer((req, res) => {
     res.writeHead(200, { "content-type": "application/x-chrome-extension" });
     return res.end(fixtureCrx());
   }
-  if (url.pathname === "/clip.webm" || url.pathname === "/clip.mp4") {
-    const mp4 = url.pathname === "/clip.mp4";
+  if (["/clip.webm", "/clip.mp4", "/audible.mp4"].includes(url.pathname)) {
+    const mp4 = url.pathname.endsWith(".mp4");
+    const audible = url.pathname === "/audible.mp4";
     const type = mp4 ? "video/mp4" : "video/webm";
-    const path = join(scratch, "media", "clip.mp4");
+    const path = join(scratch, "media", audible ? "audible.mp4" : "clip.mp4");
     const webm = fixtureClip();
-    if (mp4 && !existsSync(path)) execFileSync("ffmpeg", ["-loglevel", "error", "-y", "-i", join(scratch, "media", "clip.webm"), "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", path]);
+    if (mp4 && !existsSync(path)) execFileSync("ffmpeg", ["-loglevel", "error", "-y", "-i", join(scratch, "media", "clip.webm"), ...(audible ? ["-c:a", "aac"] : ["-an"]), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", path]);
     const clip = mp4 ? readFileSync(path) : webm;
     const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? "");
     if (range) {
@@ -6757,6 +6758,148 @@ try {
       second.close();
       await driver.page(id, "exitPictureInPicture").catch(() => null);
       await closeTab(tab.id).catch(() => null);
+    }
+  });
+
+  await check("webkit-auto-picture-in-picture", async () => {
+    const home = (await state()).profileId;
+    const url = `${base}/video?webkit-auto`;
+    const { id } = await openTab(url, "Video");
+    const show = async tab => {
+      await driver.activate(tab);
+      await until("shown " + tab, async () => (await state()).active === tab, 5000);
+    };
+    const profile = async target => {
+      await driver.command("switchProfile", mainWindow, target);
+      await until("profile " + target, async () => (await state()).profileId === target, 5000);
+    };
+    const page = code => driver.page(id, "evaluate", `const v = document.getElementById("v"); ${code}`);
+    const read = () => page(`post("result", JSON.stringify({ mode: v.webkitPresentationMode, entries: window.entriesSeen, playing: !v.paused,
+      muted: v.muted, audio: v.audioTracks?.[0]?.enabled, time: v.currentTime, settled: !document.pictureInPictureElement }))`);
+    const replacePlayer = async () => {
+      assert.equal(await page(`const next = v.cloneNode();
+        v.replaceWith(next); v.removeAttribute("src"); v.load();
+        next.play().then(() => post("result", "true"), e => post("result", JSON.stringify(e.name)))`), true);
+    };
+    const expectMode = (mode, entries) => until(`${mode} after ${entries} entries`, async () => {
+      const v = await read();
+      const holder = (await nativeMedia("media.pictureInPicture"))[id];
+      return v?.mode === mode && v.entries === entries && v.playing &&
+        (mode === "inline" ? v.settled && !holder : holder === "video") && v;
+    }, 8000);
+    const entered = async entries => {
+      await expectMode("picture-in-picture", entries);
+      await sleep(1500);
+      await expectMode("picture-in-picture", entries);
+    };
+    const stayedInline = async entries => {
+      await sleep(1200);
+      const v = await read();
+      assert.equal(v.entries, entries);
+      assert.equal(v.mode, "inline");
+      if (!v.muted) assert.ok(v.playing);
+      assert.ok(v.settled);
+      assert.ok(!(await nativeMedia("media.pictureInPicture"))[id]);
+    };
+    const setting = async enabled => {
+      await driver.command("updateSettings", { autoPictureInPicture: enabled });
+      await until("automatic PiP setting", () => driver.read(s => s.settings.autoPictureInPicture === enabled), 5000);
+    };
+    try {
+      await show(id);
+      await commandMenu({ command: "togglePageEngine", windowId: await driver.windowFor(id) });
+      await until("WebKit", () => driver.read(s => s.tabs[id]?.engine === "webkit" && !s.live[id]?.isLoading), 15000);
+      await until("WebKit fixture", () => page('post("result", JSON.stringify(!!v?.webkitSetPresentationMode))').catch(() => false), 10000);
+      await setting(true);
+      await driver.page(id, "setMuted", false);
+      assert.equal(await page(`window.entriesSeen = 0;
+        document.addEventListener("webkitpresentationmodechanged", e => { if (e.target.webkitPresentationMode === "picture-in-picture") ++window.entriesSeen; }, true);
+        v.loop = true; v.src = "/audible.mp4"; v.muted = false;
+        v.play().then(() => post("result", '"ok"'), e => post("result", JSON.stringify(e.name)))`), "ok");
+      await until("audible fixture playing", async () => {
+        const v = await read();
+        return v?.audio && !v.muted && v.time > 0.3 && (await live(id))?.playingAudio;
+      }, 8000);
+      const other = await driver.command("createProfile", { name: "WebKit PiP" });
+      await show(first.id);
+      await entered(1);
+      await show(id);
+      const back = await expectMode("inline", 1);
+      await until("playing after return", async () => (await read()).time > back.time, 3000);
+      await profile(other);
+      await entered(2);
+      await profile(home);
+      await expectMode("inline", 2);
+      await show(first.id);
+      await entered(3);
+      await page('v.pause(); v.webkitSetPresentationMode("inline"); post("result", "true")');
+      await until("dismissed while away", async () => (await read()).settled, 8000);
+      assert.equal(await page('v.play().then(() => post("result", "true"))'), true);
+      await stayedInline(3);
+      assert.ok((await read()).playing);
+      await replacePlayer();
+      await stayedInline(3);
+      assert.equal((await state()).active, first.id);
+      const number = await driver.engine("devWindowNumber", await browserOf(first.id));
+      const space = value => driver.engine("devWindow", number, "fakeSpace:" + value);
+      try {
+        assert.equal(await space("away"), "away");
+        await stayedInline(3);
+        assert.equal(await space("here"), "here");
+        await stayedInline(3);
+      } finally {
+        await space("off");
+      }
+      await show(id);
+      await setting(false);
+      await show(first.id);
+      await stayedInline(3);
+      await show(id);
+      await setting(true);
+      await driver.page(id, "setMuted", true);
+      await until("Solara muted the player", async () => (await read()).muted, 5000);
+      await show(first.id);
+      await stayedInline(3);
+      await show(id);
+      await driver.page(id, "setMuted", false);
+      await page('v.play().then(() => post("result", "true"))');
+      await until("Solara unmuted the player", async () => !(await read()).muted && (await live(id))?.playingAudio, 5000);
+      await page('v.muted = true; post("result", "true")');
+      assert.equal((await read()).muted, true);
+      await show(first.id);
+      await stayedInline(3);
+      await show(id);
+      await page('v.muted = false; v.play().then(() => post("result", "true"))');
+      await until("audible again", async () => (await live(id))?.playingAudio, 5000);
+      const pages = pageProbe(instance);
+      const start = Date.now();
+      await pages.activate(mainWindow, first.id);
+      assert.equal((await state()).active, first.id);
+      await pages.activate(mainWindow, id);
+      assert.ok(Date.now() - start < 300, "quick pass exceeded the settle time");
+      assert.equal((await state()).active, id);
+      await stayedInline(3);
+      await space("away");
+      try {
+        await entered(4);
+        await space("here");
+        await expectMode("inline", 4);
+      } finally {
+        await space("off");
+      }
+      await show(first.id);
+      await entered(5);
+      await replacePlayer();
+      await entered(6);
+      await setting(false);
+      await stayedInline(6);
+      assert.ok((await read()).playing);
+      return await read();
+    } finally {
+      await profile(home).catch(() => null);
+      await setting(true);
+      await closeTab(id);
+      await driver.activate(first.id);
     }
   });
 

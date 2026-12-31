@@ -7,7 +7,14 @@ enum SolaraCoreHost {
   static let safeMode = true
   static let windowSeenDidChange = Notification.Name("SolaraCoreWindowSeenDidChange")
   static func userSees(_ window: NSWindow?) -> Bool { false }
+  static func confirmDeparture(_ window: NSWindow?, owner: NSObject, then depart: @escaping () -> Void) { depart() }
   static func activateForPictureInPicture(_ why: String) {}
+}
+
+@MainActor
+final class SolaraCoreWebView: NSObject {
+  func exitPictureInPicture() {}
+  static func yieldPictureInPicture(_ commit: Bool) -> Bool { true }
 }
 
 func SolaraCoreTestHooksAllowed() -> Bool { false }

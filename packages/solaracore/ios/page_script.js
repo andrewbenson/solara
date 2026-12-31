@@ -305,6 +305,11 @@
   };
   const seekablePiPDuration = (video) =>
     Number.isFinite(video.duration) && video.duration > 0 && video.seekable.length > 0 ? video.duration : null;
+  handlers.pipPause = () => {
+    currentPiPVideo()?.pause();
+    const popup = window.documentPictureInPicture?.window;
+    if (popup) for (const media of popup.document.querySelectorAll("video, audio")) if (!media.paused) media.pause();
+  };
   handlers.pipSeek = ({ fraction }) => {
     const video = currentPiPVideo();
     if (!video || !Number.isFinite(fraction) || fraction < 0 || fraction > 1) return;

@@ -25,7 +25,10 @@ final class SolaraWKWebView: WKWebView {
     super.keyDown(with: event)
   }
 
+  var automaticPiP: UUID?
+  var departureTime: TimeInterval = 0
   var hasPictureInPicture = false
+  var pipFrameID: String?
   var pictureInPictureFrame: WKFrameInfo?
   var mediaFrames: [String: WKFrameInfo] = [:]
   var playingFrames = Set<String>()
@@ -42,6 +45,18 @@ final class SolaraWKWebView: WKWebView {
 
   required init?(coder: NSCoder) {
     super.init(coder: coder)
+  }
+
+  var protectedPiP: Bool {
+    hasPictureInPicture && (cameraCaptureState != .none || microphoneCaptureState != .none)
+  }
+
+  func leavePiP(request: String = "", pause: Bool = false) {
+    let code = "window.__solara?.pictureInPicture(false, null, '\(request)', 0, \(pause))"
+    evaluateJavaScript(code, in: nil, in: WebKitHub.world) { _ in }
+    for frame in mediaFrames.values where !frame.isMainFrame {
+      evaluateJavaScript(code, in: frame, in: WebKitHub.world) { _ in }
+    }
   }
 
   private func mutePageAudio() {
@@ -149,10 +164,13 @@ struct WebKitPiPChoice: Comparable {
   let frame: String
   let rank: Int
   let area: Double
+  let since: Double
 
   init?(_ result: Any?) {
     guard let fields = result as? [String: Any], let frame = fields["frame"] as? String else { return nil }
     self.frame = frame
+    since = fields["since"] as? Double ?? 0
+    guard since.isFinite, since >= 0 else { return nil }
     if fields["active"] as? Bool == true {
       rank = 3
       area = 0
@@ -167,7 +185,7 @@ struct WebKitPiPChoice: Comparable {
   var active: Bool { rank == 3 }
 
   static func < (lhs: Self, rhs: Self) -> Bool {
-    (lhs.rank, lhs.area, lhs.frame) < (rhs.rank, rhs.area, rhs.frame)
+    (lhs.rank, lhs.since, lhs.area, lhs.frame) < (rhs.rank, rhs.since, rhs.area, rhs.frame)
   }
 }
 
@@ -179,6 +197,8 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
   var initialURL: String?
   var adoptId: String?
   var transferKey: String?
+  var temporary = false
+  var autoPictureInPicture = true { didSet { if !autoPictureInPicture { cancelAutomaticPiP() } } }
   var visible = true { didSet { updateHidden(); userSightChanged() } }
   var warm = false { didSet { updateHidden() } }
   var pageBackgroundColor: NSColor? { didSet { if let color = pageBackgroundColor { webView?.underPageBackgroundColor = color } } }
@@ -231,6 +251,23 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
     userSightChanged()
   }
 
+  @objc private func windowClosing(_ note: Notification) { cancelPendingPiP() }
+
+  func cancelPendingPiP() {
+    if webView?.pipFrameID == nil { cancelAutomaticPiP() }
+  }
+
+  override func viewWillMove(toWindow newWindow: NSWindow?) {
+    if window !== newWindow {
+      cancelPendingPiP()
+      NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: window)
+      if let newWindow {
+        NotificationCenter.default.addObserver(self, selector: #selector(windowClosing(_:)), name: NSWindow.willCloseNotification, object: newWindow)
+      }
+    }
+    super.viewWillMove(toWindow: newWindow)
+  }
+
   override func viewDidMoveToWindow() {
     dialogs.show(using: nil)
     super.viewDidMoveToWindow()
@@ -258,6 +295,45 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
     if seen {
       pipRequest = UUID()
       if webView?.hasPictureInPicture == true || webView?.pictureInPictureFrame != nil { exitPictureInPicture() }
+      else { cancelAutomaticPiP() }
+    } else if canStartAutomaticPiP, let view = webView, let source = window {
+      let request = UUID()
+      pipRequest = request
+      view.automaticPiP = request
+      view.departureTime = ProcessInfo.processInfo.systemUptime
+      DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(300)) { [weak self, weak source] in
+        guard let self, let source, self.window === source, self.pipRequest == request, self.canStartAutomaticPiP else { return }
+        self.choosePiP(request, automatic: true) { [weak self] opened in
+          if !opened, self?.pipRequest == request { self?.cancelPendingPiP() }
+        }
+      }
+    }
+  }
+
+  private var canStartAutomaticPiP: Bool {
+    !closed && !seenByUser && !temporary && !muted && autoPictureInPicture && WebKitHub.shared.autoPictureInPicture &&
+      transferKey.map({ WebKitHub.shared.isPrepared($0) }) != true &&
+      webView?.hasPictureInPicture == false && !playingFrames.isEmpty && !(visible && SolaraCoreHost.userSees(window))
+  }
+
+  func cancelAutomaticPiP() {
+    guard let request = webView?.automaticPiP else { return }
+    if pipRequest == request { pipRequest = UUID() }
+    webView?.automaticPiP = nil
+    webView?.leavePiP(request: request.uuidString)
+  }
+
+  func yieldPiP(to winner: WebKitTab?) {
+    guard webView?.protectedPiP == false else { return }
+    if let view = webView, let winner = winner?.webView, view.automaticPiP != nil, winner.automaticPiP != nil,
+      view.departureTime > winner.departureTime { return }
+    if webView?.hasPictureInPicture == true {
+      let request = webView?.automaticPiP?.uuidString ?? ""
+      pipRequest = UUID()
+      webView?.automaticPiP = nil
+      webView?.leavePiP(request: request, pause: true)
+    } else {
+      cancelAutomaticPiP()
     }
   }
 
@@ -296,6 +372,7 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
     guard !closed, let webView else { return }
     pipRevision = UUID()
     if active, let frame { webView.pictureInPictureFrame = frame }
+    if !active { webView.pipFrameID = nil }
     webView.hasPictureInPicture = active
     emit("pictureInPicture", ["kind": "video", "active": active])
   }
@@ -346,6 +423,7 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
 
   func relinquish() -> SolaraWKWebView? {
     guard !closed, let view = webView else { return nil }
+    cancelPendingPiP()
     closed = true
     dialogs.show(using: nil)
     dialogs.reset()
@@ -397,10 +475,13 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
     emitMediaAccess()
   }
 
-  private func observe(_ view: WKWebView) {
+  private func observe(_ view: SolaraWKWebView) {
     let navigation: (WKWebView) -> Void = { [weak self] _ in self?.queueNavigation() }
     observations = [
-      view.observe(\.url) { _, _ in navigation(view) },
+      view.observe(\.url) { [weak self] _, _ in
+        if view.automaticPiP != nil && !view.hasPictureInPicture { self?.cancelAutomaticPiP() }
+        navigation(view)
+      },
       view.observe(\.title) { _, _ in navigation(view) },
       view.observe(\.canGoBack) { _, _ in navigation(view) },
       view.observe(\.canGoForward) { _, _ in navigation(view) },
@@ -434,6 +515,7 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
       self.sightObserver = nil
     }
     guard !closed else { return }
+    cancelPendingPiP()
     closed = true
     dialogs.show(using: nil)
     dialogs.reset()
@@ -525,6 +607,7 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
 
   private func loadURL(_ url: String, retry: Bool) {
     guard let view = webView, let target = URL(string: url) else { return }
+    cancelAutomaticPiP()
     dialogs.reset()
     showingError = false
     if !constructorNavigation && !retry { emit("requestAccepted", ["url": url]) }
@@ -573,6 +656,7 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
   }
 
   func setMuted(_ on: Bool) {
+    if on { cancelPendingPiP() }
     muted = on
     webView?.pageMuted = on
     let code = muteScript
@@ -725,25 +809,40 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
 
   func exitPictureInPicture() {
     pipRequest = UUID()
-    let code = "window.__solara?.pictureInPicture(false)"
-    runInWorld(code)
-    for frame in mediaFrames.values where !frame.isMainFrame { runInWorld(code, frame: frame) }
+    webView?.automaticPiP = nil
+    webView?.leavePiP()
   }
 
   func togglePictureInPicture(completion: @escaping (Bool) -> Void) {
+    cancelPendingPiP()
     let request = UUID()
     pipRequest = request
+    webView?.automaticPiP = nil
+    choosePiP(request, automatic: false, completion: completion)
+  }
+
+  private func choosePiP(_ request: UUID, automatic: Bool, completion: @escaping (Bool) -> Void) {
     let frames: [WKFrameInfo?] = [nil] + mediaFrames.values.filter { !$0.isMainFrame }
     var remaining = frames.count
     var best: (choice: WebKitPiPChoice, frame: WKFrameInfo?)?
     for frame in frames {
-      runInWorld("window.__solara?.pipChoice()", frame: frame) { [weak self] value in
+      runInWorld("window.__solara?.pipChoice(\(automatic))", frame: frame) { [weak self, weak source = window] value in
         if let choice = WebKitPiPChoice(value), best.map({ $0.choice < choice }) ?? true {
           best = (choice, frame)
         }
         remaining -= 1
         guard remaining == 0 else { return }
         guard let self, !self.closed, self.pipRequest == request else { return completion(false) }
+        if automatic {
+          guard let best, !best.choice.active, best.choice.since > 0, let source, self.window === source,
+            self.canStartAutomaticPiP else { return completion(false) }
+          return SolaraCoreHost.confirmDeparture(self.visible ? source : nil, owner: self) { [weak self, weak source] in
+            guard let self, let source, self.window === source, self.pipRequest == request, self.webView?.automaticPiP == request,
+              self.canStartAutomaticPiP, WebKitHub.shared.yieldPiP(to: self, commit: false) else { return completion(false) }
+            let code = "window.__solara?.pictureInPicture(true, \(Self.jsString(best.choice.frame)), '\(request.uuidString)', \(best.choice.since))"
+            self.runInWorld(code, frame: best.frame) { completion($0 as? Bool == true) }
+          }
+        }
         guard let best else {
           self.pictureInPictureChanged(false, frame: nil)
           return completion(false)
@@ -812,6 +911,7 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
   }
 
   func pageMessage(_ kind: String, data: Any?, frame: String, frameInfo: WKFrameInfo) {
+    guard !closed, webView != nil else { return }
     let dict = data as? [String: Any]
     let main = frameInfo.isMainFrame
     switch kind {
@@ -845,8 +945,28 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
     #endif
     case "pip":
       let active = dict?["active"] as? Bool ?? false
-      if active { mediaFrames[frame] = frameInfo }
-      pictureInPictureChanged(active, frame: frameInfo)
+      let request = dict?["request"] as? String ?? ""
+      guard active else {
+        guard webView?.pipFrameID == nil || webView?.pipFrameID == frame else { return }
+        return pictureInPictureChanged(false, frame: frameInfo)
+      }
+      if request.isEmpty {
+        cancelAutomaticPiP()
+        mediaFrames[frame] = frameInfo
+        webView?.pipFrameID = frame
+        pictureInPictureChanged(true, frame: frameInfo)
+        return
+      }
+      guard request == webView?.automaticPiP?.uuidString else { return }
+      let receipt = pipRequest
+      runInWorld("window.__solara?.pipActive(\(Self.jsString(frame)), '\(request)')", frame: main ? nil : frameInfo) { [weak self] result in
+        guard let self, !self.closed, self.pipRequest == receipt, self.webView?.automaticPiP?.uuidString == request,
+          result as? Bool == true else { return }
+        self.mediaFrames[frame] = frameInfo
+        guard WebKitHub.shared.yieldPiP(to: self, commit: true) else { return self.cancelAutomaticPiP() }
+        self.webView?.pipFrameID = frame
+        self.pictureInPictureChanged(true, frame: frameInfo)
+      }
     case "status":
       emit("status", ["text": data as? String ?? ""])
     case "icons":
@@ -938,6 +1058,7 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
     WebKitHub.shared.contentBlocker.sync(webView, url: webView.backForwardList.currentItem?.url ?? webView.url)
     if !showingError { errorURL = nil }
     pipRequest = UUID()
+    self.webView?.automaticPiP = nil
     self.webView?.pictureInPictureFrame = nil
     pictureInPictureChanged(false, frame: nil)
     resetMedia()
@@ -959,7 +1080,7 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
   func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
     guard let view = webView as? SolaraWKWebView, view === self.webView else { return }
     pipRequest = UUID()
-    if view.pictureInPictureFrame != nil { exitPictureInPicture() }
+    if view.pictureInPictureFrame != nil || view.automaticPiP != nil { exitPictureInPicture() }
     dialogs.reset()
     if showingError && view.url != errorURL { showingError = false }
     if !showingError {
@@ -1022,6 +1143,7 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
     dialogs.reset()
     retireExternalAppRequest()
     pipRequest = UUID()
+    self.webView?.automaticPiP = nil
     self.webView?.pictureInPictureFrame = nil
     pictureInPictureChanged(false, frame: nil)
     resetMedia()

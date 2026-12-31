@@ -834,6 +834,10 @@ static void StartEarlyWindow() {
 
 @implementation SolaraCoreHost
 
++ (void)confirmDeparture:(NSWindow *)window owner:(NSObject *)owner then:(dispatch_block_t)depart {
+  solaracore_host::ConfirmDeparture(window, owner, depart);
+}
+
 + (BOOL)userSeesWindow:(NSWindow *)window {
   return window && [SolaraCoreWindowController userSees:window];
 }

@@ -8,7 +8,7 @@ enum NativeMediaPreferences {
   private static var observed: Store?
   private static var subscription: Int?
   private static let preferences = MediaPreferences(
-    autoPictureInPicture: { SolaraCoreWebView.setAutoPictureInPictureEnabled($0) },
+    autoPictureInPicture: { SolaraCoreWebView.updateAutoPictureInPicture($0) },
     videoUpscaling: { SolaraCoreWebView.setVideoUpscalingEnabled($0) })
 
   static func start() {

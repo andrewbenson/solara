@@ -1,5 +1,12 @@
 import AppKit
 
+extension SolaraCoreWebView {
+  public static func updateAutoPictureInPicture(_ enabled: Bool) {
+    WebKitHub.shared.autoPictureInPicture = enabled
+    setAutoPictureInPictureEnabled(enabled)
+  }
+}
+
 public enum PageEvents {
   public static let props: [String: String] = [
     "constructorCaptured": "onPageConstructorCaptured",
@@ -283,6 +290,7 @@ public final class PooledPage {
     if spec.engine == "webkit" {
       let tab = WebKitTab(frame: .zero)
       if spec.startsHidden { tab.visible = false }
+      tab.temporary = spec.temporarySource != nil
       tab.profile = spec.profile
       tab.initialURL = spec.url
       tab.adoptId = spec.adoptId
@@ -365,6 +373,9 @@ public final class PooledPage {
   }
 
   public func apply(_ props: [String: Any]) {
+    if let tab = view as? WebKitTab, let value = props["autoPictureInPicture"] {
+      tab.autoPictureInPicture = (value as? NSNumber)?.boolValue ?? false
+    }
     guard let web = view as? SolaraCoreWebView else { return }
     for (key, value) in props {
       let given: Any? = value is NSNull ? nil : value
@@ -791,7 +802,7 @@ enum AcceptanceEngine {
       }
     case "setAutoPictureInPicture":
       let enabled: Bool = try arg(0)
-      return boxed(SolaraCoreWebView.setAutoPictureInPictureEnabled(enabled))
+      return boxed(SolaraCoreWebView.updateAutoPictureInPicture(enabled))
     case "setAutofillSettings":
       let profile: String = try arg(0)
       let addresses: Bool? = optional(1)

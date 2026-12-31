@@ -79,6 +79,7 @@ extern NSNotificationName const SolaraCorePictureInPictureDidChangeNotification;
 + (BOOL)devCredentialRouteLeak NS_SWIFT_NAME(devCredentialRouteLeak());
 + (BOOL)devCredentialRouteRekey NS_SWIFT_NAME(devCredentialRouteRekey());
 #endif
++ (BOOL)yieldPictureInPicture:(BOOL)commit NS_SWIFT_NAME(yieldPictureInPicture(_:));
 + (void)setAutoPictureInPictureEnabled:(BOOL)enabled NS_SWIFT_NAME(setAutoPictureInPictureEnabled(_:));
 + (void)setVideoUpscalingEnabled:(BOOL)enabled NS_SWIFT_NAME(setVideoUpscalingEnabled(_:));
 + (void)setVideoUpscalingTestConditions:(NSDictionary<NSString *, NSNumber *> *)conditions

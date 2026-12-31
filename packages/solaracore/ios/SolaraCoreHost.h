@@ -66,6 +66,8 @@ NS_ASSUME_NONNULL_BEGIN
 + (int)rendererPID:(int)browserId NS_SWIFT_NAME(rendererPID(browserId:));
 + (int)chromeTabId:(int)browserId NS_SWIFT_NAME(chromeTabId(browserId:));
 + (BOOL)userSeesWindow:(nullable NSWindow *)window NS_SWIFT_NAME(userSees(_:));
++ (void)confirmDeparture:(nullable NSWindow *)window owner:(NSObject *)owner then:(dispatch_block_t)depart
+    NS_SWIFT_NAME(confirmDeparture(_:owner:then:));
 @property(class, readonly) NSNotificationName windowSeenDidChange;
 + (void)activateForPictureInPicture:(NSString *)why NS_SWIFT_NAME(activateForPictureInPicture(_:));
 + (void)answerDisplayCapture:(int)browserId receipt:(NSString *)receipt source:(nullable NSString *)source audio:(BOOL)audio

@@ -10,6 +10,45 @@ final class WebKitHub: NSObject, WKScriptMessageHandler {
   static let background = ProcessInfo.processInfo.environment["SOLARA_BACKGROUND"] == "1"
   static let silenced = background && ProcessInfo.processInfo.environment["SOLARA_ALLOW_AUDIO"] != "1"
 
+  var autoPictureInPicture = true {
+    didSet {
+      guard !autoPictureInPicture else { return }
+      for tab in owners.values.compactMap(\.tab) { tab.cancelAutomaticPiP() }
+      cancelParkedPiP(pause: false)
+    }
+  }
+
+  private func cancelParkedPiP(pause: Bool) {
+    for case let view as SolaraWKWebView in parked.values {
+      guard let request = view.automaticPiP, !pause || !view.protectedPiP else { continue }
+      view.automaticPiP = nil
+      view.leavePiP(request: request.uuidString, pause: pause)
+    }
+  }
+
+  @objc private func chromiumPiPChanged(_ note: Notification) {
+    guard note.object is SolaraCoreWebView, note.userInfo?["active"] as? Bool == true else { return }
+    for tab in owners.values.compactMap(\.tab) where tab.webView?.automaticPiP != nil {
+      tab.yieldPiP(to: nil)
+    }
+    cancelParkedPiP(pause: true)
+  }
+
+  func yieldPiP(to winner: WebKitTab, commit: Bool) -> Bool {
+    let others = owners.values.compactMap(\.tab).filter { $0 !== winner }
+    guard !others.contains(where: { $0.webView?.protectedPiP == true }),
+      !parked.values.contains(where: { ($0 as? SolaraWKWebView)?.protectedPiP == true }) else { return false }
+    guard let view = winner.webView, !others.contains(where: {
+      guard let other = $0.webView else { return false }
+      return other.hasPictureInPicture && other.automaticPiP != nil && other.departureTime > view.departureTime
+    }), SolaraCoreWebView.yieldPictureInPicture(commit) else { return false }
+    if commit {
+      for tab in others { tab.yieldPiP(to: winner) }
+      cancelParkedPiP(pause: true)
+    }
+    return true
+  }
+
   var permissionEvents: ((String, [String: Any]) -> Void)?
   var events: ((String, [String: Any]) -> Void)?
   var downloadReceiver: (([String: Any]) -> Void)?
@@ -23,6 +62,8 @@ final class WebKitHub: NSObject, WKScriptMessageHandler {
     self.externalApplication = externalApplication
     self.openExternal = openExternal
     super.init()
+    NotificationCenter.default.addObserver(self, selector: #selector(chromiumPiPChanged(_:)),
+      name: Notification.Name("SolaraCorePictureInPictureDidChange"), object: nil)
   }
 
   private final class WeakTab {
@@ -351,6 +392,7 @@ final class WebKitHub: NSObject, WKScriptMessageHandler {
   }
 
   func prepareTransfer(_ key: String) {
+    liveTab(key)?.cancelPendingPiP()
     transferLock.lock()
     prepared.insert(key)
     transferLock.unlock()

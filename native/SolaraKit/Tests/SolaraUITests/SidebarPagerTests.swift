@@ -86,6 +86,25 @@ private func shown(_ pager: SidebarPagerView) -> [String] {
     }
   }
 
+  @Test func singleProfileStretchesAndReturnsOnBothSurfaces() throws {
+    let sidebar = SidebarPagerView(windowId: "w1")
+    let strip = TopStripView(windowId: "w1")
+    defer { sidebar.stop(); strip.stop() }
+    sidebar.frame = CGRect(x: 0, y: 0, width: 240, height: 400)
+    strip.frame = CGRect(x: 0, y: 0, width: 720, height: 42)
+    var state = try pagedState()
+    state.profileOrder = ["p"]
+    sidebar.update(state: state, host: host("p"))
+    strip.update(state: state, host: stripHost("p"))
+    try deliver(0.1, tracking: true, sidebar: sidebar, strip: strip)
+    let shift = try #require(sidebar.current?.layer?.affineTransform().tx)
+    #expect(abs(Double(shift) + 24 * ProfileMotion.axis) < 0.001)
+    #expect((strip.current?.layer?.affineTransform().tx ?? 0) * ProfileMotion.axis < 0)
+    try deliver(0, sidebar: sidebar, strip: strip)
+    #expect(sidebar.current?.layer?.affineTransform().tx == 0)
+    #expect(strip.current?.layer?.affineTransform().tx == 0)
+  }
+
   @Test func aCollapsedPagerStillReceivesTheEndOfTracking() throws {
     let sidebar = SidebarPagerView(windowId: "w1")
     let strip = TopStripView(windowId: "w1")

@@ -6,6 +6,7 @@ import Testing
   @Test func safeCreationRefusesBeforeIdsStateOrEffectsChange() throws {
     var config = StoreConfig()
     config.safeMode = true
+    #expect(config.profileCreationRefusal?.contains("safe mode") == true)
     let store = Store(state: BrowserState(settings: Settings.hydrated(from: nil)), config: config, checksInvariants: true)
     let before = store.state
     let ids = store.memory.ids

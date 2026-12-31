@@ -9,6 +9,11 @@ public protocol ACPagerSurface: AnyObject {
   func pagerChanged(_ event: [String: Any])
 }
 
+public protocol ACPagerPullSurface: ACPagerSurface {
+  func trackPull(stretch: Double, time: TimeInterval)
+  func finishPull(released: Bool, time: TimeInterval)
+}
+
 private let pagerActivity = Notification.Name("SolaraPagerActivity")
 private let pagerPosition = Notification.Name("SolaraPagerPosition")
 
@@ -41,6 +46,8 @@ public final class ACPager {
   private struct Drag {
     var start = 0.0, lo = 0, hi = 0, home = 0, detent = 0
     weak var area: AnyObject?
+    var pulling = false
+    var beganAt = 0.0
 
     mutating func entersNeighbor(at position: Double) -> Bool {
       let offset = position - Double(home)
@@ -113,6 +120,13 @@ public final class ACPager {
   private var propSelected = 0
   private var propAck = 0
   private var drag = Drag()
+
+  private func finishPull() {
+    guard drag.pulling else { return }
+    drag.pulling = false
+    (drag.area as? ACPagerPullSurface)?.finishPull(released: false, time: 0)
+  }
+
   #if SOLARA_PROBES
   private weak var probeArea: AnyObject?
   public var probeAfterRelease: (() -> Void)?
@@ -136,6 +150,7 @@ public final class ACPager {
   }
 
   public func detach(_ area: ACPagerSurface) {
+    if drag.area === area { input(from: area, phase: "cancelled", distance: 0, direction: 0, timestamp: 0) }
     areas.remove(area)
     prune()
   }
@@ -220,12 +235,14 @@ public final class ACPager {
       if phase == .holding {
         settle(to: selected, velocity: 0)
       } else if phase == .tracking, drag.area === area {
+        finishPull()
         release(velocity: 0, cancelled: false)
       } else {
         announceActivity(["release": true])
       }
     case "began":
       begin(area)
+      drag.beganAt = timestamp
       track(distance, direction, timestamp, sample: true)
     case "changed":
       guard phase == .tracking, drag.area === area else { return }
@@ -234,7 +251,10 @@ public final class ACPager {
       guard phase == .tracking, drag.area === area else { return }
       let releasedAt = CACurrentMediaTime()
       track(distance, direction, timestamp, sample: false)
+      let pulled = drag.pulling ? drag.area as? ACPagerPullSurface : nil
+      drag.pulling = false
       release(velocity: releaseVelocity(at: timestamp), cancelled: input == "cancelled", at: releasedAt)
+      pulled?.finishPull(released: input == "ended", time: timestamp)
       #if SOLARA_PROBES
       if ACSwipe.probeDelivery { probeAfterRelease?() }
       #endif
@@ -244,6 +264,7 @@ public final class ACPager {
   }
 
   private func begin(_ area: ACPagerSurface) {
+    finishPull()
     catchSpring()
     announceActivity()
     let home = selected
@@ -269,6 +290,18 @@ public final class ACPager {
     let x = raw > hi ? hi + rubberBand((raw - hi) * width, rubberDimension) / width
       : raw < lo ? lo - rubberBand((lo - raw) * width, rubberDimension) / width
       : raw
+    if raw > hi, drag.home == count - 1, let surface = area as? ACPagerPullSurface {
+      let travel = max(0, direction > 0 ? -distance : distance)
+      let stretch = min((x - hi) * width, rubberBand(travel * trackingScale, rubberDimension))
+      if sample {
+        drag.pulling = true
+        surface.trackPull(stretch: timestamp < drag.beganAt + 0.1 ? min(18, stretch) : stretch, time: timestamp)
+      } else if drag.pulling && stretch < 22.5 {
+        surface.trackPull(stretch: stretch, time: timestamp)
+      }
+    } else if drag.pulling {
+      finishPull()
+    }
     position = x
     if sample {
       let time = max(timestamp, history.last?.time ?? timestamp)
@@ -284,6 +317,7 @@ public final class ACPager {
   func cancelProbeSwipe(from area: ACPagerSurface) {
     guard probeArea === area else { return }
     probeArea = nil
+    finishPull()
     stopSpring()
     drag = Drag()
     history = []
@@ -324,6 +358,7 @@ public final class ACPager {
     guard configured else { return false }
     sync(order: newOrder)
     let target = min(max(index, 0), count - 1)
+    finishPull()
     drag.area = nil
     catchSpring()
     let v = phase == .settling ? velocity : 0
@@ -418,6 +453,7 @@ public final class ACPager {
   }
 
   private func cancelMotion() {
+    finishPull()
     stopSpring()
     drag.area = nil
     phase = .idle

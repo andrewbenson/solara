@@ -206,11 +206,13 @@ final class ProfilePagerHost {
 
   private func configure(_ w: ProfilePagerSelection, previous: ProfilePagerSelection?, selectionRequested: Bool) {
     let multiple = w.order.count > 1
+    let single = w.order.count == 1 && w.index == 0 && WorkspaceWrites.store?.config.safeMode == false
     for target in [sidebarTarget, stripTarget, peekTarget] {
       target.canSwipeBack = (w.index ?? 0) > 0
       target.canSwipeForward = w.index.map { $0 < w.order.count - 1 } ?? false
       target.tracksUnavailableDirections = multiple
-      target.isPager = multiple
+      target.isPager = multiple || single
+      target.profileHost = self
     }
     guard let index = w.index else {
       sidebarTarget.use(nil)
@@ -233,6 +235,28 @@ final class ProfilePagerHost {
     }
     guard previous != nil, selectionRequested || previous?.profileId != w.profileId && selectedProfile != w.profileId else { return }
     if pager.select(w.profileId, order: w.order.joined(separator: "\n")) { acknowledge() }
+  }
+
+  var pullUnobstructed: Bool {
+    !stopped && shell?.window?.attachedSheet == nil && NSApp.modalWindow == nil &&
+      shell?.modalShown == false && !NativeSidebarMenus.profileFormShown &&
+      TabDragSession.current == nil && !NativeSidebarDrag.shared.escaping
+  }
+
+  var canPull: Bool {
+    guard pullUnobstructed, shell?.window != nil,
+      let store = WorkspaceWrites.store, !store.memory.closingWindows.contains(windowId),
+      let current = store.state.windows[windowId], !current.incognito, !current.isSmall,
+      current.profileId == store.state.profileOrder.last, current.profileId == window?.profileId else { return false }
+    return ProfilePull.available(index: window?.index, count: window?.order.count ?? 0, allowed: store.config.profileCreationRefusal == nil)
+  }
+
+  func pullPalette(strip: Bool) -> SidebarPalette? {
+    guard let state = WorkspaceWrites.store?.state, let id = window?.profileId else { return nil }
+    let look = NativeLayoutAppearance(state: state, profileId: id, incognito: false, strip: strip)
+    var host = SidebarHostState(profileId: id, dark: look.dark)
+    host.theme = look.tokens
+    return SidebarPalette(host)
   }
 
   var presentedPosition: Double? {
@@ -377,11 +401,11 @@ final class ProfilePagerHost {
     func target(_ t: NativeSwipeTarget) -> [String: Any] {
       [
         "frame": rect(t), "hidden": t.isHidden, "pageWidth": t.pageWidth, "back": t.canSwipeBack, "forward": t.canSwipeForward,
-        "pager": t.isPager, "native": t.hasNativePager, "windowNumber": t.window?.windowNumber ?? 0,
+        "pull": t.pullProgress, "pager": t.isPager, "native": t.hasNativePager, "windowNumber": t.window?.windowNumber ?? 0,
       ]
     }
     return [
-      "sidebar": target(sidebarTarget), "strip": target(stripTarget), "peek": target(peekTarget), "ack": ack, "tint": tint.describe(),
+      "profileForm": NativeSidebarMenus.profileFormShown, "sidebar": target(sidebarTarget), "strip": target(stripTarget), "peek": target(peekTarget), "ack": ack, "tint": tint.describe(),
       "snapshot": ACPager.snapshot(windowId) ?? NSNull(),
       "applied": applied.map { ["profile": $0.profile, "neighbours": $0.neighbours, "selection": $0.selection] as [String: Any] } ?? NSNull(),
     ]

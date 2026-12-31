@@ -114,7 +114,7 @@ public final class TopStripView: NSView {
   public var presentedPosition: Double? { ProfileMotion.presented(order, pages) }
 
   public func move(_ next: ProfileMotion) {
-    guard !stopped, order.count > 1 else { return }
+    guard !stopped, order.count > 1 || (state?.profileOrder.count == 1 && state?.windows[windowId]?.incognito == false) else { return }
     guard next.moving else { return setPagerPosition(next.position) }
     pagerPosition = next.position
     motion = next
@@ -165,7 +165,7 @@ public final class TopStripView: NSView {
   private var position: Double {
     let ids = order
     let home = Double(ids.firstIndex(of: host?.profileId ?? "") ?? 0)
-    guard ids.count > 1, let pagerPosition else { return home }
+    guard ids.count > 1 || motion != nil, let pagerPosition else { return home }
     return pagerPosition
   }
 
@@ -210,7 +210,7 @@ public final class TopStripView: NSView {
     movingPages = []
     let adjacent = refresh ? neighbour : nil
     for (slot, id) in ids.enumerated() {
-      let offset = Double(slot) - at
+      let offset = (Double(slot) - at) * ProfileMotion.axis
       let shown = motion?.covers(slot) ?? (abs(offset) < 1 || ids.count == 1)
       if shown && id == prefetched { prefetched = nil }
       if !shown {

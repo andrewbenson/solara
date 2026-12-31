@@ -439,6 +439,7 @@ NSEvent *HandleWheel(NSEvent *event, NSWindow *window, NSPoint location) {
     Diag(@{@"diag" : @"wheel", @"reject" : target ? @"notPager" : @"noTarget", @"hit" : HitChain(hit)});
     return event;
   }
+  if (!target.tracksUnavailableDirections) return event;
   BOOL back = (dx > 0) == event.isDirectionInvertedFromDevice;
   if (NativeContentScrolls(hit, target.superview, back ? 1 : -1)) {
     Diag(@{@"diag" : @"wheel", @"reject" : @"nativeContentScrolls", @"scrollers" : NativeScrollReport(hit, target.superview)});
@@ -461,7 +462,7 @@ void Prepare(NSWindow *window, NSPoint location, NSTimeInterval timestamp) {
   NSView<ACSwipeTarget> *target = nil;
   BOOL fallback = NO;
   ResolveHit(window, location, &target, &fallback);
-  if (!target || !HasNativePager(target)) return;
+  if (!target || !HasNativePager(target) || !target.tracksUnavailableDirections) return;
   Diag(@{@"diag" : @"pagerPrepare", @"target" : [NSString stringWithFormat:@"%p", target]});
   gPrepared = target;
   [target pagerInput:@"prepare" distance:0 direction:0 timestamp:timestamp];
@@ -512,6 +513,10 @@ void Begin(NSWindow *window, NSPoint location, BOOL ignoreSystemPreference, NSTi
   [renderer reset];
   gGesture.renderer = renderer;
   gGesture.rendererHit = InRenderer(hit);
+  if (gGesture.rendererHit && IsPager(target)) {
+    gGesture.state = State::Ignored;
+    ReleasePrepared(timestamp);
+  }
 }
 
 BOOL Reject(NSString *reason, NSDictionary *extra = nil) {
@@ -533,9 +538,10 @@ BOOL Wait(NSString *reason) {
 BOOL ShouldTrack() {
   CGFloat dx = gGesture.dx, dy = gGesture.dy;
   NSView<ACSwipeTarget> *target = gGesture.target;
-  const CGFloat verticalIntent = IsPager(target) ? 3 * kStartDistance : kStartDistance;
+  const BOOL paging = IsPager(target) && target.tracksUnavailableDirections;
+  const CGFloat verticalIntent = paging ? 3 * kStartDistance : kStartDistance;
   if (fabs(dy) >= verticalIntent && kCancelDominance * fabs(dx) < fabs(dy)) return Reject(@"verticalIntent");
-  const BOOL below = HasNativePager(target) ? dx == 0 : fabs(dx) < kStartDistance;
+  const BOOL below = paging && HasNativePager(target) ? dx == 0 : fabs(dx) < kStartDistance;
   if (below || kStartDominance * fabs(dx) < fabs(dy)) return Wait(@"belowStart");
   int direction = dx > 0 ? 1 : -1;
 
@@ -555,8 +561,10 @@ BOOL ShouldTrack() {
     return Reject(@"nativeContentScrolls", gTrace ? @{@"direction" : @(direction), @"scrollers" : NativeScrollReport(gGesture.hit, target.superview)} : nil);
   }
 
+  if (!paging && IsPager(target) && fabs(dx) < 2 * fabs(dy)) return Reject(@"diagonal");
   BOOL available = direction > 0 ? target.canSwipeBack : target.canSwipeForward;
-  if (!available && !target.tracksUnavailableDirections) return Reject(@"unavailable", gTrace ? @{@"direction" : @(direction)} : nil);
+  if (!available && !target.tracksUnavailableDirections &&
+      !([target respondsToSelector:@selector(acceptsPull:)] && [target acceptsPull:direction])) return Reject(@"unavailable", gTrace ? @{@"direction" : @(direction)} : nil);
   gGesture.direction = direction;
   gGesture.available = available;
   Diag(@{@"diag" : @"track", @"seq" : @(gGesture.seq), @"direction" : @(direction), @"available" : @(available), @"dx" : @(dx), @"dy" : @(dy),
@@ -591,6 +599,13 @@ NSEvent *HandleScroll(NSEvent *event, NSWindow *window, NSPoint location, BOOL i
   }
 
   if (phase == NSEventPhaseNone) return SwallowOwnedMomentum(event, window) ? nil : event;
+  if (event.momentumPhase != NSEventPhaseNone) {
+    if (!(phase & (NSEventPhaseEnded | NSEventPhaseCancelled))) return event;
+    if (gGesture.state == State::Tracking) Emit(@"cancelled", 0);
+    gGesture.state = State::Idle;
+    ReleasePrepared(event.timestamp);
+    return event;
+  }
   gMomentum = OwnedMomentum();
   if (phase & NSEventPhaseMayBegin) {
     Prepare(window, location, event.timestamp);
@@ -624,7 +639,7 @@ NSEvent *HandleScroll(NSEvent *event, NSWindow *window, NSPoint location, BOOL i
       ReleasePrepared(event.timestamp);
       return event;
     }
-    Emit(phase & NSEventPhaseEnded ? @"ended" : @"cancelled", ReleaseVelocity(event.timestamp));
+    Emit(phase & NSEventPhaseCancelled ? @"cancelled" : @"ended", ReleaseVelocity(event.timestamp));
     gGesture.state = State::Idle;
     if (!gGesture.rendererHit) gMomentum = {window, event.timestamp, YES, NO};
     return event;
@@ -637,7 +652,8 @@ NSEvent *HandleScroll(NSEvent *event, NSWindow *window, NSPoint location, BOOL i
     Emit(@"began", 0);
     return nil;
   }
-  if (!IsPager(gGesture.target) && !gGesture.target.allowsVerticalMotion && kCancelDominance * fabs(gGesture.dx) < fabs(gGesture.dy)) {
+  if (kCancelDominance * fabs(gGesture.dx) < fabs(gGesture.dy) && !gGesture.target.allowsVerticalMotion &&
+      (!IsPager(gGesture.target) || !gGesture.target.tracksUnavailableDirections)) {
     Emit(@"cancelled", 0);
     gGesture.state = State::Ignored;
     return event;

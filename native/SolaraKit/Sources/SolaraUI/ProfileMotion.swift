@@ -1,6 +1,8 @@
 import AppKit
 
 public struct ProfileMotion: Sendable {
+  @MainActor public static let axis: Double = NSApp?.userInterfaceLayoutDirection == .rightToLeft ? -1 : 1
+
   public let position: Double
   public let tracking: Bool
   public let path: [Double]
@@ -41,6 +43,7 @@ public struct ProfileMotion: Sendable {
 
   @MainActor func move(_ page: NSView, slot: Int, width: CGFloat) {
     guard let layer = page.layer else { return }
+    let width = width * Self.axis
     let x = ((Double(slot) - position) * width).rounded() - page.frame.minX
     layer.setAffineTransform(CGAffineTransform(translationX: x, y: 0))
     animate(layer, key: "transform.translation.x", additive: true) { (position - $0) * width }
@@ -48,13 +51,13 @@ public struct ProfileMotion: Sendable {
 
   @MainActor func align<Page: NSView>(_ pages: [(slot: Int, view: Page)]) {
     guard let first = pages.first else { return }
-    let width = first.view.frame.width
-    guard width > 0 else { return }
+    guard first.view.frame.width > 0 else { return }
+    let width = first.view.frame.width * Self.axis
     let visible: Double
     if tracking || CACurrentMediaTime() >= start + duration {
       visible = position
     } else if first.view.window != nil, let layer = first.view.layer?.presentation(), layer.bounds.width > 0 {
-      visible = Double(first.slot) - layer.frame.minX / layer.bounds.width
+      visible = Double(first.slot) - layer.frame.minX / layer.bounds.width * Self.axis
     } else {
       let index = max(0, min(Double(path.count - 1), (CACurrentMediaTime() - start) / duration * Double(path.count - 1)))
       let lo = Int(index)
@@ -80,7 +83,7 @@ public struct ProfileMotion: Sendable {
   @MainActor static func presented<Page: NSView>(_ order: [String], _ pages: [String: Page]) -> Double? {
     for (slot, id) in order.enumerated() {
       guard let page = pages[id], !page.isHidden, let layer = page.layer?.presentation(), layer.bounds.width > 0 else { continue }
-      return Double(slot) - layer.frame.minX / layer.bounds.width
+      return Double(slot) - layer.frame.minX / layer.bounds.width * Self.axis
     }
     return nil
   }

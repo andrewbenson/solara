@@ -14,15 +14,21 @@ func sharesProfileEngine(_ engine: String, excluding id: String, in state: Brows
   state.profiles.values.contains { !$0.id.jsEquals(id) && engineIdOf($0).jsEquals(engine) }
 }
 
+extension StoreConfig {
+  public var profileCreationRefusal: String? {
+    #if DEBUG
+    let environment = ProcessInfo.processInfo.environment
+    if !(environment["SOLARA_DATA_DIR"] ?? "").isEmpty, environment["SOLARA_IMPORT_TEST_REFUSE_CREATE"] == "1" {
+      return "Fixture profile refusal"
+    }
+    #endif
+    return safeMode ? "Profiles can't be created in safe mode. Quit and open Solara normally to create one." : nil
+  }
+}
+
 extension Session {
   public func createProfile(name: String, color: String?, icon: String?, shareWith: String?) throws -> String {
-    #if DEBUG
-    let importEnvironment = ProcessInfo.processInfo.environment
-    if !(importEnvironment["SOLARA_DATA_DIR"] ?? "").isEmpty, importEnvironment["SOLARA_IMPORT_TEST_REFUSE_CREATE"] == "1" { throw CommandError("Fixture profile refusal") }
-    #endif
-    guard !config.safeMode else {
-      throw CommandError("Profiles can't be created in safe mode. Quit and open Solara normally to create one.")
-    }
+    if let refusal = config.profileCreationRefusal { throw CommandError(refusal) }
     let s = state
     let source = shareWith.flatMap { $0.isEmpty ? nil : s.profiles[$0] }
     if let source {

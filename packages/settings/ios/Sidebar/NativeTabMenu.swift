@@ -282,6 +282,7 @@ enum NativeSidebarMenus {
     WindowHost.openAuxiliary(id: NativeSettingsWindow.windowId, kind: "settings", title: "Settings")
   }
 
+  static var profileFormShown: Bool { dismissProfileForm != nil }
   private static var dismissProfileForm: ((String?) -> Void)?
 
   static func performProfile(_ command: String, arg: String?, windowId: String, store: Store) {

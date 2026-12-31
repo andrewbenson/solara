@@ -9,6 +9,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) BOOL allowsVerticalMotion;
 @optional
 @property (nonatomic, readonly) BOOL isPager;
+- (BOOL)acceptsPull:(int)direction;
 @property (nonatomic, readonly) BOOL hasNativePager;
 @property (nonatomic, readonly) BOOL coversPage;
 - (void)pagerInput:(NSString *)phase distance:(CGFloat)distance direction:(int)direction timestamp:(NSTimeInterval)timestamp;

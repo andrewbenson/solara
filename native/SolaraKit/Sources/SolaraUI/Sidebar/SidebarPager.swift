@@ -175,7 +175,7 @@ public final class SidebarPagerView: NSView {
   public var presentedPosition: Double? { ProfileMotion.presented(order, pages) }
 
   public func move(_ next: ProfileMotion) {
-    guard !stopped, order.count > 1 else { return }
+    guard !stopped, order.count > 1 || (state?.profileOrder.count == 1 && state?.windows[windowId]?.incognito == false) else { return }
     guard next.moving else { return setPagerPosition(next.position) }
     pagerPosition = next.position
     motion = next
@@ -237,7 +237,7 @@ public final class SidebarPagerView: NSView {
   var position: Double {
     let ids = order
     let home = Double(ids.firstIndex(of: host?.profileId ?? "") ?? 0)
-    guard ids.count > 1, let pagerPosition else { return home }
+    guard ids.count > 1 || motion != nil, let pagerPosition else { return home }
     return pagerPosition
   }
 
@@ -265,7 +265,7 @@ public final class SidebarPagerView: NSView {
         }
         let page = page(id)
         page.paging = true
-        let x = motion.tracking ? page.frame.minX : (Double(slot) - at) * bounds.width
+        let x = motion.tracking ? page.frame.minX : (Double(slot) - at) * bounds.width * ProfileMotion.axis
         let frame = CGRect(x: x, y: 0, width: bounds.width, height: bounds.height)
         if frame != page.frame { page.frame = frame }
         if stale.contains(id) { refresh(id) }
@@ -277,7 +277,7 @@ public final class SidebarPagerView: NSView {
     }
     if ids.contains(host.profileId) { sharedPlayer.driver = page(host.profileId) }
     for (slot, id) in ids.enumerated() {
-      let offset = Double(slot) - at
+      let offset = (Double(slot) - at) * ProfileMotion.axis
       let shown = abs(offset) < 1 || id == host.profileId && ids.count == 1
       if !shown {
         pages[id]?.isHidden = true

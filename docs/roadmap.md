@@ -164,6 +164,16 @@ Tailscale; if they aren't solid when the rest is ready, they move to 0.5.5.
 | A connected / connecting / failed indicator in the profile's sidebar | moved from 1.1.0 (owner 2026-12-26): planned |
 | Tailscale per profile: sign in from a profile to reach its tailnet, with an optional exit node for all its traffic, on the same per-profile routing and leak tests as WireGuard | added by the owner 2026-12-26: planned; prototype first to measure app size, memory and power |
 
+## Solara for iPhone
+
+Its own project beside the Mac releases, after 0.5.4 (owner 2026-12-31). It starts from a one-time copy of Cra's iPhone
+app (MIT, credit kept in NOTICE), which Solara then owns. No AI features, no account, no telemetry.
+
+| Item | Status |
+| --- | --- |
+| Study: what of Cra's iPhone app and its shared library comes over, how the phone joins Solara's encrypted sync, what may be shipped, and what a first version holds | under way |
+| First version | after the study |
+
 ## 1.0.0: all Swift
 
 React Native and Expo are gone: the app is Swift on SolaraCore, with no JS runtime, no Hermes, no Metro and no

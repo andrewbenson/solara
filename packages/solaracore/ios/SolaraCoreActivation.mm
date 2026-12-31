@@ -300,8 +300,18 @@ void MakeKey(NSWindow *window) {
   PostKey(window, true);
 }
 
+NSWindow *AppKitKeyWindow() { return [NSApp valueForKey:@"_keyWindow"]; }
+
+void ReturnAppKitKey() {
+  NSWindow *window = gKeyWindow;
+  if (!window || gSuppressCloseFocus || AppKitKeyWindow()) return;
+  gKeyWindow = nil;
+  gAppKitMakeKey(window, @selector(makeKeyWindow));
+  gKeyWindow = window;
+}
+
 void KeyWindowLeft(NSWindow *window) {
-  if (window != gKeyWindow) return;
+  if (window != gKeyWindow) return ReturnAppKitKey();
   gKeyWindow = nil;
   if (gAppActive) PostKey(window, false);
   if (gSuppressCloseFocus || gKeyWindow) return;

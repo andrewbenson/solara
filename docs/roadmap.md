@@ -152,6 +152,7 @@ Tailscale; if they aren't solid when the rest is ready, they move to 0.5.5.
 | Split View: double-click a divider to even the panes; the active pane is marked | planned |
 | Settings: short plain explanations, and site search shortcuts that are easy to find | planned |
 | Settings: Export… and Import… buttons for a settings file, with settings, shortcuts and profile themes in the format `~/.config/solara` already reads; importing shows what will change first (Cra has the buttons, owner 2026-12-31) | planned |
+| Sync through CloudKit, beside iCloud Drive and a folder of your own, with the same end-to-end encryption; works with iCloud Drive off, and the iPhone app can use it (owner 2026-12-31) | design under way, reviewed before and after. Off by default at first; becoming the default for new setups is decided once it has proven itself on the owner's Macs |
 | Importing from Chrome installs its Web Store extensions instead of only listing them | planned |
 | File upload for agents, with its own access decision (owner 2026-12-24) | moved from 0.5.2 (owner 2026-12-26): planned |
 | Agent access is tied to the app the owner approved, checked by its signature (owner 2026-12-29) | planned, with an independent review before and after |

@@ -1,0 +1,12 @@
+--- a/components/performance_manager/performance_manager_feature_observer_client.cc
++++ b/components/performance_manager/performance_manager_feature_observer_client.cc
+@@ -53,6 +53,9 @@
+ void PerformanceManagerFeatureObserverClient::OnStopUsing(
+     content::GlobalRenderFrameHostId id,
+     blink::mojom::ObservedFeatureType feature_type) {
++  if (!PerformanceManagerImpl::IsAvailable()) {
++    return;
++  }
+   bool is_using = false;
+   OnChangeNodeUsing(id, feature_type, is_using);
+ }

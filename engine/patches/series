@@ -78,6 +78,7 @@ chromium chromium-main-frame-throttle-after-show.patch
 chromium chromium-main-frame-full-rate-on-input.patch
 chromium chromium-thaw-live-connections.patch
 chromium chromium-local-storage-retry.patch
+chromium chromium-offscreen-indexeddb-quit.patch
 chromium chromium-temporary-tab-restore-hook.patch
 chromium chromium-hosted-browsers-no-session-service.patch
 chromium chromium-helium-persistent-pins-off.patch

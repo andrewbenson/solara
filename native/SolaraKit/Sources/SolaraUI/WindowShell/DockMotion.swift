@@ -20,7 +20,6 @@ public struct ShellSpring: Equatable, Sendable {
 
 public enum DockMotion {
   public static let arcPeekOutMs: Double = 150
-  public static let arcHideMs: Double = 100
   public static let restDisplacement: Double = 0.001
   public static let restSpeed: Double = 0.01
   public static let maxStep: Double = 0.064
@@ -77,6 +76,49 @@ public enum DockMotion {
   public static func cardLeft(dock: CGFloat, width: CGFloat, inset: CGFloat) -> CGFloat { inset + (width - inset) * dock }
 
   static func jsRound(_ x: CGFloat) -> CGFloat { (x + 0.5).rounded(.down) }
+}
+
+struct DockSlide {
+  static let duration = 0.260
+  static let maxStep = 1.0 / 60
+
+  let from: Double
+  let to: Double
+  var initialVelocity = 0.0
+
+  func sample(_ seconds: Double) -> (value: Double, velocity: Double, done: Bool) {
+    if seconds >= Self.duration { return (to, 0, true) }
+    if seconds <= 0 { return (from, initialVelocity, false) }
+    let time = seconds / Self.duration
+    if initialVelocity != 0 {
+      let room = initialVelocity > 0 ? 1 - from : from
+      let brake = min(Self.duration, 3 * room / abs(initialVelocity))
+      let remaining = brake > 0 ? max(0, 1 - seconds / brake) : 0
+      let offset = initialVelocity * seconds * remaining * remaining
+      let speed = initialVelocity * remaining * (3 * remaining - 2)
+      let eased = time * time * (3 - 2 * time)
+      return (from + (to - from) * eased + offset,
+        (to - from) * 6 * time * (1 - time) / Self.duration + speed, false)
+    }
+
+    let x1 = 0.32, x2 = 0.0
+    let y1 = from + (to - from) * 0.72
+    func cubic(_ a: Double, _ b: Double, _ c: Double, _ d: Double, _ u: Double) -> (value: Double, slope: Double) {
+      let v = 1 - u
+      let ab = v * a + u * b, bc = v * b + u * c, cd = v * c + u * d
+      let left = v * ab + u * bc, right = v * bc + u * cd
+      return (v * left + u * right, 3 * (right - left))
+    }
+
+    var low = 0.0, high = 1.0
+    for _ in 0..<40 {
+      let mid = (low + high) / 2
+      if cubic(0, x1, x2, 1, mid).value < time { low = mid } else { high = mid }
+    }
+    let u = (low + high) / 2
+    let y = cubic(from, y1, to, to, u)
+    return (y.value, y.slope / (Self.duration * cubic(0, x1, x2, 1, u).slope), false)
+  }
 }
 
 public struct SpringRun: Equatable, Sendable {

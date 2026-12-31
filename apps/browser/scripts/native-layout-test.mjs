@@ -4,16 +4,20 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { driverProbe } from "../../../scripts/lib/driver-b-probe.mjs";
 import { assertNativeLaunch, launch, session, sleep } from "../../../scripts/lib/instance.mjs";
+import { stripTools } from "../../../scripts/lib/workspace-probe.mjs";
 import { validateWindowContract } from "./perf/native-work.mjs";
 
 const appPath = process.argv[2];
-if (!appPath) throw new Error("usage: node native-layout-test.mjs <Debug app>");
+if (!appPath) throw new Error("usage: node native-layout-test.mjs <Debug app> [--dock]");
+const dockOnly = process.argv.includes("--dock");
 const nativeLayout = process.env.SOLARA_NATIVE_WINDOW_LAYOUT !== "0";
 const scratch = mkdtempSync(join(tmpdir(), "ac-native-layout-"));
+const dockURL = "data:text/html," + encodeURIComponent("<title>DockLayout</title>" + "A line of wrapping text. ".repeat(200));
 const fixture = session({
   windows: [{ id: "w1", frame: [80, 80, 1280, 800], activeTabIds: { default: "a" } }],
-  tabs: [{ id: "a", url: "about:blank", title: "A" }, { id: "b", url: "about:blank", title: "B" }],
-  settings: { warnBeforeClosingWindow: false, warnBeforeClosingLastTab: false, sleepInactiveTabs: false },
+  tabs: [{ id: "a", url: dockOnly ? dockURL : "about:blank", title: "A" }, { id: "b", url: "about:blank", title: "B" }],
+  settings: { warnBeforeClosingWindow: false, warnBeforeClosingLastTab: false, sleepInactiveTabs: false,
+    ...(dockOnly && { sidebarPosition: process.env.SOLARA_TEST_SIDEBAR_POSITION ?? "left" }) },
 });
 const app = await launch(resolve(appPath), { data: join(scratch, "data"), session: fixture, onboarded: true, probe: true,
   env: { SOLARA_NATIVE_WINDOW_LAYOUT: nativeLayout ? "1" : "0" } });
@@ -81,6 +85,57 @@ async function checkResize() {
     }
   }
   assert.deepEqual({ backwards, disagreements }, { backwards: 0, disagreements: 0 });
+}
+
+async function checkDock() {
+  await settled();
+  const page = await app.page("DockLayout");
+  try {
+    await page.send("Performance.enable");
+    await measureDock(page, false);
+    await splitTabs();
+    await settled(layout => layout.panes.a && layout.panes.b);
+    await measureDock(page, true);
+  } finally {
+    page.close();
+  }
+}
+
+async function measureDock(page, split) {
+  const { strip } = stripTools(app);
+  const metrics = async () => Object.fromEntries((await page.send("Performance.getMetrics")).metrics.map(m => [m.name, m.value]));
+  for (const addressBar of ["toolbar", "sidebar"]) {
+    await layout("settings", { settings: { tabLayout: "sidebar", addressBar } });
+    await sleep(700);
+    const { sidebarPosition } = (await settled(value => !value.topTabs && value.addressBarInSidebar === (addressBar === "sidebar"))).layout;
+    assert.equal(sidebarPosition, fixture.settings.sidebarPosition);
+    for (const target of [0, 1]) {
+      const before = await fixtureAction("nativeWork");
+      const initial = await metrics();
+      await strip("traceDock");
+      await layout("toggleSidebar");
+      await sleep(1000);
+      const [, start, ...ticks] = await strip("dock");
+      assert.ok(start?.[9] && ticks.length, "expected animated dock samples");
+      const gaps = ticks.map(([time], i) => time - (ticks[i - 1] ?? start)[0]);
+      const period = gaps.toSorted((a, b) => a - b)[Math.floor(gaps.length / 2)];
+      const frames = ticks.map(([time, position], i) => ({
+        ms: time - start[0], position, gap: gaps[i], late: gaps[i] > 1.5 * period,
+      }));
+      const after = await fixtureAction("nativeWork");
+      const final = await metrics();
+      const report = { addressBar, sidebarPosition, split, target, start: start[1], frames,
+        pageLayouts: final.LayoutCount - initial.LayoutCount, pageLayoutMs: 1000 * (final.LayoutDuration - initial.LayoutDuration),
+        late: frames.filter(frame => frame.late).length, worstGapMs: Math.max(...gaps),
+        layouts: after.layoutApplications - before.layoutApplications, publishes: after.slotPublishes - before.slotPublishes };
+      samples.push(report);
+      console.log(JSON.stringify(report));
+      assert.ok(Number.isFinite(report.pageLayoutMs) && Number.isFinite(report.pageLayouts));
+      assert.equal(start[1], 1 - target);
+      assert.equal(ticks.at(-1)[9], 0);
+      assert.equal(ticks.at(-1)[1], target);
+    }
+  }
 }
 
 async function nativeChecks() {
@@ -238,7 +293,8 @@ async function legacyChecks() {
 }
 
 try {
-  if (nativeLayout) await nativeChecks();
+  if (dockOnly) await checkDock();
+  else if (nativeLayout) await nativeChecks();
   else await legacyChecks();
 } finally {
   writeFileSync(join(scratch, "samples.json"), JSON.stringify(samples, null, 2));

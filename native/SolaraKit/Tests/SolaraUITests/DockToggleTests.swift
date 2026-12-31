@@ -3,9 +3,9 @@ import Testing
 @testable import SolaraUI
 
 struct DockToggleTests {
-  @Test func closingSpringsAndGoesAwayOnlyWhenSettled() {
+  @Test func closingSlidesAndGoesAwayOnlyWhenSettled() {
     var dock = DockToggle(open: true)
-    #expect(dock.set(open: false, .init()) == .run(to: 0, curve: .spring(.dock)))
+    #expect(dock.set(open: false, .init()) == .run(to: 0, curve: .slide))
     #expect(dock.moving && !dock.away)
     dock.settled()
     #expect(!dock.moving && dock.away)
@@ -14,16 +14,16 @@ struct DockToggleTests {
   @Test func openingComesBackBeforeItMoves() {
     var dock = DockToggle(open: false)
     #expect(dock.away)
-    #expect(dock.set(open: true, .init()) == .run(to: 1, curve: .spring(.dock)))
+    #expect(dock.set(open: true, .init()) == .run(to: 1, curve: .slide))
     #expect(!dock.away && dock.moving)
     dock.settled()
     #expect(!dock.away && !dock.moving)
   }
 
-  @Test func arcHidesInAHundredMillisecondsEasingOut() {
+  @Test func arcUsesTheSameSlideBothWays() {
     var dock = DockToggle(open: true)
-    #expect(dock.set(open: false, .init(arc: true)) == .run(to: 0, curve: .timed(duration: 0.1, ease: .outCubic)))
-    #expect(dock.set(open: true, .init(arc: true)) == .run(to: 1, curve: .spring(.dock)))
+    #expect(dock.set(open: false, .init(arc: true)) == .run(to: 0, curve: .slide))
+    #expect(dock.set(open: true, .init(arc: true)) == .run(to: 1, curve: .slide))
   }
 
   @Test func arcOpeningFromAPeekJumpsInPlace() {

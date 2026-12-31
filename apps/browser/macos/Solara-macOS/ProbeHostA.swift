@@ -72,7 +72,7 @@ enum ProbeHostA {
         let order = NSApp.orderedWindows.filter { $0 === from || $0 === window }
         reply(response(["value": order.count == 2 && order.first === window]))
       case "reverseDock":
-        guard keys == ["fps"], let fps = args["fps"] as? Int, fps == 30 || fps == 60 else { throw ProbeFailure.invalidArgument }
+        guard keys == ["fps"], let fps = args["fps"] as? Int, [30, 60, 120].contains(fps) else { throw ProbeFailure.invalidArgument }
         let toggle = Command("toggleSidebar", [.string(id)])
         _ = try store.dispatch(toggle, origin: .native)
         begin()

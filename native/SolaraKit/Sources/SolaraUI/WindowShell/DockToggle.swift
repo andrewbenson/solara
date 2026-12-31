@@ -47,8 +47,7 @@ public struct DockToggle: Equatable, Sendable {
     }
     if next { away = false }
     moving = true
-    if o.arc && !next { return .run(to: 0, curve: .timed(duration: DockMotion.arcHideMs / 1000, ease: .outCubic)) }
-    return .run(to: next ? 1 : 0, curve: .spring(.dock))
+    return .run(to: next ? 1 : 0, curve: .slide)
   }
 
   public mutating func settled() {

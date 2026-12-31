@@ -414,7 +414,13 @@ Regular rows on the 37 pt pitch; the same for "+ New Tab" and ⌘T, and for the 
   edge and everything anchored to it (extension buttons, Chat) stay. The page is resized as it goes (a centered
   element moves by half the travel, with Chrome's usual lag of a frame or two). The lights slide out with the sidebar
   and are clipped by the window's edge.
-- Curve: the card's left edge traced through two hides and one show, one spring both ways: response 0.215 s, damping
+- Solara (owner preference, 2026-12-31). A docked hide or show takes 260 ms on
+  `cubic-bezier(0.32, 0.72, 0, 1)`, without overshoot. The same timing applies on either side, with either
+  address bar placement and to the top strip. The first frame holds the start. Later frames advance at most
+  1/60 s each, dropping excess time. At steady 60 and 120 Hz the largest steps are 25.88% and 13.02%.
+  A reversal starts a new 260 ms ease with the current velocity. The remaining travel limits how long
+  it coasts in the old direction. Reduce Motion and disabling `sidebarSlide` still skip the slide.
+- October recording. The card's left edge traced through two hides and one show, one spring both ways: response 0.215 s, damping
   ratio 0.79 (rms 2.4 % of the travel hiding, 3.2 % showing; the recorder delivered frames 17–33 ms apart, so ±1
   frame). 90 % of the travel in 100 ms, a 1–2 pt overshoot at ~0.15 s, at rest by ~0.27 s.
 
@@ -433,11 +439,8 @@ screen capture (frames 8–33 ms apart, most 17), so timings are ±1 frame. Edge
   way, ease-in-out over ~150 ms (two, rms 3.7 %).
 - Docking from the peek (its sidebar button): instant. The panel becomes the docked sidebar and the page is laid out
   narrower in one frame (a 2 pt settle over three frames after).
-- Hiding the docked sidebar (its button): the sidebar and the card's left edge slide out together, the page laid out at
-  every step, much quicker than Dia: ease-out cubic, 100 ms (two hides, rms 1.3 %; Dia's spring misses it by 10 %).
-- Showing from hidden without the peek (⌘S) isn't in the recording: ours uses Dia's spring.
-- Ours (`dockMotion.ts`: `ARC_PEEK_SPRING`, `ARC_PEEK_OUT_MS`, `ARC_HIDE_MS`; `dockMotion.test.mjs` holds the traced
-  points), behind `sidebarSlide`.
+- The recording shows a 100 ms ease-out when hiding the docked sidebar. Solara uses the December timing
+  above for both directions. Peeking and docking directly from the peek keep their existing behavior.
 
 #### Arc note: Clear above the unpinned tabs (Arc's bundle and a user's screenshot, 2026-10-16)
 

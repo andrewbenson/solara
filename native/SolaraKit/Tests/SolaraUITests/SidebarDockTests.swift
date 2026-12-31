@@ -66,12 +66,16 @@ struct SidebarDockTests {
     rig.dock.stop()
   }
 
-  @Test func closingSpringsTheDockToZeroAndLeavesTheSidebarAway() {
-    let rig = Rig()
+  @Test(arguments: [false, true], ["left", "right"])
+  func closingSlidesTheDockToZeroAndLeavesTheSidebarAway(arc: Bool, side: String) {
+    let rig = Rig(SidebarDockState(arc: arc, sidebarPosition: side))
+    rig.shell.update { $0.addressBarInSidebar = arc }
     #expect(rig.shell.input.dock == 1)
     rig.set { $0.open = false }
     #expect(rig.dock.moving)
     #expect(rig.moving == [true])
+    rig.dock.step(by: 1.0 / 60)
+    #expect(rig.shell.input.dock == 1)
     rig.dock.step(by: 1.0 / 60)
     let mid = rig.shell.input.dock
     #expect(mid > 0 && mid < 1)
@@ -96,6 +100,8 @@ struct SidebarDockTests {
     defer { rig.dock.stop() }
     rig.shell.update { $0.topTabs = true }
     rig.set { $0.open = false }
+    rig.dock.step(by: 1.0 / 60)
+    #expect(rig.shell.input.dock == 1)
     rig.dock.step(by: 1.0 / 60)
     #expect(rig.shell.input.dock > 0 && rig.shell.input.dock < 1)
     rig.settle()
@@ -317,7 +323,7 @@ struct SidebarDockTests {
 #if DEBUG
 @MainActor
 struct DockTraceTests {
-  @Test(arguments: [30.0, 60.0])
+  @Test(arguments: [30.0, 60.0, 120.0])
   func samplesFollowAnimatorAndIncludeTheSettleHandoff(fps: Double) {
     let rig = SidebarDockTests.Rig(SidebarDockState(topTabs: true))
     defer { rig.dock.stop() }
@@ -330,7 +336,7 @@ struct DockTraceTests {
     while rig.dock.moving && frame < 60 {
       frame += 1
       rig.dock.step(by: 1 / fps)
-      let expected = SpringRun(from: 1, to: 0).sample(Double(frame) / fps)
+      let expected = DockSlide(from: 1, to: 0).sample(Double(frame - 1) * min(1 / fps, DockSlide.maxStep))
       let row = rig.dock.devDockTrace!.last!
       #expect(abs(row[1] - expected.value) < 1e-10)
       #expect(abs(row[2] - (expected.done ? 0 : expected.velocity)) < 1e-10)
@@ -338,7 +344,7 @@ struct DockTraceTests {
       #expect(row[4] == (expected.done ? 1 : 0))
       #expect(row[8] == (expected.done ? 1 : 0))
     }
-    #expect(frame == (fps == 60 ? 20 : 10))
+    #expect(frame == (fps == 120 ? 33 : 17))
     #expect(rig.dock.devDockTrace!.last![5] == -42)
     #expect(rig.dock.devDockTrace!.last![6] == 6)
     #expect(rig.dock.devDockTrace!.last![7] == -21.25)
@@ -370,7 +376,7 @@ struct DockTraceTests {
     #expect(start[2] == turn[2])
     #expect(abs(start[2]) > 0.01)
     rig.dock.step(by: 1 / 60)
-    let expected = SpringRun(from: turn[1], to: 1, initialVelocity: turn[2]).sample(1 / 60)
+    let expected = DockSlide(from: turn[1], to: 1, initialVelocity: turn[2]).sample(1 / 60)
     #expect(abs(rig.dock.devDockTrace!.last![1] - expected.value) < 1e-10)
   }
 }

@@ -47,8 +47,8 @@ struct WindowShellMotionTests {
     #expect(back.sample(2).value == 0)
   }
 
-  @Test func arcsHideIsAHundredMillisecondEaseOut() {
-    let hide = TimedRun(from: 1, to: 0, duration: DockMotion.arcHideMs / 1000, ease: .outCubic)
+  @Test func timedEaseAndArcPeek() {
+    let hide = TimedRun(from: 1, to: 0, duration: 0.1, ease: .outCubic)
     #expect(hide.sample(0).value == 1)
     #expect(abs(hide.sample(0.05).value - (1 - DockMotion.easeOutCubic(0.5))) < 1e-12)
     #expect(hide.sample(0.1).done)
@@ -839,15 +839,15 @@ final class FilledView: NSView {
     animator.stop()
   }
 
-  @Test func timedArcHideIsHundredMilliseconds() {
+  @Test func slideSettlesAfterSixteenIntervalsAtSixtyHz() {
     let animator = DockAnimator(value: 1)
-    animator.animate(to: 0, curve: .timed(duration: DockMotion.arcHideMs / 1000, ease: .outCubic), in: NSView())
+    animator.animate(to: 0, curve: .slide, in: NSView())
     var frames = 0
     while animator.moving && frames < 100 {
       animator.step(by: 1.0 / 60)
       frames += 1
     }
-    #expect(frames == 6)
+    #expect(frames == 17)
     #expect(animator.value == 0)
   }
 }

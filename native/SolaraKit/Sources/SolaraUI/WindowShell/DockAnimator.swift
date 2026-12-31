@@ -4,6 +4,7 @@ import QuartzCore
 @MainActor
 public final class DockAnimator {
   public enum Curve: Equatable, Sendable {
+    case slide
     case spring(ShellSpring)
     case timed(duration: Double, ease: TimedRun.Ease)
   }
@@ -18,6 +19,7 @@ public final class DockAnimator {
   private var start: Double = 0
   private var velocity: Double = 0
   private var launchVelocity: Double = 0
+  private var awaitingFrame = false
   private var elapsed: Double = 0
   private var last: CFTimeInterval = 0
   private var link: CADisplayLink?
@@ -57,6 +59,7 @@ public final class DockAnimator {
     start = value
     launchVelocity = velocity
     elapsed = 0
+    awaitingFrame = curve == .slide && (!running || awaitingFrame)
     last = now()
     running = true
     if link == nil {
@@ -88,6 +91,13 @@ public final class DockAnimator {
     let mine = run
     let done: Bool
     switch curve {
+    case .slide:
+      if !awaitingFrame { elapsed += min(seconds, DockSlide.maxStep) }
+      awaitingFrame = false
+      let sample = DockSlide(from: start, to: target, initialVelocity: launchVelocity).sample(elapsed)
+      value = sample.value
+      velocity = sample.velocity
+      done = sample.done
     case .spring(let spring):
       elapsed += min(seconds, DockMotion.maxStep)
       let sample = SpringRun(from: start, to: target, spring: spring, initialVelocity: launchVelocity).sample(elapsed)

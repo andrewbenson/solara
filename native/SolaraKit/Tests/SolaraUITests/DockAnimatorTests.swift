@@ -4,6 +4,66 @@ import Testing
 
 @MainActor
 struct DockAnimatorLifetimeTests {
+  @Test(arguments: [60.0, 120.0])
+  func slideStepsStayBoundedInBothDirections(fps: Double) {
+    for from in [0.0, 1.0] {
+      let slide = DockSlide(from: from, to: 1 - from)
+      var previous = from, largest = 0.0
+      for frame in 1...Int(ceil(0.260 * fps)) {
+        let sample = slide.sample(Double(frame) / fps)
+        let step = (sample.value - previous) * (1 - 2 * from)
+        #expect(step >= 0)
+        #expect((0...1).contains(sample.value))
+        largest = max(step, largest)
+        previous = sample.value
+      }
+      #expect(abs(largest - (fps == 60 ? 0.258835 : 0.130225)) < 0.000001)
+      #expect(previous == 1 - from)
+      #expect(!slide.sample(0.259).done)
+      #expect(slide.sample(0.260).done)
+    }
+  }
+
+  @Test func slideStartsOnFirstTickAndDropsExcessTime() {
+    let animator = DockAnimator(value: 0)
+    var clock = 0.0
+    animator.now = { clock }
+    animator.animate(to: 1, curve: .slide, in: NSView())
+    clock += 0.1
+    animator.tick()
+    #expect(animator.value == 0)
+    clock += 0.1
+    animator.tick()
+    let slide = DockSlide(from: 0, to: 1)
+    #expect(animator.value == slide.sample(1.0 / 60).value)
+    clock += 1.0 / 120
+    animator.tick()
+    #expect(abs(animator.value - slide.sample(0.025).value) < 1e-9)
+    for _ in 0..<15 { clock += 0.05; animator.tickIfStalled() }
+    #expect(!animator.moving && animator.value == 1)
+  }
+
+  @Test(arguments: [4, 13, 25])
+  func reversingPreservesTheTangentAndSettlesOnce(intervals: Int) {
+    let animator = DockAnimator(value: 1)
+    let view = NSView()
+    var settled: [Double] = []
+    animator.onSettle = { settled.append($0) }
+    animator.animate(to: 0, curve: .slide, in: view)
+    for _ in 0...intervals { animator.step(by: 0.01) }
+    let turn = animator.value
+    let speed = DockSlide(from: 1, to: 0).sample(Double(intervals) / 100).velocity
+    animator.animate(to: 1, curve: .slide, in: view)
+    #expect(animator.value == turn)
+    animator.step(by: 0.000001)
+    #expect(abs((animator.value - turn) / 0.000001 - speed) < 0.001)
+    for _ in 0..<26 {
+      animator.step(by: 0.01)
+      #expect((0...1).contains(animator.value))
+    }
+    #expect(settled == [1])
+  }
+
   @Test func springTracksMeasuredTravel() {
     let samples: [(Double, Double)] = [
       (0.0337, 0.303), (0.0629, 0.616), (0.0837, 0.805), (0.1212, 0.968), (0.1379, 1.011), (0.1629, 1.011), (0.1837, 1.003),

@@ -15,7 +15,7 @@ const args = process.argv.slice(2);
 const appArg = args.find((a) => !a.startsWith("--"));
 if (!appArg || args.includes("--help")) {
   console.error(
-    "usage: node top-strip-test.mjs <Debug Solara.app> [--keep-data] [--only=reference|native|trailing|dock]\n\nThe top tab strip with pinned tabs, groups (expanded, collapsed, one holding a nested folder) and a split, across two fresh native launches: every item's span at the strip's middle within 0.5 pt of reference's, the store's strip entries, a click on a tab selects it, a click on a group's chip collapses it, hovering moves nothing, the two strips' pixels compared, every tooltip and VoiceOver name along the strip, the docked profile and downloads controls and the drop glow (pixels, and the glow's fade frame for frame), and the peek over a hidden strip: its slide in and out frame for frame at 30 fps, its downloads button holding it out, and a press in it reaching only what was pressed, not the address field under it. --only=dock checks command-path hide/show/reversal against the dock spring at the display rate, native per-row geometry, reference projected motion columns, actual strip/card/button endpoints and settle-to-peek admission; run once with SOLARA_NATIVE_WINDOW_LAYOUT=0 and once with =1. --only=trailing checks the leading profile slot and trailing-control frames with many tabs across window widths, acted Spaces fullscreen, profile switches, one-letter and long names, and the absent slot for a single unnamed profile; SOLARA_NATIVE_WINDOW_LAYOUT defaults to 0 for this regression.",
+    "usage: node top-strip-test.mjs <Debug Solara.app> [--keep-data] [--only=reference|native|trailing|dock]\n\nThe top tab strip with pinned tabs, groups (expanded, collapsed, one holding a nested folder) and a split, across two fresh native launches: every item's span at the strip's middle within 0.5 pt of reference's, the store's strip entries, a click on a tab selects it, a click on a group's chip collapses it, hovering moves nothing, the two strips' pixels compared, every tooltip and VoiceOver name along the strip, the docked profile and downloads controls and the drop glow (pixels, and the glow's fade frame for frame), and the peek over a hidden strip: its slide in and out frame for frame at 30 fps, its downloads button holding it out, and a press in it reaching only what was pressed, not the address field under it. --only=dock checks command-path hide/show/reversal against the dock slide at the display rate, native per-row geometry, reference projected motion columns, actual strip/card/button endpoints and settle-to-peek admission; run once with SOLARA_NATIVE_WINDOW_LAYOUT=0 and once with =1. --only=trailing checks the leading profile slot and trailing-control frames with many tabs across window widths, acted Spaces fullscreen, profile switches, one-letter and long names, and the absent slot for a single unnamed profile; SOLARA_NATIVE_WINDOW_LAYOUT defaults to 0 for this regression.",
   );
   process.exit(args.includes("--help") ? 0 : 2);
 }
@@ -231,7 +231,7 @@ async function measure(label) {
     }
     if (look === "flipped") return drive("updateSettings", { appearance: on ? "dark" : "light" });
     if (look === "peek") {
-      if (on) { await toggle(450); await show(); }
+      if (on) { await toggle(); await show(); }
       else { await strip("hide"); await toggle(); }
       return;
     }
@@ -787,7 +787,7 @@ async function measure(label) {
     await sleep(600);
 
       out.peekHover = {};
-      await toggle(500);
+      await toggle();
       await show(500);
       out.peekHover.shown = await live();
 
@@ -1107,7 +1107,7 @@ async function dockMotion() {
       if (!fps) {
         const intervals = rows.slice(1).flatMap(([t], i) => rows[i][9] === 1 ? [t - rows[i][0]] : []);
         const median = intervals.toSorted((a, b) => a - b)[Math.floor(intervals.length / 2)];
-        fps = Math.abs(median - 1000 / 60) < Math.abs(median - 1000 / 30) ? 60 : 30;
+        fps = [30, 60, 120].reduce((a, b) => Math.abs(median - 1000 / a) < Math.abs(median - 1000 / b) ? a : b);
         assert.ok(Math.abs(median - 1000 / fps) < 1000 / fps * 0.15, `unsupported display cadence ${median}`);
         Object.assign(evidence, { fps, intervals });
       }
@@ -1137,7 +1137,7 @@ async function dockMotion() {
 }
 
 if (only === "dock") {
-  await rep.check("native dock spring, row geometry, endpoints and peek admission", dockMotion);
+  await rep.check("native dock slide, row geometry, endpoints and peek admission", dockMotion);
 
   if (!keep && rep.disposable) rmSync(join(scratch, "dock"), { recursive: true, force: true });
   rep.say(`dock-motion evidence: ${scratch}`);

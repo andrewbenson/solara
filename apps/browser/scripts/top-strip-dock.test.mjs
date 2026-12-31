@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assertDockTrace, dockSpring } from "./top-strip-dock.mjs";
+import { assertDockTrace, dockSlide } from "./top-strip-dock.mjs";
 
 function trace(fps, { open = false, reversal = false } = {}) {
   const rows = [];
@@ -11,7 +11,7 @@ function trace(fps, { open = false, reversal = false } = {}) {
   add(0, from, 0, 1 - to, false);
   add(time, from, velocity, to, true);
   for (let frame = 1; frame <= 40; frame++) {
-    const sample = dockSpring(from, to, velocity, frame / fps);
+    const sample = dockSlide(from, to, velocity, (frame - (velocity ? 0 : 1)) * Math.min(1 / fps, 1 / 60));
     add(time + frame * 1000 / fps, sample.position, sample.velocity, to, !sample.done);
     if (reversal && frame === 6 && to === 0) {
       from = sample.position;
@@ -26,7 +26,7 @@ function trace(fps, { open = false, reversal = false } = {}) {
   return rows;
 }
 
-for (const fps of [30, 60]) {
+for (const fps of [30, 60, 120]) {
   for (const options of [{}, { open: true }, { reversal: true }]) {
     test(`${fps} Hz ${JSON.stringify(options)} accepts model samples`, () => {
       assertDockTrace(trace(fps, options), { fps, native: true, ...options });
@@ -34,19 +34,19 @@ for (const fps of [30, 60]) {
   }
 }
 
-test("rejects a wrong spring even when endpoints match", () => {
+test("rejects a wrong slide even when endpoints match", () => {
   const rows = trace(60);
   rows[4][1] += 0.1;
   rows[4][5] = -42 * (1 - rows[4][1]);
   rows[4][6] = 6 + 36 * rows[4][1];
   rows[4][7] = 20.75 - Math.round(42 * (1 - rows[4][1]) * 2) / 2;
-  assert.throws(() => assertDockTrace(rows, { fps: 60, native: true }), /spring error/);
+  assert.throws(() => assertDockTrace(rows, { fps: 60, native: true }), /slide error/);
 });
 
 test("rejects reversal velocity reset", () => {
   const rows = trace(60, { reversal: true });
   rows.find((r, i) => i > 1 && r[3] === 1)[2] = 0;
-  assert.throws(() => assertDockTrace(rows, { fps: 60, native: true, reversal: true }), /velocity|spring/);
+  assert.throws(() => assertDockTrace(rows, { fps: 60, native: true, reversal: true }), /velocity|slide/);
 });
 
 test("rejects a late native peek and accepts a one-frame RN mount", () => {
@@ -64,7 +64,7 @@ test("rejects a late native peek and accepts a one-frame RN mount", () => {
 
 test("rejects a slow settle without fitting a new start", () => {
   const rows = trace(60).map((r) => [r[0] > 100 ? 100 + (r[0] - 100) * 1.15 : r[0], ...r.slice(1)]);
-  assert.throws(() => assertDockTrace(rows, { fps: 60, native: true }), /spring|settles/);
+  assert.throws(() => assertDockTrace(rows, { fps: 60, native: true }), /slide|settles/);
 });
 
 test("rejects sparse native motion padded with idle samples", () => {
@@ -80,7 +80,7 @@ for (const native of [true, false]) {
     const turn = rows[turnIndex];
     turn[1] += 0.2;
     for (const row of rows.slice(turnIndex)) {
-      const model = dockSpring(turn[1], 1, turn[2], (row[0] - turn[0]) / 1000);
+      const model = dockSlide(turn[1], 1, turn[2], (row[0] - turn[0]) / 1000);
       row[1] = model.position;
       row[2] = model.velocity;
       row[5] = -42 * (1 - row[1]);
@@ -92,7 +92,7 @@ for (const native of [true, false]) {
   });
 }
 
-for (const fps of [30, 60]) {
+for (const fps of [30, 60, 120]) {
   test(`${fps} Hz rejects a missing final moving sample`, () => {
     const rows = trace(fps);
     rows.splice(rows.length - 2, 1);

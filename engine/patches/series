@@ -48,6 +48,7 @@ chromium chromium-helium-rlz-for-cdm-storage-id.patch
 chromium chromium-helium-ntp-third-party.patch
 chromium chromium-helium-context-menu-cast.patch
 chromium chromium-helium-devtools-inspect-shortcut.patch
+chromium chromium-global-hotkey-chrome-listener.patch
 chromium chromium-helium-maps-canvas-noise.patch
 chromium chromium-helium-blink-test-helpers.patch
 chromium chromium-neterror-game.patch

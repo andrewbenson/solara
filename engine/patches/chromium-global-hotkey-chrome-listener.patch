@@ -1,0 +1,13 @@
+--- a/ui/base/accelerators/global_accelerator_listener/global_accelerator_listener_mac.mm
++++ b/ui/base/accelerators/global_accelerator_listener/global_accelerator_listener_mac.mm
+@@ -324,6 +324,10 @@
+ 
+   GlobalAcceleratorListenerMac* shortcut_listener =
+       static_cast<GlobalAcceleratorListenerMac*>(user_data);
++  if (hot_key_id.signature != base::apple::CreatorCodeForApplication() ||
++      !shortcut_listener->id_hot_key_refs_.contains(hot_key_id.id)) {
++    return eventNotHandledErr;
++  }
+   shortcut_listener->OnHotKeyEvent(hot_key_id);
+   return noErr;
+ }

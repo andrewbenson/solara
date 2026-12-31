@@ -2064,10 +2064,18 @@ static SolaraCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSSt
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
     if ([changes objectForKey:tab].unsignedIntegerValue != change) return;
     SolaraCoreWebView *now = [SolaraCoreTabs viewForTab:tab];
-    if (now.seenByUser) return;
-    if (now && now->_hideCallPage && tab.view.superview == now) tab.view.hidden = YES;
-    [tab noteShownByHost:NO];
-    if (TracingPictureInPicture()) [tab tracePictureInPicture:@"app: after host hide" withInputs:YES];
+    if (now.seenByUser || tab.closed) return;
+    __weak SolaraCoreTab *weakTab = tab;
+    __weak NSWindow *source = now.window;
+    solaracore_host::ConfirmDeparture(now && now->_visible ? now.window : nil, tab, ^{
+      SolaraCoreTab *current = weakTab;
+      if (!current || current.closed || [changes objectForKey:current].unsignedIntegerValue != change) return;
+      SolaraCoreWebView *host = [SolaraCoreTabs viewForTab:current];
+      if (host.seenByUser || host.window != source) return;
+      if (host && host->_hideCallPage && current.view.superview == host) current.view.hidden = YES;
+      [current noteShownByHost:NO];
+      if (TracingPictureInPicture()) [current tracePictureInPicture:@"app: after host hide" withInputs:YES];
+    });
   });
 }
 

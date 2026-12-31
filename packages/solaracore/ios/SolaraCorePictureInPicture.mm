@@ -16,8 +16,6 @@
 #include <vector>
 
 @interface NSWindow (ACPreventsActivation)
-- (void)_setPreventsActivation:(BOOL)prevents;
-- (void)setActivationIndependence:(BOOL)independence;
 - (bool)activationIndependence;
 - (BOOL)_preventsActivation;
 - (NSInteger)_resizeDirectionForMouseLocation:(NSPoint)location;
@@ -106,14 +104,8 @@ BOOL ScreenAt(CGFloat x, CGFloat y) {
   return NO;
 }
 
-void PreventActivation(NSWindow *window) {
-  if ([window respondsToSelector:@selector(_setPreventsActivation:)]) [window _setPreventsActivation:YES];
-}
-
 void ShowInFullScreenSpaces(NSWindow *window) {
   [SolaraPictureInPictureWindow configure:window];
-  if ([window respondsToSelector:@selector(setActivationIndependence:)])
-    [window setActivationIndependence:YES];
 }
 
 void UseStandardWindowShadow(NSWindow *window) {
@@ -1829,7 +1821,6 @@ bool Attach(SolaraCoreWebView *view, NSString *host) {
     controller.host = host;
     [controller installChrome];
     [controller roundCorners];
-    PreventActivation(window);
     ShowInFullScreenSpaces(window);
     if (solaracore_host::Background()) {
       if (!getenv("SOLARA_DRAW_WINDOWS")) window.alphaValue = 0;
@@ -2019,6 +2010,7 @@ NSString *ClickDocumentBackToTab() {
       @"document" : @(IsChromeDocumentPictureInPicture(window)),
       @"fullScreenAuxiliary" : @((window.collectionBehavior & NSWindowCollectionBehaviorFullScreenAuxiliary) != 0),
       @"allSpaces" : @((window.collectionBehavior & NSWindowCollectionBehaviorCanJoinAllSpaces) != 0),
+      @"canHide" : @(window.canHide),
       @"activationIndependent" : @([window respondsToSelector:@selector(activationIndependence)] && [window activationIndependence]),
       @"canJoinAllApplications" : @((window.collectionBehavior & NSWindowCollectionBehaviorCanJoinAllApplications) != 0),
       @"stationary" : @((window.collectionBehavior & NSWindowCollectionBehaviorStationary) != 0),

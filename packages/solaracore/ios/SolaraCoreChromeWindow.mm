@@ -10,6 +10,7 @@
 #import "SolaraCoreTabParking.h"
 #import "SolaraCoreTabInsertion.h"
 #import "SolaraCoreWindowRecovery.h"
+#import "SolaraCoreWindowSight.h"
 
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
@@ -948,6 +949,10 @@ BOOL IsWindowFullScreen(NSWindow *window) {
 }
 
 const void *kActedOcclusionKey = &kActedOcclusionKey;
+#if DEBUG
+const void *kActedSpaceKey = &kActedSpaceKey;
+bool gActedScreenLocked = false;
+#endif
 
 void ActOcclusion(NSWindow *window, NSNumber *visible) {
   static dispatch_once_t once;
@@ -1558,6 +1563,90 @@ void WatchFullScreenLights(NSWindow *window) {
 
 }
 
+static BOOL displaysAsleep;
+static BOOL systemAsleep;
+static NSMapTable<SolaraCoreTab *, dispatch_block_t> *pausedDepartures;
+static bool ScreenLocked();
+static NSString *const SightResumed = @"SolaraCoreSightResumed";
+
+static void WatchWindowSession() {
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    [NSNotificationCenter.defaultCenter addObserverForName:SightResumed object:nil queue:nil usingBlock:^(NSNotification *) {
+      if (!pausedDepartures) return;
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (ScreenLocked()) return;
+        NSMapTable *waiting = pausedDepartures;
+        pausedDepartures = nil;
+        for (dispatch_block_t depart in waiting.objectEnumerator) depart();
+      });
+    }];
+    NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
+    for (NSString *name in @[ NSWorkspaceWillSleepNotification, NSWorkspaceScreensDidSleepNotification,
+                             NSWorkspaceDidWakeNotification, NSWorkspaceScreensDidWakeNotification, NSWorkspaceSessionDidBecomeActiveNotification ]) {
+      [workspace addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+        if ([name isEqual:NSWorkspaceWillSleepNotification]) systemAsleep = YES;
+        if ([name isEqual:NSWorkspaceScreensDidSleepNotification]) displaysAsleep = YES;
+        if ([name isEqual:NSWorkspaceDidWakeNotification]) systemAsleep = NO;
+        if ([name isEqual:NSWorkspaceScreensDidWakeNotification]) displaysAsleep = NO;
+        if (systemAsleep || displaysAsleep) return;
+        [NSNotificationCenter.defaultCenter postNotificationName:SightResumed object:nil];
+      }];
+    }
+    [NSDistributedNotificationCenter.defaultCenter addObserverForName:@"com.apple.screenIsUnlocked" object:nil
+        queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *) {
+      [NSNotificationCenter.defaultCenter postNotificationName:SightResumed object:nil];
+    }];
+  });
+}
+
+static bool ScreenLocked() {
+#if DEBUG
+  if (gActedScreenLocked) return true;
+#endif
+  if (solaracore_host::Background() && !getenv("SOLARA_ALLOW_OCCLUSION")) return false;
+  if (systemAsleep || displaysAsleep) return true;
+  NSDictionary *session = CFBridgingRelease(CGSessionCopyCurrentDictionary());
+  return ![session[@"kCGSSessionOnConsoleKey"] boolValue] || [session[@"CGSSessionScreenIsLocked"] boolValue];
+}
+
+static void ReadWindowList(void (^reply)(NSArray *)) {
+  static NSMutableArray *waiting;
+  if (waiting) return [waiting addObject:[reply copy]];
+  waiting = [NSMutableArray arrayWithObject:[reply copy]];
+  dispatch_async(dispatch_get_main_queue(), ^{
+    NSArray *batch = waiting;
+    waiting = nil;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+      NSArray *list = CFBridgingRelease(CGWindowListCopyWindowInfo(
+          kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+      dispatch_async(dispatch_get_main_queue(), ^{
+        for (void (^deliver)(NSArray *) in batch) deliver(list);
+      });
+    });
+  });
+}
+
+static solaracore_host::WindowSight WindowSightFor(NSWindow *window, BOOL visible, NSArray *windows) {
+  solaracore_host::WindowSight sight{NSApp.hidden || window.miniaturized, !!visible, !![window isOnActiveSpace], std::nullopt, false};
+  if (windows.count) sight.onScreen = false;
+  for (NSDictionary *info in windows) {
+    if ([info[(id)kCGWindowNumber] integerValue] == window.windowNumber) sight.onScreen = true;
+    NSInteger layer = [info[(id)kCGWindowLayer] integerValue];
+    NSString *owner = info[(id)kCGWindowOwnerName];
+    if (layer == 18 && [owner isEqual:@"Dock"]) {
+      CGRect bounds;
+      if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)info[(id)kCGWindowBounds], &bounds)) continue;
+      for (NSScreen *screen in NSScreen.screens) {
+        CGRect display = CGDisplayBounds([screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue]);
+        if (CGRectContainsPoint(bounds, CGPointMake(CGRectGetMidX(display), CGRectGetMidY(display))) &&
+            bounds.size.width >= display.size.width * 0.9 && bounds.size.height >= display.size.height * 0.9) sight.overview = true;
+      }
+    }
+  }
+  return sight;
+}
+
 @implementation ACWindowFullScreen {
   __weak SolaraCoreWindow *_coreWindow;
   __weak SolaraCoreTab *_tab;
@@ -1566,6 +1655,10 @@ void WatchFullScreenLights(NSWindow *window) {
   BOOL _transitioning;
   BOOL _ours;
   BOOL _settling;
+  NSUInteger _sightTurn;
+  NSUInteger _sampleTurn;
+  NSMapTable<SolaraCoreTab *, dispatch_block_t> *_departures;
+  id _spaceObserver;
   BOOL _seen;
   BOOL _closed;
   NSArray *_observers;
@@ -1585,7 +1678,8 @@ void WatchFullScreenLights(NSWindow *window) {
   NSWindow *window = coreWindow.window;
   if (!window) return nil;
   ACWindowFullScreen *state = objc_getAssociatedObject(window, kWindowFullScreenKey);
-  if (state || !create) return state;
+  if (state && state->_coreWindow == coreWindow) return state;
+  if (!create) return nil;
   state = [[ACWindowFullScreen alloc] initWithCoreWindow:coreWindow];
   objc_setAssociatedObject(window, kWindowFullScreenKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
   return state;
@@ -1593,6 +1687,7 @@ void WatchFullScreenLights(NSWindow *window) {
 
 - (instancetype)initWithCoreWindow:(SolaraCoreWindow *)coreWindow {
   if ((self = [super init])) {
+    WatchWindowSession();
     _coreWindow = coreWindow;
     _seen = YES;
     __weak ACWindowFullScreen *weakSelf = self;
@@ -1600,7 +1695,8 @@ void WatchFullScreenLights(NSWindow *window) {
     NSMutableArray *observers = [NSMutableArray array];
     for (NSNotificationName name in @[
            NSWindowWillEnterFullScreenNotification, NSWindowWillExitFullScreenNotification, NSWindowDidEnterFullScreenNotification,
-           NSWindowDidExitFullScreenNotification, NSWindowDidChangeOcclusionStateNotification, NSWindowWillCloseNotification
+           NSWindowDidExitFullScreenNotification, NSWindowDidChangeOcclusionStateNotification, NSWindowWillCloseNotification,
+           NSWindowDidChangeScreenNotification, NSWindowDidMiniaturizeNotification, NSWindowDidDeminiaturizeNotification, NSWindowDidBecomeKeyNotification
          ]) {
       [observers addObject:[center addObserverForName:name
                                                object:coreWindow.window
@@ -1609,12 +1705,21 @@ void WatchFullScreenLights(NSWindow *window) {
                                              [weakSelf windowDid:note.name];
                                            }]];
     }
+    for (NSNotificationName name in @[ NSApplicationDidHideNotification, NSApplicationDidUnhideNotification, NSApplicationDidChangeScreenParametersNotification, SightResumed ]) {
+      [observers addObject:[center addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
+        [weakSelf windowDid:note.name];
+      }]];
+    }
+    _spaceObserver = [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceActiveSpaceDidChangeNotification
+        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { [weakSelf windowDid:note.name]; }];
     _observers = observers;
+    [self checkSight];
   }
   return self;
 }
 
 - (void)dealloc {
+  if (_spaceObserver) [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:_spaceObserver];
   for (id observer in _observers) [NSNotificationCenter.defaultCenter removeObserver:observer];
 }
 
@@ -1632,6 +1737,7 @@ void WatchFullScreenLights(NSWindow *window) {
 - (void)windowDid:(NSNotificationName)name {
   if ([name isEqualToString:NSWindowWillCloseNotification]) {
     _closed = YES;
+    _departures = nil;
     for (ACPageCover *cover in _covers) [cover uncover:NO];
     _covers = nil;
     return;
@@ -1646,8 +1752,8 @@ void WatchFullScreenLights(NSWindow *window) {
     for (ACPageCover *cover in _covers) [cover repicture];
   }
   if (did) _transitioning = NO;
-  if (!_transitioning && [self windowVisible]) _settling = NO;
-  [self updateSeen];
+  if ([name isEqual:NSWindowDidChangeOcclusionStateNotification] && !_settling && !_departures && _seen == [self windowVisible]) return;
+  [self checkSight];
   if (!did) return;
   [self uncoverWhenDrawn];
   const BOOL ours = _ours;
@@ -1656,14 +1762,70 @@ void WatchFullScreenLights(NSWindow *window) {
   dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf settled:entering ours:ours]; });
 }
 
-- (void)updateSeen {
-  if (![self occlusionActed] && [CFBridgingRelease(CGSessionCopyCurrentDictionary())[@"CGSSessionScreenIsLocked"] boolValue]) return;
-  const BOOL seen = _settling || [self windowVisible] || IsWindowFullScreen(_coreWindow.window);
+- (void)checkSight {
+  const NSUInteger turn = ++_sightTurn;
+  if (_closed || _transitioning) return;
+  if (!_seen && [self windowVisible]) [self sampleSight:turn settled:NO retry:NO];
+  __weak ACWindowFullScreen *weakSelf = self;
+  const int delay = solaracore_host::WindowSight::delay(_settling);
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+    [weakSelf sampleSight:turn settled:YES retry:YES];
+  });
+}
+
+- (void)sampleSight:(NSUInteger)turn settled:(BOOL)settled retry:(BOOL)retry {
+  NSWindow *window = _coreWindow.window;
+  if (!window || _closed || _transitioning || _sightTurn != turn ||
+      objc_getAssociatedObject(window, kWindowFullScreenKey) != self) return;
+  __weak ACWindowFullScreen *weakSelf = self;
+  const NSUInteger sample = ++_sampleTurn;
+  void (^read)(NSArray *) = ^(NSArray *list) {
+    ACWindowFullScreen *state = weakSelf;
+    if (!state || state->_sightTurn != turn || state->_sampleTurn != sample || state->_closed || state->_coreWindow.window != window ||
+        objc_getAssociatedObject(window, kWindowFullScreenKey) != state) return;
+    if (settled) state->_settling = NO;
+    const BOOL visible = [state windowVisible];
+    auto sight = [state occlusionActed] ? solaracore_host::WindowSight{false, !!visible, true, std::nullopt, false}
+                                        : WindowSightFor(window, visible, list);
+#if DEBUG
+    if (NSString *space = objc_getAssociatedObject(window, kActedSpaceKey)) {
+      sight.onActiveSpace = [space isEqual:@"here"];
+      sight.onScreen = sight.onActiveSpace || [space isEqual:@"otherDisplay"];
+      sight.overview = [space isEqual:@"overview"];
+    }
+#endif
+    if (sight.overview || ScreenLocked()) {
+      if (retry) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        [weakSelf sampleSight:turn settled:YES retry:NO];
+      });
+      return;
+    }
+    [state applySight:sight settled:settled];
+  };
+  if ([self occlusionActed]) read(nil);
+  else ReadWindowList(read);
+}
+
+- (void)applySight:(solaracore_host::WindowSight)sight settled:(BOOL)settled {
+  const BOOL seen = sight.seen(_seen);
+  if (!seen && !settled) return;
   if (getenv("SOLARA_TRACE_VISIBILITY"))
     NSLog(@"[solaracore-vis] window %ld seen=%d (transitioning=%d settling=%d)", (long)_coreWindow.window.windowNumber, seen, _transitioning, _settling);
-  if (seen == _seen) return;
-  _seen = seen;
-  if (NSWindow *window = _coreWindow.window) [NSNotificationCenter.defaultCenter postNotificationName:SolaraCoreWindowSeenDidChange object:window];
+  NSMapTable *departures = _departures;
+  _departures = nil;
+  if (seen != _seen) {
+    _seen = seen;
+    [NSNotificationCenter.defaultCenter postNotificationName:SolaraCoreWindowSeenDidChange object:_coreWindow.window];
+  }
+  if (!seen)
+    for (dispatch_block_t depart in departures.objectEnumerator) depart();
+}
+
+- (void)confirmDeparture:(SolaraCoreTab *)tab then:(dispatch_block_t)depart {
+  if (_closed || _seen || !_coreWindow.window) return;
+  if (!_departures) _departures = [NSMapTable weakToStrongObjectsMapTable];
+  [_departures setObject:depart forKey:tab];
+  if (!_transitioning && !_settling) [self sampleSight:_sightTurn settled:YES retry:YES];
 }
 
 - (BOOL)seen {
@@ -1886,6 +2048,10 @@ static NSMapTable<SolaraCoreTab *, NSNumber *> *FullScreenChanges() {
     @"ours" : @(_ours),
     @"settling" : @(_settling),
     @"seen" : @(_seen),
+#if DEBUG
+    @"sightSamples" : @(_sampleTurn),
+    @"pendingDepartures" : @(_departures.count),
+#endif
     @"fullScreen" : @(IsWindowFullScreen(window)),
   };
 }
@@ -1925,6 +2091,19 @@ void HandOffTab(SolaraCoreTab *tab) {
   [view openedTab:tab adoptId:[SolaraCoreTabs offerTab:tab prefix:@"tab"] disposition:@"incognito"];
 }
 
+}
+
+void solaracore_host::ConfirmDeparture(NSWindow *window, SolaraCoreTab *tab, dispatch_block_t depart) {
+  if (window) {
+    ACWindowFullScreen *state = objc_getAssociatedObject(window, kWindowFullScreenKey);
+    [state confirmDeparture:tab then:depart];
+  } else if (ScreenLocked()) {
+    WatchWindowSession();
+    if (!pausedDepartures) pausedDepartures = [NSMapTable weakToStrongObjectsMapTable];
+    [pausedDepartures setObject:depart forKey:tab];
+  } else {
+    depart();
+  }
 }
 
 @implementation SolaraCoreWindowController {
@@ -3467,6 +3646,15 @@ NSDictionary *ProbeFrame(NSWindow *window, ACWindowFullScreen *state, CFTimeInte
   if (!window) return nil;
   if (!solaracore_host::TestHooksAllowed()) return @"test instances only";
 #if DEBUG
+  if ([action hasPrefix:@"fakeSpace:"]) {
+    NSString *space = [action substringFromIndex:10];
+    const bool paused = gActedScreenLocked;
+    gActedScreenLocked = [space isEqual:@"locked"] || [space isEqual:@"asleep"];
+    if (paused && !gActedScreenLocked) [NSNotificationCenter.defaultCenter postNotificationName:SightResumed object:nil];
+    objc_setAssociatedObject(window, kActedSpaceKey, [space isEqual:@"off"] ? nil : space, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [NSWorkspace.sharedWorkspace.notificationCenter postNotificationName:NSWorkspaceActiveSpaceDidChangeNotification object:nil];
+    return space;
+  }
   if ([action hasPrefix:@"dragCarry:native:"]) return ACDragCarryDestinationAction(action, window);
   if ([action hasPrefix:@"dragCarry:"]) {
     if ([action isEqualToString:@"dragCarry:start"]) {

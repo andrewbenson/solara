@@ -12,6 +12,12 @@ import Testing
 
 @MainActor private final class SpaceObservingPanel: NSPanel {
   var behaviorWrites: [NSWindow.CollectionBehavior] = []
+  var writesBeforeIndependence: Int?
+
+  @objc(setActivationIndependence:)
+  func setIndependent(_ enabled: Bool) {
+    if enabled { writesBeforeIndependence = behaviorWrites.count }
+  }
 
   override var collectionBehavior: NSWindow.CollectionBehavior {
     get { super.collectionBehavior }
@@ -20,6 +26,13 @@ import Testing
       super.collectionBehavior = newValue
     }
   }
+}
+
+@MainActor private final class IncompatiblePanel: NSPanel {
+  var called = false
+
+  @objc(setActivationIndependence:)
+  func incompatible(_ value: Int) { called = true }
 }
 
 @Suite @MainActor struct PictureInPictureWindowTests {
@@ -140,6 +153,47 @@ import Testing
     #expect(window.frame == frame)
     #expect(!NSApp.isActive)
     #expect(!window.isVisible)
+  }
+
+  @Test func ignoresASetterWithAnUnexpectedArgumentType() {
+    NSApplication.shared.setActivationPolicy(.prohibited)
+    let window = IncompatiblePanel(contentRect: NSRect(x: 100, y: 100, width: 320, height: 180), styleMask: [.nonactivatingPanel, .resizable], backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    SolaraPictureInPictureWindow.configure(window)
+    #expect(!window.called)
+    #expect(!window.canHide)
+  }
+
+  @Test func firstConfigurationRenewsMembershipAndSpaceChangesPreserveIt() {
+    NSApplication.shared.setActivationPolicy(.prohibited)
+    let panel = SpaceObservingPanel(contentRect: NSRect(x: 100, y: 100, width: 320, height: 180), styleMask: [.nonactivatingPanel, .resizable], backing: .buffered, defer: true)
+    panel.isReleasedWhenClosed = false
+    defer { panel.close() }
+    let frame = panel.frame
+    let membership: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .canJoinAllApplications, .fullScreenAuxiliary]
+    panel.collectionBehavior = membership.union([.ignoresCycle, .fullScreenDisallowsTiling])
+    for initial in [true, false] {
+      panel.behaviorWrites.removeAll()
+      if initial {
+        SolaraPictureInPictureWindow.configure(panel)
+        #expect(panel.writesBeforeIndependence == 0)
+        #expect(panel.behaviorWrites.count == 2)
+        #expect(panel.behaviorWrites.first?.intersection(membership).isEmpty == true)
+        #expect(panel.behaviorWrites.last?.contains(membership) == true)
+      } else {
+        for _ in 0..<5 {
+          NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        }
+        #expect(panel.behaviorWrites.isEmpty)
+        #expect(panel.collectionBehavior.contains(membership))
+      }
+      #expect(!panel.canHide)
+      #expect(!panel.isKeyWindow)
+      #expect(!panel.isVisible)
+      #expect(!NSApp.isActive)
+      #expect(panel.frame == frame)
+    }
   }
 
   @Test func screenChangeRefreshesMembershipWithoutMovingOrActivating() {

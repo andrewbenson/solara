@@ -7056,6 +7056,17 @@ try {
         await driver.activate(callTab.id);
         const privateCall = await joinCall(callTab, { audio: true, video: true });
         await roundTrip("privateLeave", privateCall, () => driver.activate(elsewhere));
+        const privateNumber = await driver.engine("devWindowNumber", await browserOf(callTab.id));
+        const space = value => driver.engine("devWindow", privateNumber, "fakeSpace:" + value);
+        try {
+          assert.notEqual(privateNumber, number);
+          await roundTrip("privateSpace", privateCall, () => space("away"), async () => {
+            assert.equal(JSON.parse(await driver.engine("devWindow", number, "fullScreen")).pageFullScreen.seen, true, "other window stayed visible");
+            await space("here");
+          });
+        } finally {
+          await space("off");
+        }
       } finally {
         await driver.closeWindow(privateWindow).catch(() => null);
       }
@@ -7805,8 +7816,54 @@ try {
           }
           out[name] = { rounds: 20, pipWindows: (await pipWindows())?.length ?? null };
           if (name !== "plain") continue;
+          const space = async value => assert.equal(await win("fakeSpace:" + value), value);
+          const count = async () => (await pipEvents(tab.id)).filter(e => e.payload.active).length;
+          const prior = await count();
+          try {
+            for (const value of ["otherDisplay", "asleep", "locked", "overview"]) {
+              await space(value);
+              await sleep(1000);
+              assert.equal((await fsWindow(tab.id)).pageFullScreen.seen, true, value);
+              assert.equal(await count(), prior, value);
+            }
+            const sampleCount = async () => (await fsWindow(tab.id)).pageFullScreen.sightSamples;
+            await sleep(600);
+            const frozen = await sampleCount();
+            await sleep(950);
+            assert.equal(await sampleCount(), frozen, "Mission Control must stop polling");
+            for (const gap of [100, 330]) {
+              await space("away");
+              await sleep(gap);
+              await space("here");
+              await sleep(900);
+              assert.equal(await count(), prior, "quick pass " + gap);
+            }
+            await win("fakeFullScreenOcclusionMs:-1");
+            await win("fakeFullScreen:1");
+            await settled("app in full screen", w => w.fullScreen && !w.pageFullScreen.settling);
+            await space("away");
+            await until("full-screen window off Space with stale visible occlusion", async () => (await count()) > prior, 8000);
+            for (const value of ["locked", "asleep", "overview"]) {
+              await space(value);
+              await sleep(650);
+              assert.equal((await fsWindow(tab.id)).pageFullScreen.seen, false);
+              assert.equal((await lastEvent(tab.id, "pictureInPicture")).payload.active, true);
+            }
+            await space("here");
+            assert.equal(JSON.parse(await win("fullScreen")).pageFullScreen.seen, true, "immediate return");
+            await until("PiP closed on return to full-screen window", async () => (await lastEvent(tab.id, "pictureInPicture"))?.payload.active === false);
+            assert.equal(await count(), prior + 1);
+            await win("fakeFullScreen:0");
+            await settled("app windowed", w => !w.fullScreen && !w.pageFullScreen.settling);
+          } finally {
+            await space("off");
+            await win("fakeFullScreen:0");
+          }
           await win("fakeOcclusion:occluded");
-          const popped = await until("auto PiP on leaving the window", async () => lastEvent(tab.id, "pictureInPicture", (p) => p.kind === "video" && p.active), 5000);
+          const popped = await until("auto PiP on leaving the window", async () => {
+            const e = await lastEvent(tab.id, "pictureInPicture");
+            return e?.payload.kind === "video" && e.payload.active && e;
+          }, 5000);
           await win("fakeOcclusion:visible");
           await until("auto PiP ended with the window back", async () => {
             const e = await lastEvent(tab.id, "pictureInPicture");
@@ -7821,7 +7878,10 @@ try {
               { what: "window", leave: () => win("fakeOcclusion:occluded"), back: () => win("fakeOcclusion:visible") },
             ]) {
               await pipByHand(tab.id);
-              const opened = await until("PiP opened by hand", async () => lastEvent(tab.id, "pictureInPicture", (p) => p.kind === "video" && p.active), 5000);
+              const opened = await until("PiP opened by hand", async () => {
+                const e = await lastEvent(tab.id, "pictureInPicture");
+                return e?.payload.kind === "video" && e.payload.active && e;
+              }, 5000);
               await leave();
               await sleep(800);
               await back();

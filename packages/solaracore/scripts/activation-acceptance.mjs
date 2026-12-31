@@ -368,6 +368,36 @@ try {
       if (out.covered !== 1) throw new Error(`covered: the handler ran ${out.covered} times`);
       await win("fakeOcclusion:visible");
       await until("closed with the window back", async () => !(await pipState(call.t)).open, 8000);
+      const sight = async () => JSON.parse(await win("fullScreen")).pageFullScreen;
+      const initial = (await pipState(call.t)).pip;
+      await win("fakeSpace:away");
+      await until("left before the host timer", async () => !(await sight()).seen, 1500);
+      await win("fakeSpace:locked");
+      await sleep(850);
+      if ((await pipState(call.t)).pip !== initial) throw new Error("pending departure opened while locked");
+      await win("fakeSpace:here");
+      if (!(await sight()).seen) throw new Error("call stayed blank on unlock");
+      await until("call page restored", async () => (await pipState(call.t)).visibility === "visible");
+      await sleep(550);
+      if ((await pipState(call.t)).pip !== initial || (await sight()).pendingDepartures) throw new Error("stale departure on unlock");
+      for (const full of [0, 1]) {
+        await win("fakeFullScreen:" + full);
+        await sleep(650);
+        await win("fakeSpace:away");
+        await until("call opened after leaving a Space", async () => (await pipState(call.t)).open, 8000);
+        await js(call.t, "documentPictureInPicture.window.close(); true");
+        await until("call dismissed", async () => !(await pipState(call.t)).open);
+        await win("fakeSpace:away");
+        await sleep(1200);
+        const hidden = await pipState(call.t);
+        if (hidden.open || hidden.pip !== initial + full + 1) throw new Error("call reopened before return");
+        await win("fakeSpace:here");
+        if (!(await sight()).seen) throw new Error("call return was deferred");
+        await until("call page visible again", async () => (await pipState(call.t)).visibility === "visible");
+      }
+      await win("fakeSpace:off");
+      await win("fakeFullScreen:0");
+      await sleep(650);
       await win("fakeFullScreenMs:700");
       const before = (await pipState(call.t)).pip;
       for (const gap of [-150, 40, 120, 300, 40]) {
@@ -387,7 +417,7 @@ try {
       out.fullScreenRounds = 5;
       return out;
     } finally {
-      for (const action of ["fakeFullScreenOcclusionMs:-1", "fakeFullScreenMs:0", "fakeOcclusion:off"]) await win(action).catch(() => null);
+      for (const action of ["fakeSpace:off", "fakeFullScreenOcclusionMs:-1", "fakeFullScreenMs:0", "fakeFullScreen:0", "fakeOcclusion:off"]) await win(action).catch(() => null);
       await closeTab(call.tab);
     }
   });

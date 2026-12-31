@@ -30,6 +30,7 @@ NSString *AppDisposition(NSString *chromeDisposition);
 void InstallActivationGuardsEarly();
 void InstallActivationGuardsLate();
 bool Background();
+void ConfirmDeparture(NSWindow *_Nullable window, SolaraCoreTab *tab, dispatch_block_t depart);
 bool TestHooksAllowed();
 bool ShowAlertSheetsInTests(bool show);
 void LogActivation(NSString *what);

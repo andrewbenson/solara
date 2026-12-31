@@ -63,11 +63,13 @@ public final class SolaraPictureInPictureWindow: NSObject {
   private var placement: PictureInPicturePlacement?
   private var reconciling = false
   private var refreshingScreen = false
+  private var membershipCheck = 0
+  private var displayID: NSNumber?
 
   @objc(configure:)
   public static func configure(_ window: NSWindow) {
     if let policy = objc_getAssociatedObject(window, &associationKey) as? SolaraPictureInPictureWindow {
-      policy.applySettings()
+      policy.configureForShow()
       return
     }
     let policy = SolaraPictureInPictureWindow(window: window)
@@ -84,18 +86,19 @@ public final class SolaraPictureInPictureWindow: NSObject {
     displays = PictureInPictureDisplay.connected
     super.init()
     rememberFrame()
-    applySettings()
+    displayID = window.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+    configureForShow()
     for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification] {
       observe(NotificationCenter.default, name: name, object: window) { $0.rememberFrame() }
     }
-    observe(NotificationCenter.default, name: NSWindow.didChangeScreenNotification, object: window) { $0.screenChanged() }
+    observe(NotificationCenter.default, name: NSWindow.didChangeScreenNotification, object: window) { $0.displayChanged() }
     observe(NotificationCenter.default, name: NSWindow.willCloseNotification, object: window) { policy in
       guard let window = policy.window else { return }
       objc_setAssociatedObject(window, &Self.associationKey, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
     observe(NotificationCenter.default, name: NSApplication.didChangeScreenParametersNotification, object: nil) { $0.screensChanged() }
     observe(NotificationCenter.default, name: NSApplication.didBecomeActiveNotification, object: nil) { $0.applySettings() }
-    observe(NSWorkspace.shared.notificationCenter, name: NSWorkspace.activeSpaceDidChangeNotification, object: nil) { $0.applySettings() }
+    observe(NSWorkspace.shared.notificationCenter, name: NSWorkspace.activeSpaceDidChangeNotification, object: nil) { $0.checkMembership() }
   }
 
   private func observe(_ center: NotificationCenter, name: Notification.Name, object: AnyObject?, action: @escaping @MainActor (SolaraPictureInPictureWindow) -> Void) {
@@ -107,6 +110,72 @@ public final class SolaraPictureInPictureWindow: NSObject {
     observations.values.append((center, token))
   }
 
+  private func configureForShow() {
+    guard let window else { return }
+    Self.enable("setActivationIndependence:", on: window)
+    Self.enable("_setPreventsActivation:", on: window)
+    window.canHide = false
+    if window.isVisible {
+      checkMembership()
+    } else {
+      screenChanged()
+    }
+  }
+
+  private static func enable(_ name: String, on window: NSWindow) {
+    let selector = NSSelectorFromString(name)
+    guard window.responds(to: selector), let method = class_getInstanceMethod(type(of: window), selector),
+          method_getNumberOfArguments(method) == 3 else { return }
+    let result = method_copyReturnType(method)
+    let argument = method_copyArgumentType(method, 2)
+    defer { free(result); free(argument) }
+    guard String(cString: result) == "v", let argument else { return }
+    let implementation = method_getImplementation(method)
+    switch String(cString: argument) {
+    case "B":
+      typealias Setter = @convention(c) (AnyObject, Selector, Bool) -> Void
+      unsafeBitCast(implementation, to: Setter.self)(window, selector, true)
+    case "c":
+      typealias Setter = @convention(c) (AnyObject, Selector, Int8) -> Void
+      unsafeBitCast(implementation, to: Setter.self)(window, selector, 1)
+    default:
+      break
+    }
+  }
+
+  private func checkMembership() {
+    applySettings()
+    membershipCheck &+= 1
+    let check = membershipCheck
+    guard let window, window.isVisible else { return }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+      guard let self, self.membershipCheck == check, let window = self.window, window.isVisible,
+            !window.isOnActiveSpace || !window.occlusionState.contains(.visible) else { return }
+      let number = window.windowNumber
+      guard number > 0 else { return }
+      DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        guard let list = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]],
+              !list.isEmpty, !list.contains(where: { ($0[kCGWindowNumber as String] as? Int) == number }) else { return }
+        DispatchQueue.main.async { [weak self] in
+          guard let self, self.membershipCheck == check, let window = self.window, window.isVisible,
+                window.windowNumber == number, !window.occlusionState.contains(.visible) else { return }
+          self.screenChanged()
+        }
+      }
+    }
+  }
+
+  private func displayChanged() {
+    guard let window else { return }
+    let current = window.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+    if window.isVisible && (current == nil || current == displayID) {
+      checkMembership()
+      return
+    }
+    displayID = current
+    screenChanged()
+  }
+
   private func applySettings() {
     guard let window else { return }
     if window.level != .floating { window.level = .floating }
@@ -116,6 +185,7 @@ public final class SolaraPictureInPictureWindow: NSObject {
     if window.collectionBehavior != behavior { window.collectionBehavior = behavior }
     window.isExcludedFromWindowsMenu = true
     window.hidesOnDeactivate = false
+    window.canHide = false
     window.setAccessibilityRole(.window)
     window.setAccessibilitySubrole(.floatingWindow)
   }

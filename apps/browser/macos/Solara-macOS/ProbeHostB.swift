@@ -115,7 +115,7 @@ enum ProbeHostB {
       case "devWindow":
         guard let number = input.first as? Int, let window = NSApp.window(withWindowNumber: number), input.count == 2,
           let command = input.last as? String,
-          command.range(of: #"^(fakeAppActive:[01]|fakeOcclusion:(visible|occluded|off)|fakeFullScreen(Ms|OcclusionMs)?:-?[0-9]+|fullScreen|fullScreenProbe(:[0-9]{1,5})?|pageCover:[01]|winfo|responder|fakeActiveClicks|cover|uncover|children|lights|close-button|alertSheets:[01]|mouse:(down|up|dragged):-?[0-9.]+,-?[0-9.]+(,1)?|(click|hit):-?[0-9.]+,-?[0-9.]+|keys:0:(\x1b:53|\r:36| :49)|postNotification:window:NSWindowDid(Move|Resize|ChangeOcclusionState)Notification)$"#, options: .regularExpression) != nil
+          command.range(of: #"^(fakeAppActive:[01]|fakeSpace:(here|away|otherDisplay|overview|locked|asleep|off)|fakeOcclusion:(visible|occluded|off)|fakeFullScreen(Ms|OcclusionMs)?:-?[0-9]+|fullScreen|fullScreenProbe(:[0-9]{1,5})?|pageCover:[01]|winfo|responder|fakeActiveClicks|cover|uncover|children|lights|close-button|alertSheets:[01]|mouse:(down|up|dragged):-?[0-9.]+,-?[0-9.]+(,1)?|(click|hit):-?[0-9.]+,-?[0-9.]+|keys:0:(\x1b:53|\r:36| :49)|postNotification:window:NSWindowDid(Move|Resize|ChangeOcclusionState)Notification)$"#, options: .regularExpression) != nil
         else { throw ProbeFailure.invalidArgument }
         let popups = SolaraCoreHost.engineInfo["popupOrigins"] as? [[String: Any]] ?? []
         let permissionInput = popups.contains { popup in

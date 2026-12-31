@@ -127,6 +127,8 @@ function checkSettings(window) {
   assert.equal(window.level, 3);
   if (before) return;
   assert.equal(window.canJoinAllApplications, true);
+  assert.equal(window.canHide, false);
+  assert.equal(window.activationIndependent, true);
   assert.equal(window.stationary, false, "a stationary window stays on the desktop and never shows in a full-screen Space");
   assert.equal(window.excludesWindowsMenu, true);
   assert.equal(window.disallowsTiling, true);

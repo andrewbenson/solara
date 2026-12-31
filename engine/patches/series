@@ -34,6 +34,7 @@ chromium chromium-extension-omaha-attributes.patch
 chromium chromium-extension-management-policy-hook.patch
 chromium chromium-unpacked-load-path-hook.patch
 chromium chromium-extension-window-hidden.patch
+chromium chromium-extension-discard-shown-page.patch
 chromium chromium-profile-script-wait.patch
 chromium chromium-component-extension-restricted-urls.patch
 chromium chromium-component-extension-messages-from-disk.patch

@@ -1,0 +1,48 @@
+--- a/chrome/browser/extensions/api/tabs/tabs_api.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
+@@ -109,6 +109,8 @@
+ 
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+ 
++extern int (*g_solara_tab_shown_by_host)(content::WebContents*);
++
+ namespace extensions {
+ 
+ namespace tabs = api::tabs;
+@@ -3144,7 +3146,11 @@
+     TabListInterface* tab_list = TabListInterface::From(browser_window);
+     CHECK(tab_list);
+ 
+-    contents = tab_list->DiscardTab(tab_list->GetTab(tab_index)->GetHandle());
++    if (g_solara_tab_shown_by_host && g_solara_tab_shown_by_host(contents) == 1) {
++      contents = nullptr;
++    } else {
++      contents = tab_list->DiscardTab(tab_list->GetTab(tab_index)->GetHandle());
++    }
+   } else {
+     // Make sure we only discard tabs from profiles the extension is allowed to
+     // access.
+--- a/chrome/browser/performance_manager/policies/page_discarding_helper.cc
++++ b/chrome/browser/performance_manager/policies/page_discarding_helper.cc
+@@ -27,6 +27,8 @@
+ #include "components/performance_manager/public/graph/process_node.h"
+ #include "components/performance_manager/public/user_tuning/tab_revisit_tracker.h"
+ 
++extern int (*g_solara_tab_shown_by_host)(content::WebContents*);
++
+ using performance_manager::mechanism::PageDiscarder;
+ 
+ namespace performance_manager::policies {
+@@ -180,6 +182,12 @@
+         !discard_protected_tabs) {
+       continue;
+     }
++    if (allowed_browser_context_ids &&
++        discard_reason == DiscardEligibilityPolicy::DiscardReason::EXTERNAL &&
++        g_solara_tab_shown_by_host &&
++        g_solara_tab_shown_by_host(page_node->GetWebContents().get()) == 1) {
++      continue;
++    }
+     candidates.emplace_back(page_node->GetWeakPtr(), can_discard_result,
+                             page_node->IsVisible(), page_node->IsFocused(),
+                             page_node->GetLastVisibilityChangeTime());

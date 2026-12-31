@@ -17,7 +17,7 @@ noopener links peek; downloads, prevented clicks and script navigations keep Chr
 the same page; closing a Peek records nothing; the New tab and Little Solara choices; closing the pinned tab or its
 window while a Peek is open or a link is parked leaves no tab behind and no crash; with SOLARA_PEEK_STRICT a click
 without a native mouse-up is not routed; a page with a beforeunload handler (observed: whether it asks before a link that
-opens in a Peek). Groups: storage, storageReview, main, lifetimes, beforeunload, split, strict, presentation. The review probes are opt-in: review, review2, reviewQuit.`);
+opens in a Peek). Groups: storage, storageReview, main, lifetimes, beforeunload, discardShown, split, strict, presentation. The review probes are opt-in: review, review2, reviewQuit.`);
   process.exit(2);
 }
 const evidence = resolve(process.argv[3] ?? ".pinned-links-evidence");
@@ -1146,6 +1146,91 @@ const groups = {
       page.close();
     } finally {
       await stop(instance, "beforeunload", out);
+    }
+    return out;
+  },
+
+  async discardShown() {
+    const ext = join(evidence, "discardShown", "extension");
+    mkdirSync(ext, { recursive: true });
+    writeFileSync(join(ext, "manifest.json"), JSON.stringify({
+      manifest_version: 3, name: "Discard fixture", version: "1.0", permissions: ["tabs"],
+      background: { service_worker: "discard.js" },
+    }));
+    writeFileSync(join(ext, "discard.js"), "chrome.tabs.onCreated.addListener(() => {});");
+    const instance = await start("discardShown", {}, {
+      switches: ["--load-extension=" + ext, "--disable-features=DisableLoadExtensionCommandLineSwitch"],
+      splits: [{ id: "sp", windowId: "w1", tabIds: ["pin", "plain"], orientation: "horizontal", sizes: [0.5, 0.5] }],
+      activeTabIds: { default: "plain" },
+    });
+    const out = {};
+    let worker;
+    try {
+      out["discard refuses a shown sibling and accepts a hidden tab"] = await check(async () => {
+        worker = await until("discard worker", async () => {
+          const target = (await instance.targets()).find(t => t.type === "service_worker" && t.url.endsWith("/discard.js"));
+          return target && devtools(target);
+        });
+        const query = () => worker.eval("chrome.tabs.query({})");
+        await command(instance, "activate", "row");
+        await until("control loaded", async () => (await query()).some(t => t.url === source + "?row" && t.active && t.status === "complete"));
+        await command(instance, "activate", "plain");
+        await until("split restored", async () => (await query()).some(t => t.url === source + "?plain" && t.active));
+        assert(Object.values((await workspace(instance)).splits).some(s => s.tabIds.includes("pin") && s.tabIds.includes("plain")));
+        const tabs = await query();
+        const shown = tabs.find(t => t.url === source);
+        const hidden = tabs.find(t => t.url === source + "?row");
+        const active = tabs.find(t => t.url === source + "?plain");
+        assert.equal(active.active, true);
+        assert.equal(shown.windowId, active.windowId);
+        assert.equal(shown.discarded, false);
+        assert.equal(shown.active, false);
+        assert.equal(hidden.active, false);
+        const field = async write => {
+          const page = await instance.page(t => t.url === source);
+          try {
+            return await page.call(set => {
+              if (document.visibilityState !== "visible") return null;
+              const input = document.getElementById("field");
+              if (set) input.value = "still here";
+              return input.value;
+            }, [write]);
+          } finally {
+            page.close();
+          }
+        };
+        await until("sibling visible", async () => (await field(true)) === "still here");
+        const discard = (id = "") => worker.eval(`chrome.tabs.discard(${id}).then(t => t.id, e => e.message)`);
+        await sleep(500);
+        assert.equal(await discard(hidden.id), hidden.id);
+        await until("hidden tab discarded", async () => (await query()).some(t => t.id === hidden.id && t.discarded));
+        const result = await discard(shown.id);
+        assert.equal(result, `Cannot discard tab with id: ${shown.id}.`);
+        assert.equal((await query()).find(t => t.id === shown.id).discarded, false);
+        assert.equal(await field(false), "still here");
+        const noHidden = await query();
+        assert.deepEqual(noHidden.filter(t => !t.discarded).map(t => t.id).sort(), [active.id, shown.id].sort(), "no hidden candidates");
+        for (let i = 0; i < 4; i++) {
+          const spare = await discard();
+          if (spare === "Cannot find a tab to discard.") break;
+          assert(typeof spare === "number" && i < 3 && ![shown.id, active.id].includes(spare), `discarded ${spare}`);
+        }
+        const after = await query();
+        for (const id of [shown.id, active.id]) assert.equal(after.find(t => t.id === id).discarded, false);
+        assert.equal(await field(false), "still here");
+        await command(instance, "activate", "row");
+        await until("control reloaded", async () => (await query()).some(t => t.id === hidden.id && t.active && !t.discarded && t.status === "complete"));
+        await command(instance, "activate", "plain");
+        await until("split visible again", async () => (await query()).some(t => t.id === active.id && t.active) && (await field(false)) === "still here");
+        await sleep(500);
+        assert.equal(await discard(), hidden.id);
+        await until("automatic choice discarded", async () => (await query()).some(t => t.id === hidden.id && t.discarded));
+        assert.equal(await field(false), "still here");
+        return result;
+      });
+    } finally {
+      worker?.close();
+      await stop(instance, "discardShown", out);
     }
     return out;
   },

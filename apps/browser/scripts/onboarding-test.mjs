@@ -54,7 +54,17 @@ try {
     barHeight = window.newTab.frame.height;
   });
 
-  const row = (await app.snapshot()).onboarding.defaultBrowserRow;
+  const settledRow = async () => {
+    let last = null;
+    const settled = await wait(({ onboarding }) => {
+      const frame = JSON.stringify(onboarding.defaultBrowserRow.frame);
+      const same = frame === last;
+      last = frame;
+      return same;
+    });
+    return settled.onboarding.defaultBrowserRow;
+  };
+  const row = await settledRow();
   const toggle = "a click on the first row's checkbox toggles it";
   assert.equal(row.found, true);
   if (row.enabled === false) {
